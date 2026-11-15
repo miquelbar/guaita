@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/hex"
 	"net"
+	"strings"
 	"testing"
 )
 
@@ -33,11 +34,15 @@ func TestGetLocalIP(t *testing.T) {
 }
 
 func TestRenderQR(t *testing.T) {
-	qr, err := renderQR("http://192.168.1.50:8085/?token=testtoken")
+	qr, err := renderQR("https://guaita.example.test:8085/?token=fixture-pairing-token")
 	if err != nil {
 		t.Fatalf("unexpected error rendering QR: %v", err)
 	}
 	if len(qr) == 0 {
 		t.Errorf("expected non-empty QR output")
+	}
+	lines := strings.Count(qr, "\n")
+	if lines > 22 {
+		t.Errorf("expected compact terminal QR (<=22 lines), got %d lines", lines)
 	}
 }
