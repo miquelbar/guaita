@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#0b0f19">
+    <title>Guaita — Mobile approvals for coding agents</title>
+    <meta name="description" content="Guaita brings coding-agent approvals, questions and terminal output to your phone. Pair with a QR code and respond from a mobile browser.">
+    <link rel="canonical" href="https://miquelbar.github.io/guaita/">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Guaita">
+    <meta property="og:title" content="Guaita — Answer your coding agents from your phone">
+    <meta property="og:description" content="Get notified when a coding agent needs you, review the request, and respond from your browser.">
+    <meta property="og:url" content="https://miquelbar.github.io/guaita/">
+    <meta property="og:image" content="https://miquelbar.github.io/guaita/assets/guaita-workspace.png">
+    <meta property="og:image:width" content="1132">
+    <meta property="og:image:height" content="573">
+    <meta property="og:image:alt" content="Guaita monitoring a demonstration coding session and showing two response options.">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="icon" href="assets/guaita.png" type="image/png">
+    <link rel="stylesheet" href="styles.css">
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "SoftwareApplication",
+      "name": "Guaita",
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "macOS, Linux",
+      "isAccessibleForFree": true,
+      "description": "Open-source mobile notifications and responses for coding agents running in Herdr or tmux.",
+      "url": "https://miquelbar.github.io/guaita/",
+      "downloadUrl": "https://github.com/miquelbar/guaita/releases",
+      "screenshot": [
+        "https://miquelbar.github.io/guaita/assets/guaita-mobile.png",
+        "https://miquelbar.github.io/guaita/assets/guaita-workspace.png"
+      ]
+    }
+    </script>
+</head>
+<body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header">
+        <div class="shell header-inner">
+            <a class="brand" href="./"><img src="assets/guaita.png" width="40" height="40" alt="">Guaita</a>
+            <nav aria-label="Main navigation">
+                <a href="#setup">Quick start</a>
+                <a class="button secondary" href="https://github.com/miquelbar/guaita">GitHub</a>
+            </nav>
+        </div>
+    </header>
+
+    <main id="main">
+        <section class="shell hero" aria-labelledby="hero-title">
+            <div class="hero-copy">
+                <h1 id="hero-title">Answer your coding agents <em>from your phone.</em></h1>
+                <p>Guaita lets you know when an agent needs a decision. Read the request, pick an option, or send a reply from your browser.</p>
+                <div class="actions">
+                    <a class="button primary" href="https://github.com/miquelbar/guaita/releases/latest">Download Guaita</a>
+                    <a class="button secondary" href="#setup">Quick start</a>
+                </div>
+                <p class="support">Open source · macOS and Linux · Herdr and tmux</p>
+            </div>
+            <figure class="phone">
+                <img src="assets/guaita-mobile.png" width="780" height="1240" alt="Mobile Guaita screen with a pending question and two selectable responses." fetchpriority="high">
+                <figcaption>Demo session in the mobile browser</figcaption>
+            </figure>
+        </section>
+
+        <section class="workspace-section" aria-labelledby="workspace-title">
+            <div class="shell">
+                <div class="section-intro">
+                    <h2 id="workspace-title">Read the request in context</h2>
+                    <p>Activity puts the agent’s current question where you can reach it. Switch to Terminal for the live output, or open Sessions to look at another agent.</p>
+                </div>
+                <figure class="workspace">
+                    <a href="assets/guaita-workspace.png" aria-label="Open the desktop screenshot at full size">
+                        <img src="assets/guaita-workspace.png" width="1132" height="573" alt="Guaita desktop monitor showing a sample conversation, active question, and Activity and Terminal controls." loading="lazy">
+                    </a>
+                    <figcaption>Desktop monitor with the same demo session</figcaption>
+                </figure>
+                <dl class="details">
+                    <div>
+                        <dt>Get the signal</dt>
+                        <dd>Use Telegram or ntfy to find out when an agent is waiting for input.</dd>
+                    </div>
+                    <div>
+                        <dt>Stay in control</dt>
+                        <dd>Pair your phone with a one-time QR code. Manage connected devices from the desktop dashboard.</dd>
+                    </div>
+                    <div>
+                        <dt>Keep your setup</dt>
+                        <dd>Guaita detects agents running in Herdr and can fall back to tmux.</dd>
+                    </div>
+                </dl>
+            </div>
+        </section>
+
+        <section id="setup" class="shell setup" aria-labelledby="setup-title">
+            <div>
+                <h2 id="setup-title">Try Guaita</h2>
+                <ol>
+                    <li>Download a build for macOS or Linux, or install from the repository.</li>
+                    <li>Run Guaita on the machine where your agents work.</li>
+                    <li>Open the admin link shown at startup, then scan the pairing QR with your phone.</li>
+                </ol>
+            </div>
+            <div class="setup-command">
+                <p>From the source checkout</p>
+                <pre><code>make install
+guaita</code></pre>
+                <a href="https://github.com/miquelbar/guaita#quick-start">Read the installation guide</a>
+            </div>
+        </section>
+    </main>
+
+    <footer>
+        <div class="shell footer-inner">
+            <a class="brand" href="./"><img src="assets/guaita.png" width="32" height="32" alt="">Guaita</a>
+            <nav aria-label="Project links">
+                <a href="https://github.com/miquelbar/guaita">Source code</a>
+                <a href="https://github.com/miquelbar/guaita/releases">Releases</a>
+            </nav>
+        </div>
+    </footer>
+</body>
+</html>
