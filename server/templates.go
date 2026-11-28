@@ -43,9 +43,9 @@ func RenderMobileHTMLWithNonce(sessionDays int, nonce string) string {
 
 // RenderAdminHTML renders the full Localhost Admin & Control Center interface in English.
 func RenderAdminHTML(data AdminPageData) string {
-	tgStatus := "Not Configured"
+	tgStatus := "Loading…"
 	if data.TelegramActive {
-		tgStatus = "Active (Connected)"
+		tgStatus = "On"
 	}
 
 	return fmt.Sprintf(adminTemplate,
@@ -1361,6 +1361,37 @@ const adminTemplate = `<!DOCTYPE html>
             grid-template-columns: 1.5fr 1fr;
             gap: 18px;
         }
+        .telegram-settings { gap: 10px; margin-bottom: 0; }
+        .telegram-settings .card-header { margin-bottom: 0; }
+        .telegram-toggle { display: flex; align-items: center; gap: 8px; min-height: 38px; font-size: 0.875rem; }
+        .telegram-toggle input {
+            appearance: none; display: grid; align-items: center; width: 36px; height: 20px; margin: 0;
+            padding: 2px; border: 1px solid var(--text-dim); border-radius: 10px;
+            background: var(--bg); cursor: pointer;
+        }
+        .telegram-toggle input::before {
+            content: ""; width: 14px; height: 14px; border-radius: 50%%; background: var(--text-dim);
+        }
+        .telegram-toggle input:checked { border-color: var(--accent); background: var(--accent-dim); }
+        .telegram-toggle input:checked::before { justify-self: end; background: var(--accent); }
+        .telegram-toggle input:disabled { opacity: 0.6; cursor: default; }
+        .telegram-settings :is(button, input, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+        .telegram-settings .btn-small {
+            align-self: flex-start; padding: 8px 12px; border-radius: 8px; cursor: pointer;
+            color: var(--text); background: var(--surface-hover); border: 1px solid var(--surface-border);
+        }
+        .telegram-settings .btn-small:hover:enabled { border-color: var(--accent); }
+        .telegram-settings .btn-small:disabled { opacity: 0.6; cursor: default; }
+        .telegram-status { margin: 0; color: var(--text-dim); font-size: 0.8125rem; overflow-wrap: anywhere; }
+        .telegram-status:empty { display: none; }
+        .telegram-status[data-error="true"] { color: #fca5a5; }
+        .telegram-credentials summary { cursor: pointer; font-size: 0.8125rem; color: var(--accent); padding: 6px 0; }
+        .telegram-credentials label { display: block; margin: 8px 0 4px; font-size: 0.8125rem; }
+        .telegram-credentials input {
+            width: 100%%; padding: 8px; border: 1px solid var(--surface-border);
+            border-radius: 8px; background: var(--bg); color: var(--text); font: inherit;
+        }
+        .telegram-credentials button { margin-top: 10px; }
         .settings-grid {
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%%), 1fr));
@@ -1388,7 +1419,7 @@ const adminTemplate = `<!DOCTYPE html>
         <nav class="top-nav" aria-label="Primary sections">
             <button id="navSentinel" class="nav-tab active" data-section="sentinel" aria-controls="sectionSentinel" aria-pressed="true">Monitor</button>
             <button id="navClients" class="nav-tab" data-section="clients" aria-controls="sectionClients" aria-pressed="false">Device access (<span id="clientCountTab">0</span>)</button>
-            <button id="navSettings" class="nav-tab" data-section="settings" aria-controls="sectionSettings" aria-pressed="false">Notifications</button>
+            <button id="navSettings" class="nav-tab" data-section="settings" aria-controls="sectionSettings" aria-pressed="false">Settings</button>
         </nav>
         <div id="connStatus" style="font-size: 0.8rem; color: var(--success); font-weight: 600;">● Live Herdr Link</div>
     </header>
@@ -1541,22 +1572,26 @@ const adminTemplate = `<!DOCTYPE html>
                 </div>
             </div>
 
-            <div class="card" style="margin-bottom: 0;">
+            <div class="card telegram-settings">
                 <div class="card-header">
-                    <span>💬 Telegram Bot</span>
-                    <span id="tgStatusBadge" style="color: var(--accent); font-size: 0.75rem;">%s</span>
+                    <span>Telegram Bot</span>
+                    <span id="tgStatusBadge">%s</span>
                 </div>
-                <div style="font-size: 0.78rem; color: var(--text-dim); margin-bottom: 12px;">
-                    Sends interactive inline approval buttons directly to your iPhone and Apple Watch. Saved in <code>~/.config/guaita/config.json</code>.
-                </div>
-                <div style="display: flex; flex-direction: column; gap: 8px;">
-                    <input id="tgTokenInput" type="password" placeholder="Bot Token (@BotFather)" autocomplete="off" style="background: var(--bg); border: 1px solid var(--surface-border); color: var(--text); border-radius: 8px; padding: 8px 10px; font-size: 0.8rem; outline: none;" />
-                    <input id="tgChatIdInput" type="text" placeholder="Chat ID (e.g. 987654321)" autocomplete="off" style="background: var(--bg); border: 1px solid var(--surface-border); color: var(--text); border-radius: 8px; padding: 8px 10px; font-size: 0.8rem; outline: none;" />
-                    <div style="display: flex; gap: 8px; margin-top: 4px;">
-                        <button class="btn-small" data-fn="saveTelegramConfig" style="flex: 1; padding: 8px;">Save &amp; Enable</button>
-                        <button class="btn-small" data-fn="disableTelegramConfig" style="color: var(--danger); padding: 8px 14px;">Disable</button>
-                    </div>
-                </div>
+                <label class="telegram-toggle">
+                    <input id="tgEnabled" type="checkbox" role="switch" disabled>
+                    <span>Telegram notifications</span>
+                </label>
+                <p id="tgDeliveryStatus" class="telegram-status"></p>
+                <button id="tgTest" type="button" class="btn-small" data-fn="testTelegram" disabled>Send Test Notification</button>
+                <details id="tgCredentials" class="telegram-credentials">
+                    <summary>Bot credentials</summary>
+                    <label for="tgTokenInput">Bot token</label>
+                    <input id="tgTokenInput" type="password" placeholder="Token from @BotFather" autocomplete="off">
+                    <label for="tgChatIdInput">Chat ID</label>
+                    <input id="tgChatIdInput" type="text" autocomplete="off">
+                    <button id="tgSave" type="button" class="btn-small" data-fn="saveTelegramConfig">Save &amp; Enable</button>
+                </details>
+                <p id="tgFeedback" class="telegram-status" role="status"></p>
             </div>
 
             <div class="card" style="margin-bottom: 0;">
@@ -2054,38 +2089,84 @@ const adminTemplate = `<!DOCTYPE html>
             });
     }
 
-    function saveTelegramConfig() {
-        const botToken = document.getElementById('tgTokenInput').value.trim();
-        const chatId = document.getElementById('tgChatIdInput').value.trim();
-        if (!botToken || !chatId) {
-            alert('Please enter both Bot Token and Chat ID.');
-            return;
-        }
-        fetch('/api/telegram/config', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ bot_token: botToken, chat_id: chatId })
-        }).then(res => {
-            if (!res.ok) throw new Error('HTTP ' + res.status);
-            return res.json();
-        }).then(data => {
-            document.getElementById('tgStatusBadge').innerText = data.active ? 'Active' : 'Not configured';
-            document.getElementById('tgTokenInput').value = '';
-        }).catch(err => {
-            alert('Failed to save Telegram config: ' + err.message);
-        });
+    const tgEnabled = document.getElementById('tgEnabled');
+    const tgTest = document.getElementById('tgTest');
+    const tgSave = document.getElementById('tgSave');
+    let telegramSettings;
+    let telegramBusy = false;
+
+    function setTelegramFeedback(message, error = false) {
+        const feedback = document.getElementById('tgFeedback');
+        feedback.textContent = message;
+        feedback.dataset.error = error;
     }
 
-    function disableTelegramConfig() {
-        fetch('/api/telegram/config', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ disable: true })
-        }).then(res => res.json()).then(() => {
-            document.getElementById('tgStatusBadge').innerText = 'Not configured';
-            document.getElementById('tgTokenInput').value = '';
-            document.getElementById('tgChatIdInput').value = '';
-        });
+    function renderTelegramSettings() {
+        const data = telegramSettings;
+        if (!telegramBusy) tgEnabled.checked = Boolean(data?.active);
+        tgEnabled.disabled = telegramBusy || !data?.configured;
+        tgTest.disabled = telegramBusy || !data?.active;
+        tgSave.disabled = telegramBusy;
+        if (!data) return;
+
+        document.getElementById('tgStatusBadge').textContent = data.active ? 'On' : data.configured ? 'Off' : 'Not configured';
+        const status = document.getElementById('tgDeliveryStatus');
+        status.dataset.error = Boolean(data.last_error);
+        status.textContent = data.last_error ? data.last_error : data.accepted_at
+            ? 'Last accepted by Telegram: ' + new Date(data.accepted_at).toLocaleString()
+            : data.active ? 'No delivery recorded since Telegram started.' : '';
+    }
+
+    async function loadTelegramSettings() {
+        const response = await fetch('/api/telegram/config');
+        if (!response.ok) throw new Error('Could not load Telegram settings.');
+        telegramSettings = await response.json();
+        renderTelegramSettings();
+    }
+
+    async function changeTelegramSettings(payload, testing = false) {
+        if (telegramBusy) return;
+        telegramBusy = true;
+        renderTelegramSettings();
+        setTelegramFeedback(testing ? 'Sending test notification…' : 'Saving…');
+        try {
+            const response = await fetch(testing ? '/api/telegram/test' : '/api/telegram/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            if (!response.ok) throw new Error((await response.text()).trim());
+            if (!testing) telegramSettings = await response.json();
+            await loadTelegramSettings();
+            setTelegramFeedback(testing ? 'Telegram accepted the test. Check your Telegram chat.' : 'Settings saved.');
+            return true;
+        } catch (error) {
+            setTelegramFeedback(error.message || 'Telegram request failed.', true);
+            return false;
+        } finally {
+            telegramBusy = false;
+            renderTelegramSettings();
+        }
+    }
+
+    tgEnabled.addEventListener('change', () => changeTelegramSettings({ enabled: tgEnabled.checked }));
+
+    async function saveTelegramConfig() {
+        const token = document.getElementById('tgTokenInput');
+        const chat = document.getElementById('tgChatIdInput');
+        if (!token.value.trim() || !chat.value.trim()) {
+            setTelegramFeedback('Enter both the bot token and chat ID.', true);
+            return;
+        }
+        if (await changeTelegramSettings({ bot_token: token.value.trim(), chat_id: chat.value.trim() })) {
+            token.value = '';
+            chat.value = '';
+            document.getElementById('tgCredentials').open = false;
+        }
+    }
+
+    function testTelegram() {
+        changeTelegramSettings({}, true);
     }
 
     function copyURL() {
@@ -2108,6 +2189,9 @@ const adminTemplate = `<!DOCTYPE html>
         const secBtn = e.target.closest('[data-section]');
         if (secBtn) {
             switchAdminSection(secBtn.dataset.section);
+            if (secBtn.dataset.section === 'settings' && !telegramBusy) {
+                loadTelegramSettings().catch(error => setTelegramFeedback(error.message, true));
+            }
             return;
         }
         const viewBtn = e.target.closest('[data-admin-view]');
@@ -2123,7 +2207,7 @@ const adminTemplate = `<!DOCTYPE html>
         }
         const fnBtn = e.target.closest('[data-fn]');
         if (fnBtn) {
-            const fnMap = { regenerateToken, copyURL, saveTelegramConfig, disableTelegramConfig };
+            const fnMap = { regenerateToken, copyURL, saveTelegramConfig, testTelegram };
             const fn = fnMap[fnBtn.dataset.fn];
             if (fn) fn();
         }

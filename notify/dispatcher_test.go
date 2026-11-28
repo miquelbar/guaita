@@ -170,7 +170,7 @@ func TestTelegramNotifier_Delivery(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&capturedBody)
 			return &http.Response{
 				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(bytes.NewReader([]byte(`{"ok": true}`))),
+				Body:       io.NopCloser(bytes.NewReader([]byte(`{"ok":true,"result":{"message_id":1}}`))),
 			}, nil
 		}),
 	}
@@ -583,5 +583,50 @@ func TestDispatcher_TerminalResolutionCleansUpWaitingState(t *testing.T) {
 		}
 	case <-time.After(500 * time.Millisecond):
 		t.Fatalf("timed out waiting for terminal resolution notification")
+	}
+}
+
+func TestTelegramNotifier_RetriesRejectedURLWithoutKeyboard(t *testing.T) {
+	calls := 0
+	tg := &TelegramNotifier{Token: "token", ChatID: "123", Client: &http.Client{
+		Transport: mockTransport(func(req *http.Request) (*http.Response, error) {
+			calls++
+			var body map[string]any
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if calls == 1 {
+				if body["reply_markup"] == nil {
+					t.Fatal("expected question URL button")
+				}
+				return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(`{"ok":false,"description":"Bad Request: BUTTON_URL_INVALID"}`))}, nil
+			}
+			if body["reply_markup"] != nil {
+				t.Fatal("retry must omit invalid inline keyboard")
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":{"message_id":42}}`))}, nil
+		}),
+	}}
+	if err := tg.Notify(NotificationEvent{Title: "Question", PairingURL: "https://localhost:8085/"}); err != nil || calls != 2 {
+		t.Fatalf("expected accepted retry, got %d calls and %v", calls, err)
+	}
+	at, lastError := tg.DeliveryStatus()
+	if at == "" || lastError != "" {
+		t.Fatal("expected recorded delivery acceptance")
+	}
+}
+
+func TestTelegramNotifier_TestRequiresDeliveryConfirmation(t *testing.T) {
+	tg := &TelegramNotifier{Token: "token", ChatID: "123", Client: &http.Client{
+		Transport: mockTransport(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true}`))}, nil
+		}),
+	}}
+	if err := tg.SendTest(); err == nil {
+		t.Fatal("expected an error for an incomplete Telegram response")
+	}
+	at, lastError := tg.DeliveryStatus()
+	if at != "" || lastError == "" {
+		t.Fatal("expected recorded delivery failure")
 	}
 }

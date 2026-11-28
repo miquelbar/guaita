@@ -20,6 +20,7 @@ type AppConfig struct {
 	NtfyServer       string `json:"ntfy_server,omitempty"`
 	TelegramBotToken string `json:"telegram_bot_token,omitempty"`
 	TelegramChatID   string `json:"telegram_chat_id,omitempty"`
+	TelegramDisabled bool   `json:"telegram_disabled,omitempty"`
 }
 
 // DefaultPath returns ~/.config/guaita/config.json.
@@ -106,12 +107,15 @@ func Save(path string, cfg AppConfig) error {
 }
 
 // UpdateTelegram loads the existing config at path (if any), updates Telegram fields, and saves it securely.
-func UpdateTelegram(path, botToken, chatID string) error {
+func UpdateTelegram(path, botToken, chatID string, disabled bool) error {
 	cfg, err := Load(path)
 	if err != nil {
-		cfg = AppConfig{}
+		return err
 	}
-	cfg.TelegramBotToken = botToken
-	cfg.TelegramChatID = chatID
+	cfg.TelegramDisabled = disabled
+	if botToken != "" && chatID != "" {
+		cfg.TelegramBotToken = botToken
+		cfg.TelegramChatID = chatID
+	}
 	return Save(path, cfg)
 }

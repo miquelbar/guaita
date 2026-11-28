@@ -15,15 +15,17 @@ import (
 
 // TelegramNotifier sends interactive messages with inline keyboards to Telegram.
 type TelegramNotifier struct {
-	Token    string
-	ChatID   string
-	Client   *http.Client
-	onAction func(string) error
-	stopOnce sync.Once
-	stopChan chan struct{}
-	mu       sync.Mutex
-	messages map[string]telegramMessage
-	resolved map[string]string
+	Token      string
+	ChatID     string
+	Client     *http.Client
+	onAction   func(string) error
+	stopOnce   sync.Once
+	stopChan   chan struct{}
+	mu         sync.Mutex
+	messages   map[string]telegramMessage
+	resolved   map[string]string
+	acceptedAt string
+	lastError  string
 }
 
 type telegramMessage struct {
@@ -145,7 +147,7 @@ func (t *TelegramNotifier) Notify(event NotificationEvent) error {
 		return nil
 	}
 
-	body := truncateRunesTail(event.Body, 2200)
+	body := truncateRunesTail(event.Body, 1800)
 
 	headerLine := fmt.Sprintf("Agent in pane <code>%s</code> is paused awaiting human approval:", html.EscapeString(event.PaneID))
 	if strings.Contains(strings.ToLower(event.Title), "question") {
@@ -158,6 +160,7 @@ func (t *TelegramNotifier) Notify(event NotificationEvent) error {
 	)
 
 	var keyboard [][]map[string]string
+	hasURL := false
 	if len(event.Options) > 0 {
 		keyboard = make([][]map[string]string, 0, len(event.Options)+1)
 		for _, opt := range event.Options {
@@ -194,6 +197,7 @@ func (t *TelegramNotifier) Notify(event NotificationEvent) error {
 		})
 	} else if strings.Contains(strings.ToLower(event.Title), "question") {
 		if event.PairingURL != "" {
+			hasURL = true
 			keyboard = [][]map[string]string{
 				{
 					{"text": "📱 Open Guaita to Reply", "url": event.PairingURL},
@@ -231,51 +235,95 @@ func (t *TelegramNotifier) Notify(event NotificationEvent) error {
 			"inline_keyboard": keyboard,
 		},
 	}
-	key := paneKey(event.PaneID)
+	messageID, err := t.sendMessage(payload)
+	if err != nil && hasURL && strings.Contains(strings.ToLower(err.Error()), "button_url_invalid") {
+		// An invalid local or tunnel URL should not suppress the alert itself.
+		delete(payload, "reply_markup")
+		messageID, err = t.sendMessage(payload)
+	}
+	if err != nil {
+		return err
+	}
 
+	key := paneKey(event.PaneID)
+	t.mu.Lock()
+	if t.messages == nil {
+		t.messages = make(map[string]telegramMessage)
+	}
+	t.messages[key] = telegramMessage{ID: messageID, Text: messageText}
+	resolvedAction := t.resolved[key]
+	t.mu.Unlock()
+	if resolvedAction != "" {
+		_ = t.Resolve(event.PaneID, resolvedAction)
+	}
+	return nil
+}
+
+// DeliveryStatus reports the latest outcome without exposing credentials.
+func (t *TelegramNotifier) DeliveryStatus() (acceptedAt, lastError string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.acceptedAt, t.lastError
+}
+
+// SendTest sends a plain test message without modifying any pending approval.
+func (t *TelegramNotifier) SendTest() error {
+	_, err := t.sendMessage(map[string]interface{}{
+		"chat_id": t.ChatID,
+		"text":    "Guaita test notification. Telegram accepted delivery to this chat.",
+	})
+	return err
+}
+
+func (t *TelegramNotifier) sendMessage(payload map[string]interface{}) (id int64, err error) {
+	defer func() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if err != nil {
+			t.lastError = err.Error()
+		} else {
+			t.acceptedAt = time.Now().Format(time.RFC3339)
+			t.lastError = ""
+		}
+	}()
+
+	select {
+	case <-t.stopChan:
+		return 0, fmt.Errorf("Telegram notifications are off")
+	default:
+	}
 	jsonBytes, err := json.Marshal(payload)
 	if err != nil {
-		return err
+		return 0, err
 	}
-
-	url := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", t.Token)
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(jsonBytes))
+	endpoint := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", t.Token)
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(jsonBytes))
 	if err != nil {
-		return err
+		return 0, fmt.Errorf("invalid Telegram bot configuration")
 	}
 	req.Header.Set("Content-Type", "application/json")
-
 	resp, err := t.Client.Do(req)
 	if err != nil {
-		return err
+		return 0, fmt.Errorf("could not reach the Telegram API")
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return fmt.Errorf("telegram returned HTTP %d: %s", resp.StatusCode, string(errBody))
-	}
-
 	var result struct {
-		OK     bool `json:"ok"`
-		Result struct {
+		OK          bool   `json:"ok"`
+		Description string `json:"description"`
+		Result      struct {
 			MessageID int64 `json:"message_id"`
 		} `json:"result"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err == nil && result.OK && result.Result.MessageID != 0 {
-		t.mu.Lock()
-		if t.messages == nil {
-			t.messages = make(map[string]telegramMessage)
+	decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&result)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || !result.OK || result.Result.MessageID == 0 || decodeErr != nil {
+		if result.Description != "" && t.Token != "" {
+			description := strings.ReplaceAll(result.Description, t.Token, "[redacted]")
+			return 0, fmt.Errorf("Telegram HTTP %d: %s", resp.StatusCode, truncateRunesTail(description, 200))
 		}
-		t.messages[key] = telegramMessage{ID: result.Result.MessageID, Text: messageText}
-		resolvedAction := t.resolved[key]
-		t.mu.Unlock()
-		if resolvedAction != "" {
-			return t.Resolve(event.PaneID, resolvedAction)
-		}
+		return 0, fmt.Errorf("Telegram did not confirm delivery (HTTP %d)", resp.StatusCode)
 	}
-
-	return nil
+	return result.Result.MessageID, nil
 }
 
 // Resolve replaces an active Telegram keyboard with a permanent action result.

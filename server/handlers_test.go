@@ -867,4 +867,12 @@ func TestDispatchWaitingStatuses_SuppressesPushAlertsForIdleQuestionsWithoutOpti
 	if dispatcher.ClaimWaiting("w1:p3") != notify.ClaimAcquired {
 		t.Errorf("expected question with options to be registered in notification dispatcher")
 	}
+	srv.dispatchWaitingStatuses([]herdr.AgentStatus{{
+		PaneID: "w1:p4", PromptType: "question", PromptText: "Question 1/1\nWhich folder should I use?",
+		AgentState: "idle", Waiting: true,
+	}})
+	if dispatcher.ClaimWaiting("w1:p4") != notify.ClaimAcquired {
+		t.Error("expected explicit question overlay to notify despite the idle agent state")
+	}
+
 }

@@ -568,3 +568,11 @@ func TestGetStatusWithPanes_DetectsUnfocusedWaitingPaneForAlerts(t *testing.T) {
 		t.Fatalf("expected waitingStatuses to include unfocused pane w1:p2 for background alerts, got %+v", waitingList)
 	}
 }
+
+func TestAnalyzePromptDetectsFreeformQuestionOverlay(t *testing.T) {
+	output := "⣻ Running command...\nQuestion 1/1 (1 unanswered)\nWhich folder should I use?\nenter to submit answer"
+	waiting, kind, question, _ := analyzePrompt(output, "idle", false)
+	if !waiting || kind != "question" || !IsExplicitInputPrompt(question) || !strings.Contains(question, "Which folder") {
+		t.Fatalf("unexpected question: waiting=%v kind=%q text=%q", waiting, kind, question)
+	}
+}

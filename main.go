@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/skip2/go-qrcode"
@@ -227,20 +226,7 @@ func main() {
 	webPushStore := notify.NewWebPushStore()
 	dispatcher.Register(webPushStore)
 
-	telegramActive := false
-	var tgNotifier *notify.TelegramNotifier
-	var serverRef atomic.Pointer[server.Server]
-	if *telegramToken != "" && *telegramChatID != "" {
-		tgNotifier = notify.NewTelegram(*telegramToken, *telegramChatID, func(rawAction string) error {
-			currentServer := serverRef.Load()
-			if currentServer == nil {
-				return fmt.Errorf("server is still starting")
-			}
-			return currentServer.HandleTelegramAction(rawAction)
-		})
-		dispatcher.Register(tgNotifier)
-		telegramActive = true
-	}
+	telegramActive := *telegramToken != "" && *telegramChatID != "" && !fileCfg.TelegramDisabled
 
 	fmt.Printf("\n🛡️ [Guaita 2026] Sentinel active with %d-day session persistence.\n", *days)
 	fmt.Printf("🖥️  Localhost Admin:   %s\n", adminURL)
@@ -262,22 +248,22 @@ func main() {
 	}
 
 	srv := server.New(server.Config{
-		SessionToken:     sessionToken,
-		AdminToken:       adminToken,
-		SessionDays:      *days,
-		LocalIP:          localIP,
-		Port:             *port,
-		PublicURL:        *publicURLFlag,
-		TLSEnabled:       tlsEnabled,
-		Dispatcher:       dispatcher,
-		WebPushStore:     webPushStore,
-		TelegramNotifier: tgNotifier,
-		NtfyTopic:        ntfyTopic,
-		NtfyServer:       *ntfyServer,
-		TelegramEnabled:  telegramActive,
-		ConfigPath:       cfgPath,
+		SessionToken:    sessionToken,
+		AdminToken:      adminToken,
+		SessionDays:     *days,
+		LocalIP:         localIP,
+		Port:            *port,
+		PublicURL:       *publicURLFlag,
+		TLSEnabled:      tlsEnabled,
+		Dispatcher:      dispatcher,
+		WebPushStore:    webPushStore,
+		TelegramToken:   *telegramToken,
+		TelegramChatID:  *telegramChatID,
+		NtfyTopic:       ntfyTopic,
+		NtfyServer:      *ntfyServer,
+		TelegramEnabled: telegramActive,
+		ConfigPath:      cfgPath,
 	})
-	serverRef.Store(srv)
 
 	addr := fmt.Sprintf("0.0.0.0:%s", *port)
 	go srv.StartMonitor(nil)

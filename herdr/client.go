@@ -168,6 +168,40 @@ var (
 	activeWorkingSpinnerRegex = regexp.MustCompile(`(?m)^[│┃║]?\s*[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⡿⣟⣯⣷⣾⣽⣻⢿]\s+(Working|Running|Managing|Thinking|Executing|Building|Testing|Compiling)\b`)
 )
 
+var questionProgress = regexp.MustCompile(`^Question [0-9]+/[0-9]+(?: |$)`)
+var questionSubmitHint = regexp.MustCompile(`(?i)\bto submit (answer|all)\b`)
+
+// IsQuestionProgressLine recognizes the heading of an interactive question overlay.
+func IsQuestionProgressLine(line string) bool {
+	return questionProgress.MatchString(line)
+}
+
+func questionOverlay(lines []string) string {
+	for i := len(lines) - 1; i >= 0 && i >= len(lines)-4; i-- {
+		if !questionSubmitHint.MatchString(lines[i]) {
+			continue
+		}
+		for j := i - 1; j >= 0 && j >= i-32; j-- {
+			if IsQuestionProgressLine(lines[j]) {
+				return strings.Join(lines[j:i], "\n")
+			}
+		}
+		break
+	}
+	return ""
+}
+
+// IsExplicitInputPrompt identifies an input instruction in a detected question.
+func IsExplicitInputPrompt(question string) bool {
+	for _, line := range strings.Split(strings.TrimSpace(question), "\n") {
+		line = strings.TrimSpace(line)
+		if inputPromptRegex.MatchString(line) || IsQuestionProgressLine(line) {
+			return true
+		}
+	}
+	return false
+}
+
 func isTUIChromeLine(line string) bool {
 	if line == "" {
 		return true
@@ -514,6 +548,10 @@ func analyzePrompt(outputText, agentState string, initiallyWaiting bool) (bool, 
 		}
 		return true, pType, contextText, opts
 	}
+	if question := questionOverlay(contentLines); question != "" {
+		return true, "question", question, nil
+	}
+
 	// A menu at the bottom can follow a spinner retained in the detection snapshot.
 	// Keep the spinner guard for other output, where it may still be active.
 	if !initiallyWaiting && activeWorkingSpinnerRegex.MatchString(outputText) {

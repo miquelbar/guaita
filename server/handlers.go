@@ -32,22 +32,23 @@ const (
 
 // Config specifies runtime parameters for the server.
 type Config struct {
-	SessionToken     string
-	AdminToken       string
-	SessionDays      int
-	PollInterval     time.Duration
-	LocalIP          string
-	Port             string
-	PublicURL        string
-	TrustProxy       bool
-	TLSEnabled       bool
-	Dispatcher       *notify.Dispatcher
-	WebPushStore     *notify.WebPushStore
-	TelegramNotifier *notify.TelegramNotifier
-	NtfyTopic        string
-	NtfyServer       string
-	TelegramEnabled  bool
-	ConfigPath       string
+	SessionToken    string
+	AdminToken      string
+	SessionDays     int
+	PollInterval    time.Duration
+	LocalIP         string
+	Port            string
+	PublicURL       string
+	TrustProxy      bool
+	TLSEnabled      bool
+	Dispatcher      *notify.Dispatcher
+	WebPushStore    *notify.WebPushStore
+	TelegramToken   string
+	TelegramChatID  string
+	NtfyTopic       string
+	NtfyServer      string
+	TelegramEnabled bool
+	ConfigPath      string
 }
 
 type authFailureRecord struct {
@@ -193,7 +194,6 @@ func New(cfg Config) *Server {
 	s := &Server{
 		cfg:               cfg,
 		activeAdminCookie: adminCookie,
-		telegramNotifier:  cfg.TelegramNotifier,
 		bannedIPs:         make(map[string]time.Time),
 		auditLog:          make([]AuditEntry, 0, maxAuditEntries),
 		hub:               NewHub(),
@@ -201,6 +201,9 @@ func New(cfg Config) *Server {
 	}
 	s.upgrader = websocket.Upgrader{
 		CheckOrigin: s.checkSameOrigin,
+	}
+	if cfg.TelegramEnabled && cfg.TelegramToken != "" && cfg.TelegramChatID != "" {
+		s.enableTelegramLocked()
 	}
 	return s
 }
@@ -330,6 +333,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/clients/unban", s.HandleUnbanClient)
 	mux.HandleFunc("/api/token/regenerate", s.HandleRegenerateToken)
 	mux.HandleFunc("/api/telegram/config", s.HandleTelegramConfig)
+	mux.HandleFunc("/api/telegram/test", s.HandleTelegramTest)
 	mux.HandleFunc("/api/panes/select", s.HandleSelectPane)
 	return securityHeadersMiddleware(s.hostValidationMiddleware(mux))
 }
@@ -691,7 +695,7 @@ func (s *Server) HandleAdmin(w http.ResponseWriter, r *http.Request) {
 		NtfyTopic:      s.cfg.NtfyTopic,
 		NtfyURL:        ntfyURL,
 		NtfyQRBase64:   GenerateQRBase64(ntfyURL),
-		TelegramActive: s.cfg.TelegramEnabled,
+		TelegramActive: s.telegramSettings().Active,
 		CSPNonce:       nonce,
 	}
 	setCSPWithNonce(w, nonce)
@@ -908,7 +912,8 @@ func normalizePromptKey(promptType, promptText string, options []notify.Notifica
 		raw = lines[0]
 		for _, l := range lines {
 			trimmed := strings.TrimSpace(l)
-			if trimmed != "" && !strings.HasPrefix(trimmed, "─") && !strings.HasPrefix(trimmed, "═") {
+			if trimmed != "" && !strings.HasPrefix(trimmed, "─") && !strings.HasPrefix(trimmed, "═") &&
+				!(promptType == "question" && herdr.IsQuestionProgressLine(trimmed)) {
 				raw = trimmed
 				break
 			}
@@ -962,9 +967,9 @@ func (s *Server) dispatchWaitingStatuses(waiting []herdr.AgentStatus) {
 	events := make([]notify.NotificationEvent, 0, len(waiting))
 	baseURL := s.BaseURL()
 	for _, st := range waiting {
-		// Suppress push alerts (Telegram, ntfy) for open conversational questions without options
-		// when the agent is idle (not explicitly blocked by the orchestrator).
-		if st.PromptType == "question" && len(st.PromptOptions) == 0 && st.AgentState != "blocked" {
+		// An idle agent can end a response with a conversational question. Only notify when
+		// the orchestrator or terminal output identifies a pending interaction.
+		if st.PromptType == "question" && len(st.PromptOptions) == 0 && st.AgentState != "blocked" && !herdr.IsExplicitInputPrompt(st.PromptText) {
 			continue
 		}
 
@@ -1407,13 +1412,43 @@ func (s *Server) HandleRegenerateToken(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-// HandleTelegramConfig allows the localhost admin to configure or disable the Telegram Bot at runtime.
-func (s *Server) HandleTelegramConfig(w http.ResponseWriter, r *http.Request) {
-	if !s.requirePostAndSameOrigin(w, r) {
-		return
+type telegramSettings struct {
+	Active     bool   `json:"active"`
+	Configured bool   `json:"configured"`
+	AcceptedAt string `json:"accepted_at,omitempty"`
+	LastError  string `json:"last_error,omitempty"`
+}
+
+func (s *Server) telegramSettings() telegramSettings {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	settings := telegramSettings{Configured: s.cfg.TelegramToken != "" && s.cfg.TelegramChatID != ""}
+	if s.telegramNotifier != nil {
+		settings.Active = true
+		settings.AcceptedAt, settings.LastError = s.telegramNotifier.DeliveryStatus()
 	}
+	return settings
+}
+
+func (s *Server) enableTelegramLocked() {
+	s.telegramNotifier = notify.NewTelegram(s.cfg.TelegramToken, s.cfg.TelegramChatID, s.HandleTelegramAction)
+	if s.cfg.Dispatcher != nil {
+		s.cfg.Dispatcher.RegisterOrReplace(s.telegramNotifier)
+	}
+}
+
+// HandleTelegramConfig reads or changes the Telegram settings for the local admin.
+func (s *Server) HandleTelegramConfig(w http.ResponseWriter, r *http.Request) {
 	if !s.isLocalAdmin(r) {
 		http.Error(w, "Forbidden: Localhost admin only", http.StatusForbidden)
+		return
+	}
+	if r.Method == http.MethodGet {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(s.telegramSettings())
+		return
+	}
+	if !s.requirePostAndSameOrigin(w, r) {
 		return
 	}
 
@@ -1421,6 +1456,7 @@ func (s *Server) HandleTelegramConfig(w http.ResponseWriter, r *http.Request) {
 	var payload struct {
 		BotToken string `json:"bot_token"`
 		ChatID   string `json:"chat_id"`
+		Enabled  *bool  `json:"enabled"`
 		Disable  bool   `json:"disable"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
@@ -1428,53 +1464,67 @@ func (s *Server) HandleTelegramConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	botToken := strings.TrimSpace(payload.BotToken)
-	chatID := strings.TrimSpace(payload.ChatID)
+	token, chat := strings.TrimSpace(payload.BotToken), strings.TrimSpace(payload.ChatID)
+	hasCredentials := token != "" && chat != ""
+	if (token != "") != (chat != "") || (!hasCredentials && payload.Enabled == nil && !payload.Disable) {
+		http.Error(w, "Provide both a bot token and a chat ID, or change the enabled setting.", http.StatusBadRequest)
+		return
+	}
+	enabled := !payload.Disable
+	if payload.Enabled != nil {
+		enabled = *payload.Enabled
+	}
 
 	s.mu.Lock()
-	if s.telegramNotifier != nil {
-		s.telegramNotifier.Close()
-		s.telegramNotifier = nil
+	defer s.mu.Unlock()
+	if !hasCredentials {
+		token, chat = s.cfg.TelegramToken, s.cfg.TelegramChatID
 	}
-	if payload.Disable || (botToken == "" && chatID == "") {
+	if enabled && (token == "" || chat == "") {
+		http.Error(w, "Save a bot token and chat ID first.", http.StatusBadRequest)
+		return
+	}
+	if err := config.UpdateTelegram(s.cfg.ConfigPath, strings.TrimSpace(payload.BotToken), strings.TrimSpace(payload.ChatID), !enabled); err != nil {
+		log.Printf("Failed to persist Telegram settings: %v", err)
+		http.Error(w, "Could not save Telegram settings.", http.StatusInternalServerError)
+		return
+	}
+
+	changed := token != s.cfg.TelegramToken || chat != s.cfg.TelegramChatID
+	s.cfg.TelegramToken, s.cfg.TelegramChatID = token, chat
+	if s.telegramNotifier != nil && (!enabled || changed) {
 		if s.cfg.Dispatcher != nil {
 			s.cfg.Dispatcher.Unregister("telegram")
 		}
-		s.cfg.TelegramEnabled = false
-		cfgPath := s.cfg.ConfigPath
-		s.mu.Unlock()
-		if cfgPath != "" {
-			if err := config.UpdateTelegram(cfgPath, "", ""); err != nil {
-				log.Printf("Warning: failed to persist Telegram config: %v", err)
-			}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]bool{"active": false})
-		return
+		s.telegramNotifier.Close()
+		s.telegramNotifier = nil
 	}
-	if botToken == "" || chatID == "" {
-		s.mu.Unlock()
-		http.Error(w, "Both bot_token and chat_id are required", http.StatusBadRequest)
-		return
+	if enabled && s.telegramNotifier == nil {
+		s.enableTelegramLocked()
 	}
-
-	tg := notify.NewTelegram(botToken, chatID, func(rawAction string) error {
-		return s.HandleTelegramAction(rawAction)
-	})
-	s.telegramNotifier = tg
-	s.cfg.TelegramEnabled = true
-	if s.cfg.Dispatcher != nil {
-		s.cfg.Dispatcher.RegisterOrReplace(tg)
-	}
-	cfgPath := s.cfg.ConfigPath
-	s.mu.Unlock()
-
-	if cfgPath != "" {
-		if err := config.UpdateTelegram(cfgPath, botToken, chatID); err != nil {
-			log.Printf("Warning: failed to persist Telegram config: %v", err)
-		}
-	}
-
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]bool{"active": true})
+	_ = json.NewEncoder(w).Encode(telegramSettings{Active: enabled, Configured: token != "" && chat != ""})
+}
+
+// HandleTelegramTest sends a test message when explicitly requested by the local admin.
+func (s *Server) HandleTelegramTest(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePostAndSameOrigin(w, r) {
+		return
+	}
+	if !s.isLocalAdmin(r) {
+		http.Error(w, "Forbidden: Localhost admin only", http.StatusForbidden)
+		return
+	}
+	s.mu.RLock()
+	notifier := s.telegramNotifier
+	s.mu.RUnlock()
+	if notifier == nil {
+		http.Error(w, "Enable Telegram notifications before testing.", http.StatusConflict)
+		return
+	}
+	if err := notifier.SendTest(); err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

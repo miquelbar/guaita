@@ -60,7 +60,7 @@ func TestUpdateTelegramPreservesOtherFields(t *testing.T) {
 		t.Fatalf("Save failed: %v", err)
 	}
 
-	if err := UpdateTelegram(path, "bot:tok", "111222"); err != nil {
+	if err := UpdateTelegram(path, "bot:tok", "111222", true); err != nil {
 		t.Fatalf("UpdateTelegram failed: %v", err)
 	}
 
@@ -71,7 +71,7 @@ func TestUpdateTelegramPreservesOtherFields(t *testing.T) {
 	if got.Port != "8099" || got.NtfyTopic != "keep-me" {
 		t.Errorf("expected other fields preserved, got %+v", got)
 	}
-	if got.TelegramBotToken != "bot:tok" || got.TelegramChatID != "111222" {
+	if got.TelegramBotToken != "bot:tok" || got.TelegramChatID != "111222" || !got.TelegramDisabled {
 		t.Errorf("expected updated telegram fields, got %+v", got)
 	}
 }

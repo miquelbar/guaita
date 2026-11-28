@@ -10,9 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
+	"guaita/config"
 	"guaita/herdr"
 	"guaita/notify"
-	"github.com/gorilla/websocket"
 )
 
 func TestSecurity_OneTimePairingAndNoTwoSessions(t *testing.T) {
@@ -353,7 +354,13 @@ func TestSecurity_HeadersAndTemplateHardening(t *testing.T) {
 
 func TestSecurity_TelegramConfigEndpoint(t *testing.T) {
 	disp := notify.NewDispatcher()
-	srv := New(Config{SessionToken: "tg-sec", Dispatcher: disp})
+	cfgPath := t.TempDir() + "/config.json"
+	srv := New(Config{SessionToken: "tg-sec", Dispatcher: disp, ConfigPath: cfgPath})
+	t.Cleanup(func() {
+		if srv.telegramNotifier != nil {
+			srv.telegramNotifier.Close()
+		}
+	})
 
 	// 1. Remote client cannot configure Telegram (403 Forbidden)
 	reqRemote := httptest.NewRequest(http.MethodPost, "/api/telegram/config", strings.NewReader(`{"bot_token":"123:abc","chat_id":"999"}`))
@@ -364,13 +371,13 @@ func TestSecurity_TelegramConfigEndpoint(t *testing.T) {
 		t.Fatalf("expected 403 for remote Telegram config, got %d", recRemote.Code)
 	}
 
-	// 2. GET method is rejected (405 Method Not Allowed)
+	// 2. The local admin can read the state without receiving credentials.
 	reqGet := httptest.NewRequest(http.MethodGet, "/api/telegram/config", nil)
 	reqGet.RemoteAddr = "127.0.0.1:12345"
 	recGet := httptest.NewRecorder()
 	srv.HandleTelegramConfig(recGet, reqGet)
-	if recGet.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("expected 405 for GET /api/telegram/config, got %d", recGet.Code)
+	if recGet.Code != http.StatusOK || !strings.Contains(recGet.Body.String(), `"configured":false`) {
+		t.Fatalf("expected unconfigured settings status, got %d: %s", recGet.Code, recGet.Body.String())
 	}
 
 	// 3. Localhost POST enables Telegram without echoing bot_token in response
@@ -399,6 +406,30 @@ func TestSecurity_TelegramConfigEndpoint(t *testing.T) {
 	}
 	if disp.ChannelCount() != 0 {
 		t.Fatalf("expected 0 channels after disable, got %d", disp.ChannelCount())
+	}
+	saved, err := config.Load(cfgPath)
+	if err != nil || !saved.TelegramDisabled || saved.TelegramBotToken != "123:secret" || saved.TelegramChatID != "999" {
+		t.Fatal("disabling must preserve the configured credentials and persist the switch")
+	}
+
+	testReq := httptest.NewRequest(http.MethodPost, "/api/telegram/test", nil)
+	testReq.RemoteAddr = "127.0.0.1:12345"
+	testRec := httptest.NewRecorder()
+	srv.HandleTelegramTest(testRec, testReq)
+	if testRec.Code != http.StatusConflict {
+		t.Fatalf("a disabled notifier must reject test sends, got %d", testRec.Code)
+	}
+
+	reqEnable := httptest.NewRequest(http.MethodPost, "/api/telegram/config", strings.NewReader(`{"enabled":true}`))
+	reqEnable.RemoteAddr = "127.0.0.1:12345"
+	recEnable := httptest.NewRecorder()
+	srv.HandleTelegramConfig(recEnable, reqEnable)
+	if recEnable.Code != http.StatusOK || disp.ChannelCount() != 1 {
+		t.Fatalf("expected to enable saved credentials, got %d", recEnable.Code)
+	}
+	saved, err = config.Load(cfgPath)
+	if err != nil || saved.TelegramDisabled {
+		t.Fatal("enabling must persist the enabled setting")
 	}
 }
 
@@ -492,7 +523,6 @@ func TestSecurity_BanUnbanAndAuditLog(t *testing.T) {
 		t.Errorf("expected IP to be unbanned")
 	}
 }
-
 
 func TestSecurity_DNSRebindingHostValidation(t *testing.T) {
 	srv := New(Config{
@@ -611,7 +641,6 @@ func TestSecurity_ActionSanitizationAndCSPNonce(t *testing.T) {
 		t.Errorf("expected Secure cookie when X-Forwarded-Proto is https")
 	}
 }
-
 
 func TestSecurity_LocalhostAdminToken(t *testing.T) {
 	srv := New(Config{
