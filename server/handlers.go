@@ -319,6 +319,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/admin", s.HandleAdmin)
 	mux.HandleFunc("/admin/{$}", s.HandleAdmin)
 	mux.HandleFunc("/ws", s.HandleWebSocket)
+	mux.HandleFunc("/api/status", s.HandleStatus)
 	mux.HandleFunc("/action", s.HandleAction)
 	mux.HandleFunc("/manifest.json", s.HandleManifest)
 	mux.HandleFunc("/sw.js", s.HandleServiceWorker)
@@ -999,6 +1000,38 @@ func (s *Server) dispatchWaitingStatuses(waiting []herdr.AgentStatus) {
 	s.cfg.Dispatcher.SyncWaitingPanes(events)
 }
 
+// HandleStatus returns a session snapshot when the mobile WebSocket is unavailable.
+func (s *Server) HandleStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.checkRemoteAuth(w, r) {
+		return
+	}
+	status, _, preferred, _ := s.pollStatus()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(s.sessionSnapshot(status, preferred))
+}
+
+func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsPayload {
+	s.maskConsumedWaiting(&status)
+	return wsPayload{
+		Output:        status.Output,
+		Waiting:       status.Waiting,
+		PromptType:    status.PromptType,
+		PromptText:    status.PromptText,
+		PromptOptions: status.PromptOptions,
+		PaneID:        status.PaneID,
+		SelectedPane:  preferred,
+		Panes:         status.Panes,
+		AgentState:    status.AgentState,
+		Title:         status.Title,
+		HerdrOnline:   status.HerdrOnline,
+	}
+}
+
 // HandleWebSocket streams real-time status and telemetry to connected clients.
 func (s *Server) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	if !s.checkRemoteAuth(w, r) {
@@ -1043,21 +1076,7 @@ func (s *Server) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	writeStatus := func() error {
 		status, waiting, preferred, _ := s.pollStatus()
 		s.dispatchWaitingStatuses(waiting)
-		s.maskConsumedWaiting(&status)
-
-		payload := wsPayload{
-			Output:        status.Output,
-			Waiting:       status.Waiting,
-			PromptType:    status.PromptType,
-			PromptText:    status.PromptText,
-			PromptOptions: status.PromptOptions,
-			PaneID:        status.PaneID,
-			SelectedPane:  preferred,
-			Panes:         status.Panes,
-			AgentState:    status.AgentState,
-			Title:         status.Title,
-			HerdrOnline:   status.HerdrOnline,
-		}
+		payload := s.sessionSnapshot(status, preferred)
 		if isLocal {
 			payload.Clients = s.hub.ListClients()
 			payload.AuditLog = s.ListAudit()

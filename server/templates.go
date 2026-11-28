@@ -1026,11 +1026,97 @@ const mobileTemplate = `<!DOCTYPE html>
         }
     }
 
-    let reconnectTimer = null;
+    function renderSnapshot(data, usingFallback) {
+        workspace.update(data);
+        const outputChanged = data.output !== undefined && data.output !== lastOutput;
+        const optionsSig = (data.prompt_options || []).map(o => o.key + ':' + o.label).join(',');
+        const renderSig = [
+            data.pane_id || '',
+            data.output || '',
+            data.waiting ? '1' : '0',
+            data.prompt_type || '',
+            data.prompt_text || '',
+            optionsSig
+        ].join('||');
+
+        const changed = data.output !== undefined && renderSig !== lastRenderSig;
+        const newPrompt = data.waiting && !wasWaiting;
+        wasWaiting = Boolean(data.waiting);
+        const moveActivity = newPrompt || (moveAgentAfterUser && outputChanged);
+        if (changed) {
+            lastOutput = data.output;
+            rawTracker.update(() => {
+                rawTerminal.innerText = data.output;
+            });
+        }
+        chatTracker.update(() => {
+            updateMobileStateUI(data);
+            if (usingFallback && data.herdr_online) connStatus.innerText += ' · Refreshing';
+            if (lastRenderSig !== renderSig && data.output !== undefined) {
+                lastRenderSig = renderSig;
+                if (outputChanged) agentTimeEl.innerText = nowTimeStr();
+                termSnippet.innerHTML = formatTerminalWithHighlight(
+                    data.output, data.waiting, data.prompt_type, data.prompt_text
+                );
+            }
+            if (moveActivity || (data.waiting && chatContainer.lastElementChild !== agentStatusRow)) {
+                chatContainer.appendChild(agentStatusRow);
+                moveAgentAfterUser = false;
+            }
+        });
+
+        if (newPrompt && navigator.vibrate) navigator.vibrate([250, 100, 250, 100, 300]);
+    }
+
+    let reconnectTimer;
+    let snapshotTimer;
+    let lastFrame = 0;
+    let lastSnapshot = 0;
+    let polling = false;
+    let sessionExpired = false;
+    const snapshotInterval = 2000;
+    const staleAfter = 4500;
+
+    function markReconnecting() {
+        connStatus.style.color = 'var(--text-dim)';
+        connStatus.innerText = 'Reconnecting…';
+        workspace.disconnect();
+    }
+
+    async function refreshSnapshot() {
+        if (sessionExpired || polling || Date.now() - lastFrame < staleAfter) return;
+        const frameAtStart = lastFrame;
+        polling = true;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), staleAfter);
+        try {
+            const response = await fetch('/api/status', { signal: controller.signal, cache: 'no-store' });
+            if (lastFrame !== frameAtStart) return;
+            if (response.status === 401) {
+                sessionExpired = true;
+                clearTimeout(reconnectTimer);
+                clearInterval(snapshotTimer);
+                if (ws) ws.close();
+                workspace.disconnect();
+                connStatus.style.color = 'var(--warning)';
+                connStatus.innerText = 'Session expired · Scan the pairing QR';
+                return;
+            }
+            if (!response.ok) throw new Error('Status refresh failed');
+            const data = await response.json();
+            if (lastFrame !== frameAtStart) return;
+            renderSnapshot(data, true);
+            lastSnapshot = Date.now();
+        } catch {
+            if (Date.now() - Math.max(lastFrame, lastSnapshot) >= staleAfter) markReconnecting();
+        } finally {
+            clearTimeout(timeout);
+            polling = false;
+        }
+    }
+
     function scheduleReconnect() {
-        if (reconnectTimer) return;
-        connStatus.style.color = 'var(--danger)';
-        connStatus.innerText = '● Reconnecting...';
+        if (sessionExpired || reconnectTimer) return;
         reconnectTimer = setTimeout(() => {
             reconnectTimer = null;
             connect();
@@ -1039,78 +1125,40 @@ const mobileTemplate = `<!DOCTYPE html>
     }
 
     function connect() {
-        if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) {
+        if (sessionExpired || (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN))) {
             return;
         }
         const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-        ws = new WebSocket(` + "`" + `${protocol}//${location.host}/ws` + "`" + `);
-
-        ws.onopen = () => {
-            connStatus.style.color = 'var(--success)';
-            connStatus.innerText = '● Live Herdr Link';
-            reconnectInterval = 1000;
-            if (reconnectTimer) {
-                clearTimeout(reconnectTimer);
-                reconnectTimer = null;
-            }
-        };
-
-        ws.onmessage = (event) => {
+        const socket = new WebSocket(` + "`" + `${protocol}//${location.host}/ws` + "`" + `);
+        ws = socket;
+        let deadline = setTimeout(() => socket.close(), staleAfter);
+        socket.onmessage = event => {
             try {
-                const data = JSON.parse(event.data);
-                workspace.update(data);
-                const outputChanged = data.output !== undefined && data.output !== lastOutput;
-                const optionsSig = (data.prompt_options || []).map(o => o.key + ':' + o.label).join(',');
-                const renderSig = [
-                    data.pane_id || '',
-                    data.output || '',
-                    data.waiting ? '1' : '0',
-                    data.prompt_type || '',
-                    data.prompt_text || '',
-                    optionsSig
-                ].join('||');
-
-                const changed = data.output !== undefined && renderSig !== lastRenderSig;
-                const newPrompt = data.waiting && !wasWaiting;
-                wasWaiting = Boolean(data.waiting);
-                const moveActivity = newPrompt || (moveAgentAfterUser && outputChanged);
-                if (changed) {
-                    lastOutput = data.output;
-                    rawTracker.update(() => {
-                        rawTerminal.innerText = data.output;
-                    });
-                }
-                chatTracker.update(() => {
-                    updateMobileStateUI(data);
-                    if (lastRenderSig !== renderSig && data.output !== undefined) {
-                        lastRenderSig = renderSig;
-                        if (outputChanged) agentTimeEl.innerText = nowTimeStr();
-                        termSnippet.innerHTML = formatTerminalWithHighlight(
-                            data.output, data.waiting, data.prompt_type, data.prompt_text
-                        );
-                    }
-                    if (moveActivity || (data.waiting && chatContainer.lastElementChild !== agentStatusRow)) {
-                        chatContainer.appendChild(agentStatusRow);
-                        moveAgentAfterUser = false;
-                    }
-                });
-
-                if (newPrompt && navigator.vibrate) navigator.vibrate([250, 100, 250, 100, 300]);
-
-            } catch (err) {
-                console.error("WS parse error", err);
+                renderSnapshot(JSON.parse(event.data), false);
+                lastFrame = Date.now();
+                reconnectInterval = 1000;
+                clearTimeout(deadline);
+                deadline = setTimeout(() => socket.close(), staleAfter);
+            } catch (error) {
+                console.error('Could not render session status:', error);
             }
         };
-
-        ws.onclose = () => {
-            workspace.disconnect();
+        socket.onclose = () => {
+            clearTimeout(deadline);
+            if (sessionExpired) return;
+            if (!lastSnapshot || Date.now() - lastSnapshot >= staleAfter) markReconnecting();
+            lastFrame = 0;
+            refreshSnapshot();
             scheduleReconnect();
         };
-
-        ws.onerror = (err) => {
-            console.warn("WebSocket error:", err);
-        };
     }
+
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+            refreshSnapshot();
+            connect();
+        }
+    });
 
     document.addEventListener('click', (e) => {
         if (e.target.closest('#btnFocusReplyMobile')) {
@@ -1131,6 +1179,7 @@ const mobileTemplate = `<!DOCTYPE html>
         }
     });
 
+    snapshotTimer = setInterval(refreshSnapshot, snapshotInterval);
     connect();
 </script>
 </body>

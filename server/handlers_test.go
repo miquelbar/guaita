@@ -115,6 +115,51 @@ func TestAdminRoute_LocalOnly(t *testing.T) {
 	}
 }
 
+func TestStatusSnapshotRequiresRemoteSession(t *testing.T) {
+	srv := New(Config{SessionToken: "pair-secret"})
+	var polls int
+	srv.statusProvider = func() (herdr.AgentStatus, error) {
+		polls++
+		return herdr.AgentStatus{
+			PaneID: "w1:p1", Output: "Agent output", HerdrOnline: true,
+			Panes: []herdr.PaneSummary{{PaneID: "w1:p1", AgentState: "working"}},
+		}, nil
+	}
+	handler := srv.Routes()
+	request := func(path, session string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "http://localhost:8085"+path, nil)
+		req.RemoteAddr = "192.168.1.51:50000"
+		if session != "" {
+			req.AddCookie(&http.Cookie{Name: "guaita_session", Value: session})
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	denied := request("/api/status?token=pair-secret", "")
+	if denied.Code != http.StatusUnauthorized || polls != 0 || strings.Contains(denied.Body.String(), "Agent output") {
+		t.Fatalf("unexpected unauthorized status response: code %d, polls %d", denied.Code, polls)
+	}
+	session, ok := srv.claimPairingToken("pair-secret")
+	if !ok {
+		t.Fatal("status request consumed the pairing token")
+	}
+	res := request("/api/status", session)
+	if res.Code != http.StatusOK || res.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unexpected snapshot status or cache header: %d, %s", res.Code, res.Header().Get("Cache-Control"))
+	}
+	var data wsPayload
+	if err := json.NewDecoder(res.Body).Decode(&data); err != nil {
+		t.Fatal(err)
+	}
+	if !data.HerdrOnline || data.Output != "Agent output" || len(data.Panes) != 1 || data.Panes[0].PaneID != data.PaneID {
+		t.Fatalf("unexpected session status: %+v", data)
+	}
+	if data.PairingURL != "" || len(data.Clients) != 0 || len(data.AuditLog) != 0 {
+		t.Fatal("remote status included local admin details")
+	}
+}
+
 func TestHandleIndex_RemoteUnauthorized(t *testing.T) {
 	srv := New(Config{SessionToken: "secret123", SessionDays: 7})
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
