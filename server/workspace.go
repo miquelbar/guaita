@@ -324,6 +324,7 @@ const workspaceScript = `
         const lines = terminalLines(output);
         const draftFooter = /^(?:(?:gpt-|codex)\S*[^·]*·|←\s+for agents\b)/i;
         const status = /^(?:[•●]\s+)?(?:Queued follow-up inputs|Working \(|Worked for |Searched |Ran |Edited |Explored |Planning |Called |Reconnecting|Conversation compacted)/;
+        const turnBoundary = /^(?:Worked for \d|Working \(|Queued follow-up inputs$)/;
         let end = lines.length;
         for (let i = end - 1; i >= 0; i--) {
             if (draftFooter.test(lines[i].trim())) {
@@ -351,7 +352,9 @@ const workspaceScript = `
                 current = {role: match[1] === '›' ? 'user' : 'agent', text: match[2].trimEnd()};
                 messages.push(current);
                 previousWidth = line.trimEnd().length;
-            } else if (current && /^\s+[└├│]/.test(line)) {
+            } else if (turnBoundary.test(body)) {
+                current = null;
+            } else if (current && !blank && /^ {2}[└├│]\s/.test(line)) {
                 // Tool output groups begin with a nested tree row.
                 messages.pop();
                 current = null;
@@ -360,8 +363,8 @@ const workspaceScript = `
                 blank = true;
             } else if (/^\+\s+(?:show details|\d+ lines?\b)/i.test(body)) {
                 current = null;
-            } else if (current && /^ {2}\S/.test(line) && !draftFooter.test(body) &&
-                (current.role === 'agent' || previousWidth >= Math.max(24, width - 16))) {
+            } else if (current && /^ {2,}\S/.test(line) && !draftFooter.test(body) &&
+                (current.role === 'agent' || (/^ {2}\S/.test(line) && previousWidth >= Math.max(24, width - 16)))) {
                 current.text += (blank ? '\n\n' : '\n') + line.slice(2).trimEnd();
                 previousWidth = line.trimEnd().length;
                 blank = false;

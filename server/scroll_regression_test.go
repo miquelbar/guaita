@@ -26,6 +26,28 @@ for (const variant of variants) {
 assert.deepEqual(codexMessages('› Please compare the available versions of\n  staging and production.\n\n• I will check.' + footer), [
     {role:'user', text:'Please compare the available versions of\nstaging and production.'}, {role:'agent', text:'I will check.'}
 ]);
+const report = '• The next step is the private slot.\n\n' +
+    '   Area                 Pending\n' +
+    '  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n' +
+    '   Scheduling           Add private offers.\n' +
+    '                         Close expired offers.\n' +
+    '  ───────────────────────────────\n' +
+    '   Payments             Verify reconciliation.\n\n' +
+    '  The broader roadmap follows.\n\n' +
+    '  Example project · Release roadmap\n\n' +
+    '  Worked for 1m 22s';
+assert.deepEqual(codexMessages(report + footer), [{
+    role:'agent',
+    text:'The next step is the private slot.\n\n' +
+        ' Area                 Pending\n' +
+        '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n' +
+        ' Scheduling           Add private offers.\n' +
+        '                       Close expired offers.\n' +
+        '───────────────────────────────\n' +
+        ' Payments             Verify reconciliation.\n\n' +
+        'The broader roadmap follows.\n\n' +
+        'Example project · Release roadmap'
+}]);
 `
 	command := exec.Command(node, "-")
 	command.Stdin = strings.NewReader(script)
