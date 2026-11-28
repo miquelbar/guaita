@@ -1,5 +1,16 @@
 package server
 
+const conversationStatusHTML = `<div class="conversation-empty" data-state="connecting" role="status">
+    <svg class="conversation-signal" viewBox="0 0 64 64" width="64" height="64" aria-hidden="true">
+        <path class="conversation-signal-frame" d="M18 14h28a9 9 0 0 1 9 9v16a9 9 0 0 1-9 9H31l-10 7v-7h-3a9 9 0 0 1-9-9V23a9 9 0 0 1 9-9Z"/>
+        <circle cx="22" cy="31" r="2.5"/>
+        <circle cx="32" cy="31" r="2.5"/>
+        <circle cx="42" cy="31" r="2.5"/>
+    </svg>
+    <strong class="conversation-status">Connecting to Herdr…</strong>
+    <span class="conversation-hint"></span>
+</div>`
+
 const workspaceCSS = `
         .mobile-header { gap: 8px; }
         .mobile-header .avatar-circle { display: none; }
@@ -120,12 +131,35 @@ const workspaceCSS = `
         }
         .activity-scroll [hidden] { display: none; }
         .conversation-empty {
+            display: grid;
+            justify-items: center;
+            gap: 6px;
             margin: auto;
             max-width: 32ch;
             color: var(--text-dim);
             text-align: center;
             font-size: 0.875rem;
             line-height: 1.5;
+        }
+        .conversation-status { color: var(--text); font-size: 0.9375rem; }
+        .conversation-signal { color: var(--text-dim); }
+        .conversation-signal-frame { fill: var(--surface); stroke: var(--surface-border); stroke-width: 1.5; }
+        .conversation-signal circle { fill: currentColor; }
+        .conversation-empty[data-state="working"] .conversation-signal { color: var(--accent); }
+        .conversation-empty[data-state="idle"] .conversation-signal circle {
+            animation: conversation-pulse 2.8s ease-in-out infinite;
+        }
+        .conversation-empty[data-state="working"] .conversation-signal circle {
+            animation: conversation-pulse 1.35s ease-in-out infinite;
+        }
+        .conversation-empty .conversation-signal circle:nth-of-type(2) { animation-delay: 140ms; }
+        .conversation-empty .conversation-signal circle:nth-of-type(3) { animation-delay: 280ms; }
+        @keyframes conversation-pulse {
+            0%%, 65%%, 100%% { opacity: 0.45; }
+            25%% { opacity: 1; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .conversation-empty[data-state] .conversation-signal circle { animation: none; }
         }
         .conversation-message {
             align-self: flex-start;
@@ -232,7 +266,26 @@ const workspaceScript = `
     function createConversation(container, controls) {
         const pendingByPane = new Map();
         const empty = container.querySelector('.conversation-empty');
+        const emptyStatus = empty.querySelector('.conversation-status');
+        const emptyHint = empty.querySelector('.conversation-hint');
         let activePane = '';
+
+        function setEmptyState(state) {
+            if (empty.dataset.state === state) return;
+            const states = {
+                reconnecting: ['Reconnecting…', 'Waiting for session updates.'],
+                expired: ['Session expired.', 'Scan a new pairing QR code.'],
+                offline: ['Herdr is offline.', 'Session updates will resume when it reconnects.'],
+                noPane: ['No active session.', 'An agent will appear here when it starts.'],
+                working: ['Agent is working…', 'Open Terminal to follow live output.'],
+                done: ['Agent finished its turn.', 'Open Terminal to review its output.'],
+                idle: ['Waiting for an agent request.', 'Questions and approvals will appear here.']
+            };
+            const [title, hint] = states[state];
+            empty.dataset.state = state;
+            emptyStatus.textContent = title;
+            emptyHint.textContent = hint;
+        }
 
         function append(pane, role, label, text) {
             const message = document.createElement('article');
@@ -261,6 +314,9 @@ const workspaceScript = `
         }
 
         return {
+            disconnect(expired = false) {
+                setEmptyState(expired ? 'expired' : 'reconnecting');
+            },
             receive(data) {
                 activePane = data.pane_id || '';
                 for (const pane of data.panes || []) {
@@ -269,6 +325,10 @@ const workspaceScript = `
                 if (!activePane || !data.waiting) {
                     pendingByPane.delete(activePane);
                     controls.remove();
+                    const state = data.herdr_online === false ? 'offline' : !activePane ? 'noPane' :
+                        data.agent_state === 'working' || data.agent_state === 'running' ? 'working' :
+                        data.agent_state === 'done' ? 'done' : 'idle';
+                    setEmptyState(state);
                     updateEmpty();
                     return;
                 }

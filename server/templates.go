@@ -443,7 +443,7 @@ const mobileTemplate = `<!DOCTYPE html>
         <main class="mobile-session">
     <div class="activity-view" id="mobileActivity">
     <div id="chatView" class="chat-container activity-scroll" tabindex="0" aria-label="Agent conversation">
-        <p class="conversation-empty">Waiting for an agent request. Your replies will appear here.</p>
+        ` + conversationStatusHTML + `
         <div id="approvalCard" class="approval-card" style="display: none;">
             <div id="optionsPillsMobile" class="action-pills-column" style="display: none;"></div>
             <div id="confirmPillsMobile" class="action-pills">
@@ -748,6 +748,7 @@ const mobileTemplate = `<!DOCTYPE html>
         connStatus.style.color = 'var(--text-dim)';
         connStatus.innerText = 'Reconnecting…';
         workspace.disconnect();
+        activity.disconnect();
     }
 
     async function refreshSnapshot() {
@@ -765,6 +766,7 @@ const mobileTemplate = `<!DOCTYPE html>
                 clearInterval(snapshotTimer);
                 if (ws) ws.close();
                 workspace.disconnect();
+                activity.disconnect(true);
                 connStatus.style.color = 'var(--warning)';
                 connStatus.innerText = 'Session expired · Scan the pairing QR';
                 return;
@@ -1418,7 +1420,7 @@ const adminTemplate = `<!DOCTYPE html>
 
             <div class="activity-view" id="adminActivity">
             <div id="adminChatBody" class="chat-body activity-scroll" tabindex="0" aria-label="Agent conversation">
-                <p class="conversation-empty">Waiting for an agent request. Your replies will appear here.</p>
+                ` + conversationStatusHTML + `
                 <div id="approvalBannerAdmin" class="approval-banner" style="display: none;">
                     <div id="optionsActionsAdmin" class="action-grid-column" style="display: none;"></div>
                     <div id="confirmActionsAdmin" class="action-grid">
@@ -1879,6 +1881,7 @@ const adminTemplate = `<!DOCTYPE html>
 
         ws.onclose = () => {
             workspace.disconnect();
+            activity.disconnect();
             scheduleAdminReconnect();
         };
 
