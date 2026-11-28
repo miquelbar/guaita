@@ -47,11 +47,13 @@ type AgentStatus struct {
 	Title         string         `json:"title,omitempty"`
 	HerdrOnline   bool           `json:"herdr_online"`
 	Panes         []PaneSummary  `json:"panes,omitempty"`
+	CodexActivity bool           `json:"-"`
 }
 
 type paneMeta struct {
 	isAgent bool
 	backend string
+	agent   string
 }
 
 // ErrMultilineUnsupported indicates that a pane cannot submit multiline input through Herdr.
@@ -181,6 +183,7 @@ var codexQuestionFooter = regexp.MustCompile(`(?i)^(?:[>❯›»]\s*ask codex to
 
 // PromptPendingQuestion identifies a question whose form is collapsed in Codex.
 const PromptPendingQuestion = "pending_question"
+const PromptCodexChoice = "codex_choice"
 
 func pendingQuestionText(lines []string) string {
 	for i := len(lines) - 1; i >= 1 && i >= len(lines)-8; i-- {
@@ -203,19 +206,19 @@ func IsQuestionProgressLine(line string) bool {
 	return questionProgress.MatchString(line)
 }
 
-func questionOverlay(lines []string) string {
+func questionOverlay(lines []string) (string, []PromptOption) {
 	for i := len(lines) - 1; i >= 0 && i >= len(lines)-4; i-- {
 		if !questionSubmitHint.MatchString(lines[i]) {
 			continue
 		}
 		for j := i - 1; j >= 0 && j >= i-32; j-- {
 			if IsQuestionProgressLine(lines[j]) {
-				return strings.Join(lines[j:i], "\n")
+				return parseQuestionChoices(lines[j:i], lines[i:])
 			}
 		}
 		break
 	}
-	return ""
+	return "", nil
 }
 
 // IsExplicitInputPrompt identifies an input instruction in a detected question.
@@ -553,7 +556,14 @@ func analyzePrompt(outputText, agentState string, initiallyWaiting bool) (bool, 
 	contentTail := tailSliceJoin(contentLines, 6)
 	contentTail5 := tailSliceJoin(contentLines, 5)
 
-	// First, check if structured menu options exist (numbered, lettered, or inline slash choices)
+	if question, options := questionOverlay(contentLines); question != "" {
+		if len(options) > 0 {
+			return true, PromptCodexChoice, question, options
+		}
+		return true, "question", question, nil
+	}
+
+	// Check for other structured menus (numbered, lettered, or inline slash choices).
 	opts, optStart, optEnd := extractMenuOptions(contentLines)
 	if len(opts) >= 2 {
 		contextEnd := optStart
@@ -580,9 +590,6 @@ func analyzePrompt(outputText, agentState string, initiallyWaiting bool) (bool, 
 			}
 		}
 		return true, pType, strings.Join(context, "\n"), opts
-	}
-	if question := questionOverlay(contentLines); question != "" {
-		return true, "question", question, nil
 	}
 	if question := pendingQuestionText(contentLines); question != "" {
 		return true, PromptPendingQuestion, question, nil
@@ -714,7 +721,7 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 					TerminalID:    a.TerminalID,
 					CompletionSeq: a.CompletionSeq,
 				})
-				metaMap[a.PaneID] = paneMeta{isAgent: true, backend: "herdr"}
+				metaMap[a.PaneID] = paneMeta{isAgent: true, backend: "herdr", agent: a.Agent}
 			}
 		}
 	}
@@ -757,24 +764,11 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 		}, nil, nil
 	}
 
-	readPane := func(id string) string {
-		// Use passive terminal sources ("detection" -> fallback "visible") to completely decouple
-		// Guaita background reads from Herdr's active terminal viewport.
-		// Avoid "--source recent-unwrapped --lines N" which triggers Herdr's active alt_screen_read,
-		// synthesizing scroll-up and bottom-probe events that cause phantom scrolling and
-		// "Back to bottom" UI flickers in Herdr while the user is working.
-		raw, err := execCommand(bin, "pane", "read", id, "--source", "detection").Output()
-		if err != nil || len(raw) == 0 {
-			raw, _ = execCommand(bin, "pane", "read", id, "--source", "visible").Output()
-		}
-		return string(raw)
-	}
-
 	// 3. Read and analyze all panes so prompts/questions on unfocused panes are always detected and notified
 	outputs := make(map[string]string, len(panes))
 	waitingStatuses := make([]AgentStatus, 0)
 	for i := range panes {
-		pOut := readPane(panes[i].PaneID)
+		pOut := readPane(bin, panes[i].PaneID)
 		if strings.TrimSpace(pOut) == "" {
 			pOut = "Terminal active (waiting for agent activity in pane " + panes[i].PaneID + ")"
 		}
@@ -849,6 +843,7 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 		Title:         selected.Title,
 		HerdrOnline:   true,
 		Panes:         panes,
+		CodexActivity: strings.EqualFold(selected.Agent, "codex"),
 	}, waitingStatuses, nil
 }
 

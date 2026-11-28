@@ -214,7 +214,8 @@ const workspaceCSS = `
         }
         .conversation-meta strong { color: var(--accent); }
         .conversation-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-        .conversation-message .opt-label { min-width: 0; overflow-wrap: anywhere; }
+        .conversation-message .opt-label { min-width: 0; overflow-wrap: anywhere; white-space: pre-line; }
+        .conversation-message .open-question { margin: 0 10px 4px 0; }
         .review-terminal {
             padding: 6px 0;
             border: 0;
@@ -300,6 +301,50 @@ const workspaceCSS = `
 `
 
 const workspaceScript = `
+    function codexMessages(output) {
+        const lines = terminalLines(output);
+        const draftFooter = /^(?:(?:gpt-|codex)\S*[^·]*·|←\s+for agents\b)/i;
+        const status = /^(?:[•●]\s+)?(?:Queued follow-up inputs|Working \(|Worked for |Searched |Ran |Edited |Explored |Planning |Called |Reconnecting|Conversation compacted)/;
+        let end = lines.length;
+        for (let i = end - 1; i >= 0; i--) {
+            if (draftFooter.test(lines[i].trim())) {
+                // A composer is followed by the model and shortcut footer.
+                for (let j = i - 1; j >= 0; j--) {
+                    if (/^›(?:\s|$)/.test(lines[j])) { end = j; break; }
+                    if (/^[•●]|^\s*Question \d+\/\d+|^\s*\? \d+ questions?/.test(lines[j])) break;
+                }
+                break;
+            }
+        }
+        const messages = [];
+        let current = null;
+        let blank = false;
+        for (const line of lines.slice(0, end)) {
+            const body = line.trim();
+            if (/^Question \d+\/\d+|^\? \d+ questions?/.test(body)) break;
+            const match = /^([›•●])\s+(.+)$/.exec(line);
+            if (match) {
+                current = null;
+                blank = false;
+                if (status.test(line) || /^(?:Ask Codex to do anything|\d+[.)]\s)/.test(match[2])) continue;
+                current = {role: match[1] === '›' ? 'user' : 'agent', text: match[2].trimEnd()};
+                messages.push(current);
+            } else if (current && /^\s+[└├│]/.test(line)) {
+                // Tool output groups begin with a nested tree row.
+                messages.pop();
+                current = null;
+            } else if (!body) {
+                blank = true;
+            } else if (current && /^ {2}\S|^ {3,}\S/.test(line) && !draftFooter.test(body)) {
+                current.text += (blank ? '\n\n' : '\n') + line.slice(2).trimEnd();
+                blank = false;
+            } else {
+                current = null;
+            }
+        }
+        return messages;
+    }
+
     function scrollToLatestMessage(container, message) {
         container.scrollTop = container.scrollHeight;
         if (!message || !container.clientHeight) return;
@@ -310,6 +355,7 @@ const workspaceScript = `
 
     function createConversation(container, controls) {
         const pendingByPane = new Map();
+        const observedByPane = new Map();
         const empty = container.querySelector('.conversation-empty');
         const emptyStatus = empty.querySelector('.conversation-status');
         const emptyHint = empty.querySelector('.conversation-hint');
@@ -333,7 +379,7 @@ const workspaceScript = `
             emptyHint.textContent = hint;
         }
 
-        function append(pane, role, label, text) {
+        function append(pane, role, label, text, observed = false, questionID = '') {
             const message = document.createElement('article');
             message.className = 'conversation-message ' + role;
             message.dataset.messagePane = pane;
@@ -342,21 +388,55 @@ const workspaceScript = `
             meta.className = 'conversation-meta';
             const author = document.createElement('strong');
             author.textContent = label;
-            const time = document.createElement('time');
-            const now = new Date();
-            time.dateTime = now.toISOString();
-            time.textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-            meta.append(author, time);
+            meta.appendChild(author);
+            if (!observed) {
+                const time = document.createElement('time');
+                const now = new Date();
+                time.dateTime = now.toISOString();
+                time.textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                meta.appendChild(time);
+            }
             const content = document.createElement('div');
             content.className = 'conversation-text';
             content.textContent = text;
             message.append(meta, content);
-            container.appendChild(message);
+            const question = questionID && Array.from(container.querySelectorAll('[data-question-id]')).find(
+                row => row.dataset.messagePane === pane && row.dataset.questionId === questionID
+            );
+            const before = question ? question.nextSibling : observed ? pendingByPane.get(pane)?.message : null;
+            container.insertBefore(message, before || null);
             return message;
         }
 
         function updateEmpty() {
             empty.hidden = container.querySelector('[data-message-pane]:not([hidden])') !== null;
+        }
+
+        function receiveMessages(data) {
+            if (!activePane || !data.codex_activity) return;
+            const next = codexMessages(data.output);
+            if (!next.length) return;
+            const observed = observedByPane.get(activePane) || [];
+            const same = (a, b) => a.role === b.role && a.text === b.text;
+            let overlap = Math.min(observed.length, next.length);
+            while (overlap && !next.slice(0, overlap).every((item, i) => {
+                const previous = observed[observed.length - overlap + i];
+                return same(item, previous) || (i === overlap - 1 && item.role === 'agent' &&
+                    previous.role === item.role && item.text.startsWith(previous.text));
+            })) overlap--;
+            if (!overlap && next.every((item, i) => same(item, observed[i] || {}))) return;
+            if (overlap && !same(next[overlap - 1], observed.at(-1))) {
+                const last = observed.at(-1);
+                last.text = next[overlap - 1].text;
+                last.message.querySelector('.conversation-text').textContent = last.text;
+            }
+            const additions = next.slice(overlap).map(item => ({
+                ...item,
+                message: append(activePane, item.role, item.role === 'user' ? 'You' : 'Agent', item.text, true)
+            }));
+            const merged = observed.concat(additions);
+            for (const item of merged.splice(0, Math.max(0, merged.length - 150))) item.message.remove();
+            observedByPane.set(activePane, merged);
         }
 
         return {
@@ -371,6 +451,7 @@ const workspaceScript = `
             },
             receive(data) {
                 activePane = data.pane_id || '';
+                receiveMessages(data);
                 for (const pane of data.panes || []) {
                     if (pane.pane_id !== activePane && !pane.waiting) pendingByPane.delete(pane.pane_id);
                 }
@@ -393,8 +474,11 @@ const workspaceScript = `
                     const label = data.prompt_options?.length ? 'Agent · Choice' :
                         data.prompt_type === 'pending_question' ? 'Agent · Pending question' :
                         data.prompt_type === 'question' ? 'Agent · Question' : 'Agent · Approval';
-                    const text = data.prompt_text || 'This session needs your input.';
+                    const text = data.prompt_type === 'pending_question' && data.question_id
+                        ? (data.prompt_text || 'Question pending.').replace(/ Press Shift\+Left in Codex to open the question form\.$/, '')
+                        : data.prompt_text || 'This session needs your input.';
                     pending = { key, message: append(activePane, 'agent', label, text) };
+                    if (data.question_id) pending.message.dataset.questionId = data.question_id;
                     pendingByPane.set(activePane, pending);
                 }
                 if (controls.parentElement !== pending.message) pending.message.appendChild(controls);
@@ -404,8 +488,8 @@ const workspaceScript = `
                     return pending.message;
                 }
             },
-            sent(text, pane) {
-                append(pane, 'user', 'You', text);
+            sent(text, pane, questionID) {
+                append(pane, 'user', 'You', text, false, questionID);
                 updateEmpty();
             }
         };
@@ -530,6 +614,8 @@ const workspaceScript = `
         let sending = false;
         let listSignature = '';
         let connected = false;
+        let terminalConversation = false;
+        let activeQuestion = '';
 
         function report(message, error = false) {
             status.textContent = message;
@@ -537,7 +623,7 @@ const workspaceScript = `
         }
 
         function updateSendButton() {
-            sendButton.disabled = !connected || !active || pendingSelection !== null || sending || !input.value.trim();
+            sendButton.disabled = !connected || !active || Boolean(activeQuestion) || pendingSelection !== null || sending || !input.value.trim();
         }
 
         function setOpen(open) {
@@ -654,14 +740,20 @@ const workspaceScript = `
             }
         });
 
-        async function send(action, composer = false, label = '') {
+        async function send(action, composer = false, label = '', questionID = '') {
             if (sending || !action.trim()) return;
+            if (composer && activeQuestion) {
+                report('Use the question controls in Activity.');
+                return;
+            }
             if (!connected || !active || pendingSelection !== null) {
                 report(pendingSelection !== null ? 'Switching sessions…' : 'Waiting for an active session.');
                 return;
             }
             const target = active;
             const params = new URLSearchParams({ action, pane_id: target });
+            if (questionID) params.set('question_id', questionID);
+            const showSent = questionID ? action !== 'open' : !composer || !terminalConversation;
             if (composer && action.includes('\n')) params.set('multiline', '1');
             sending = true;
             report('Sending…');
@@ -671,7 +763,7 @@ const workspaceScript = `
                 if (!response.ok) {
                     const messages = {
                         400: 'Message is invalid or too long.',
-                        409: 'This request was already handled.',
+                        409: questionID ? 'This question changed. Check Activity for the current options.' : 'This request was already handled.',
                         422: 'Multiline input requires a Herdr agent session.'
                     };
                     throw new Error(messages[response.status] || 'The agent did not accept the message.');
@@ -683,8 +775,10 @@ const workspaceScript = `
                         resizeDraft();
                     }
                 }
-                onSend(composer ? action : (label || action.toUpperCase()), target);
-                if (active === target && pendingSelection === null) report('Sent');
+                if (showSent) onSend(composer ? action : (label || action.toUpperCase()), target, questionID);
+                if (active === target && pendingSelection === null) {
+                    report(questionID && action === 'open' ? (activeQuestion === questionID ? 'Opening question…' : '') : 'Sent');
+                }
                 if (onSuccess) onSuccess();
             } catch (error) {
                 if (active === target && pendingSelection === null) report(error.message || 'Could not send.', true);
@@ -719,6 +813,10 @@ const workspaceScript = `
             },
             update(data) {
                 connected = true;
+                terminalConversation = Boolean(data.codex_activity);
+                const nextQuestion = data.question_id || '';
+                if (activeQuestion !== nextQuestion && status.textContent === 'Opening question…') report('');
+                activeQuestion = nextQuestion;
                 const next = data.pane_id || '';
                 selected = data.selected_pane || '';
                 if (next !== active) {

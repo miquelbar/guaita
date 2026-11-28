@@ -452,6 +452,7 @@ const mobileTemplate = `<!DOCTYPE html>
     <div id="chatView" class="chat-container activity-scroll" tabindex="0" aria-label="Agent conversation">
         ` + conversationStatusHTML + `
         <div id="approvalCard" class="approval-card" style="display: none;">
+            <button type="button" class="pill-btn pill-reply open-question" data-action="open" hidden>Open question</button>
             <button type="button" id="reviewTerminalMobile" class="review-terminal">Review in Terminal</button>
             <div id="optionsPillsMobile" class="action-pills-column" style="display: none;"></div>
             <div id="confirmPillsMobile" class="action-pills">
@@ -614,7 +615,7 @@ const mobileTemplate = `<!DOCTYPE html>
         feedback: 'mobileFeedback', form: mobileForm, input: userInputEl,
         activity: chatContainer,
         onSessionChange: () => chatTracker.scrollToBottom(),
-        onSend: (text, paneID) => chatTracker.update(() => activity.sent(text, paneID)),
+        onSend: (text, paneID, questionID) => chatTracker.update(() => activity.sent(text, paneID, questionID)),
         onSuccess: () => { if (navigator.vibrate) navigator.vibrate(50); }
     });
 
@@ -694,7 +695,11 @@ const mobileTemplate = `<!DOCTYPE html>
     function updateMobileStateUI(data) {
         const isWaiting = Boolean(data.waiting);
         const isPendingQuestion = isWaiting && data.prompt_type === 'pending_question';
-        const isQuestion = isWaiting && data.prompt_type === 'question';
+        const isCodexChoice = data.prompt_type === 'codex_choice';
+        const isQuestion = isWaiting && (data.prompt_type === 'question' || isCodexChoice);
+        const openQuestion = approvalCard.querySelector('.open-question');
+        openQuestion.hidden = !isPendingQuestion || !data.question_id;
+        openQuestion.dataset.questionId = data.question_id || '';
         const isWorking = !isWaiting && data.agent_state === 'working';
         const isOffline = data.herdr_online === false;
 
@@ -704,7 +709,7 @@ const mobileTemplate = `<!DOCTYPE html>
             connStatus.innerText = '⚪ Backend Offline';
         } else if (isPendingQuestion || isQuestion) {
             connStatus.style.color = 'var(--warning)';
-            connStatus.innerText = isPendingQuestion ? 'Question pending' : 'Waiting for reply';
+            connStatus.innerText = isPendingQuestion ? 'Question pending' : isCodexChoice ? 'Choice required' : 'Waiting for reply';
         } else if (isWaiting) {
             connStatus.style.color = 'var(--danger)';
             connStatus.innerText = 'Approval required';
@@ -724,7 +729,7 @@ const mobileTemplate = `<!DOCTYPE html>
                 approvalCard.classList.remove('question-mode');
                 confirmPillsMobile.style.display = 'none';
                 if (btnFocusReplyMobile) btnFocusReplyMobile.style.display = 'none';
-                questionPillsMobile.style.display = 'grid';
+                questionPillsMobile.style.display = isCodexChoice ? 'none' : 'grid';
                 optionsPillsMobile.style.display = 'flex';
                 optionsPillsMobile.innerHTML = '';
                 data.prompt_options.forEach(opt => {
@@ -744,11 +749,13 @@ const mobileTemplate = `<!DOCTYPE html>
                     }
                     btn.className = 'pill-btn pill-option ' + styleClass;
                     btn.dataset.action = opt.key;
+                    if (isCodexChoice) btn.dataset.questionId = data.question_id || '';
+                    btn.disabled = isCodexChoice && !data.question_id;
                     btn.innerHTML = '<span class="opt-key-badge">' + escapeHTML(opt.key) + '</span><span class="opt-label">' + icon + ' ' + escapeHTML(opt.label) + '</span>';
                     optionsPillsMobile.appendChild(btn);
                 });
                 if (mobileForm) mobileForm.classList.remove('awaiting-reply');
-                if (userInputEl) userInputEl.placeholder = 'Enter a custom option';
+                if (userInputEl) userInputEl.placeholder = isCodexChoice ? 'Choose an option in Activity' : 'Enter a custom option';
             } else if (isPendingQuestion || isQuestion) {
                 approvalCard.classList.add('question-mode');
                 optionsPillsMobile.style.display = 'none';
@@ -757,7 +764,7 @@ const mobileTemplate = `<!DOCTYPE html>
                 if (btnFocusReplyMobile) btnFocusReplyMobile.style.display = '';
                 questionPillsMobile.style.display = isPendingQuestion ? 'none' : 'grid';
                 if (mobileForm) mobileForm.classList.toggle('awaiting-reply', !isPendingQuestion);
-                if (userInputEl) userInputEl.placeholder = isPendingQuestion ? 'Message to agent' : 'Write your reply';
+                if (userInputEl) userInputEl.placeholder = isPendingQuestion ? 'Open the question in Activity' : 'Write your reply';
             } else {
                 approvalCard.classList.remove('question-mode');
                 optionsPillsMobile.style.display = 'none';
@@ -902,7 +909,8 @@ const mobileTemplate = `<!DOCTYPE html>
         const actionBtn = e.target.closest('[data-action]');
         if (actionBtn) {
             workspace.send(actionBtn.dataset.action, false,
-                actionBtn.querySelector('.opt-label')?.textContent.trim() || actionBtn.textContent.trim());
+                actionBtn.querySelector('.opt-label')?.textContent.trim() || actionBtn.textContent.trim(),
+                actionBtn.dataset.questionId);
         }
     });
 
@@ -1498,6 +1506,7 @@ const adminTemplate = `<!DOCTYPE html>
             <div id="adminChatBody" class="chat-body activity-scroll" tabindex="0" aria-label="Agent conversation">
                 ` + conversationStatusHTML + `
                 <div id="approvalBannerAdmin" class="approval-banner" style="display: none;">
+                    <button type="button" class="btn-act btn-act-reply open-question" data-action="open" hidden>Open question</button>
                     <button type="button" id="reviewTerminalAdmin" class="review-terminal">Review in Terminal</button>
                     <div id="optionsActionsAdmin" class="action-grid-column" style="display: none;"></div>
                     <div id="confirmActionsAdmin" class="action-grid">
@@ -1780,7 +1789,7 @@ const adminTemplate = `<!DOCTYPE html>
         feedback: 'adminFeedback', form: adminInputPill, input: adminInputEl,
         activity: chatBody,
         onSessionChange: () => adminChatTracker.scrollToBottom(),
-        onSend: (text, paneID) => adminChatTracker.update(() => activity.sent(text, paneID))
+        onSend: (text, paneID, questionID) => adminChatTracker.update(() => activity.sent(text, paneID, questionID))
     });
 
     function switchAdminSection(section) {
@@ -1818,7 +1827,11 @@ const adminTemplate = `<!DOCTYPE html>
     function updateAdminStateUI(data) {
         const isWaiting = Boolean(data.waiting);
         const isPendingQuestion = isWaiting && data.prompt_type === 'pending_question';
+        const isCodexChoice = data.prompt_type === 'codex_choice';
         const isQuestion = isWaiting && data.prompt_type === 'question';
+        const openQuestion = approvalBanner.querySelector('.open-question');
+        openQuestion.hidden = !isPendingQuestion || !data.question_id;
+        openQuestion.dataset.questionId = data.question_id || '';
         const hasOptions = isWaiting && Array.isArray(data.prompt_options) && data.prompt_options.length > 0;
         const isWorking = !isWaiting && data.agent_state === 'working';
         const isOffline = data.herdr_online === false;
@@ -1853,7 +1866,7 @@ const adminTemplate = `<!DOCTYPE html>
                 approvalBanner.classList.remove('question-mode');
                 confirmActionsAdmin.style.display = 'none';
                 if (btnFocusReplyAdmin) btnFocusReplyAdmin.style.display = 'none';
-                questionActionsAdmin.style.display = 'flex';
+                questionActionsAdmin.style.display = isCodexChoice ? 'none' : 'flex';
                 optionsActionsAdmin.style.display = 'flex';
                 optionsActionsAdmin.innerHTML = '';
                 data.prompt_options.forEach(opt => {
@@ -1873,11 +1886,13 @@ const adminTemplate = `<!DOCTYPE html>
                     }
                     btn.className = 'btn-act btn-act-option ' + styleClass;
                     btn.dataset.action = opt.key;
+                    if (isCodexChoice) btn.dataset.questionId = data.question_id || '';
+                    btn.disabled = isCodexChoice && !data.question_id;
                     btn.innerHTML = '<span class="opt-key-badge">' + escapeHTML(opt.key) + '</span><span class="opt-label">' + icon + ' ' + escapeHTML(opt.label) + '</span>';
                     optionsActionsAdmin.appendChild(btn);
                 });
                 if (adminInputPill) adminInputPill.classList.remove('awaiting-reply');
-                if (adminInputEl) adminInputEl.placeholder = 'Enter a custom option';
+                if (adminInputEl) adminInputEl.placeholder = isCodexChoice ? 'Choose an option in Activity' : 'Enter a custom option';
             } else if (isPendingQuestion || isQuestion) {
                 approvalBanner.classList.add('question-mode');
                 optionsActionsAdmin.style.display = 'none';
@@ -1886,7 +1901,7 @@ const adminTemplate = `<!DOCTYPE html>
                 if (btnFocusReplyAdmin) btnFocusReplyAdmin.style.display = '';
                 questionActionsAdmin.style.display = isPendingQuestion ? 'none' : 'flex';
                 if (adminInputPill) adminInputPill.classList.toggle('awaiting-reply', !isPendingQuestion);
-                if (adminInputEl) adminInputEl.placeholder = isPendingQuestion ? 'Message to agent' : 'Write your reply';
+                if (adminInputEl) adminInputEl.placeholder = isPendingQuestion ? 'Open the question in Activity' : 'Write your reply';
             } else {
                 approvalBanner.classList.remove('question-mode');
                 optionsActionsAdmin.style.display = 'none';
@@ -2257,7 +2272,8 @@ const adminTemplate = `<!DOCTYPE html>
         const actionBtn = e.target.closest('[data-action]');
         if (actionBtn) {
             workspace.send(actionBtn.dataset.action, false,
-                actionBtn.querySelector('.opt-label')?.textContent.trim() || actionBtn.textContent.trim());
+                actionBtn.querySelector('.opt-label')?.textContent.trim() || actionBtn.textContent.trim(),
+                actionBtn.dataset.questionId);
             return;
         }
         const fnBtn = e.target.closest('[data-fn]');

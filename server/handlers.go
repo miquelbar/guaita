@@ -786,6 +786,8 @@ type wsPayload struct {
 	PromptType    string               `json:"prompt_type,omitempty"`
 	PromptText    string               `json:"prompt_text,omitempty"`
 	PromptOptions []herdr.PromptOption `json:"prompt_options,omitempty"`
+	QuestionID    string               `json:"question_id,omitempty"`
+	CodexActivity bool                 `json:"codex_activity,omitempty"`
 	PaneID        string               `json:"pane_id,omitempty"`
 	SelectedPane  string               `json:"selected_pane,omitempty"`
 	Panes         []herdr.PaneSummary  `json:"panes,omitempty"`
@@ -880,7 +882,8 @@ func (s *Server) maskConsumedWaiting(status *herdr.AgentStatus) {
 	if dispatcher == nil {
 		return
 	}
-	if status.Waiting && dispatcher.IsWaitingConsumed(status.PaneID) {
+	if status.Waiting && !herdr.IsCodexQuestion(status.PromptType) &&
+		dispatcher.IsWaitingConsumed(status.PaneID) {
 		status.Waiting = false
 		status.PromptType = ""
 		status.PromptText = ""
@@ -891,7 +894,9 @@ func (s *Server) maskConsumedWaiting(status *herdr.AgentStatus) {
 	}
 	status.Panes = append([]herdr.PaneSummary(nil), status.Panes...)
 	for i := range status.Panes {
-		if status.Panes[i].Waiting && dispatcher.IsWaitingConsumed(status.Panes[i].PaneID) {
+		pane := &status.Panes[i]
+		if pane.Waiting && !herdr.IsCodexQuestion(pane.PromptType) &&
+			dispatcher.IsWaitingConsumed(pane.PaneID) {
 			status.Panes[i].Waiting = false
 			status.Panes[i].PromptType = ""
 			status.Panes[i].PromptText = ""
@@ -1025,12 +1030,12 @@ func (s *Server) dispatchWaitingStatuses(waiting []herdr.AgentStatus) {
 
 		label := "Approval Required"
 		body := st.Output
-		reviewOnly := st.PromptType == herdr.PromptPendingQuestion
-		if len(st.PromptOptions) > 0 {
-			label = fmt.Sprintf("Options Menu (%d Choices)", len(st.PromptOptions))
-		} else if reviewOnly {
+		reviewOnly := herdr.IsCodexQuestion(st.PromptType)
+		if reviewOnly {
 			label = "Question Pending"
 			body = st.PromptText
+		} else if len(st.PromptOptions) > 0 {
+			label = fmt.Sprintf("Options Menu (%d Choices)", len(st.PromptOptions))
 		} else if st.PromptType == "question" {
 			label = "Question (Reply Needed)"
 		}
@@ -1079,12 +1084,18 @@ func (s *Server) HandleStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsPayload {
 	s.maskConsumedWaiting(&status)
+	var questionID string
+	if status.CodexActivity && status.Waiting {
+		questionID = herdr.QuestionActionID(status.PromptType, status.PromptText, status.PromptOptions)
+	}
 	return wsPayload{
 		Output:        status.Output,
 		Waiting:       status.Waiting,
 		PromptType:    status.PromptType,
 		PromptText:    status.PromptText,
 		PromptOptions: status.PromptOptions,
+		QuestionID:    questionID,
+		CodexActivity: status.CodexActivity,
 		PaneID:        status.PaneID,
 		SelectedPane:  preferred,
 		Panes:         status.Panes,
@@ -1247,6 +1258,20 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 	action := r.FormValue("action")
 	multiline := r.PostForm.Get("multiline") == "1"
 	paneID := strings.TrimSpace(r.FormValue("pane_id"))
+	if questionID := r.PostForm.Get("question_id"); questionID != "" {
+		err := herdr.SendQuestionAction(paneID, questionID, action)
+		if errors.Is(err, herdr.ErrQuestionChanged) {
+			http.Error(w, "Conflict: question has changed", http.StatusConflict)
+			return
+		}
+		if err != nil {
+			http.Error(w, "Bad Gateway: failed to send question key", http.StatusBadGateway)
+			return
+		}
+		s.RecordAudit(s.effectiveRemoteIP(r), "ACTION", fmt.Sprintf("[%s] Question: %s", paneID, action))
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	if action == "" && r.Body != nil {
 		var payload struct {
 			Action string `json:"action"`
