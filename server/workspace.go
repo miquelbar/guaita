@@ -233,6 +233,52 @@ const workspaceCSS = `
         }
         .conversation-meta strong { color: var(--accent); }
         .conversation-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+        .conversation-message.has-table {
+            width: min(100%%, 72ch);
+            max-width: 100%%;
+        }
+        .has-table .conversation-text { container-type: inline-size; }
+        .conversation-text > :is(p, h3) { margin: 0; }
+        .conversation-text > h3 { font-size: 1em; font-weight: 650; }
+        .has-table .conversation-text > * + * { margin-top: 0.8rem; }
+        .conversation-table {
+            width: 100%%;
+            table-layout: fixed;
+            border-collapse: collapse;
+            white-space: normal;
+        }
+        .conversation-table :is(th, td) {
+            padding: 8px;
+            border-bottom: 1px solid var(--surface-border);
+            text-align: start;
+            vertical-align: top;
+        }
+        .conversation-table thead th { color: var(--text-dim); font-size: 0.8125rem; }
+        .conversation-table tbody th { font-weight: 650; }
+        .conversation-table[data-columns="2"] th:first-child { width: 26%%; }
+        @container (max-width: 420px) {
+            .conversation-table, .conversation-table :is(tbody, tr, td, th) { display: block; }
+            .conversation-table thead {
+                position: absolute;
+                inline-size: 1px;
+                block-size: 1px;
+                overflow: hidden;
+                clip-path: inset(50%%);
+            }
+            .conversation-table tbody tr {
+                padding: 10px 0;
+                border-bottom: 1px solid var(--surface-border);
+            }
+            .conversation-table tbody :is(th, td) { padding: 0; border: 0; }
+            .conversation-table tbody td { margin-top: 4px; }
+            .conversation-table[data-columns="2"] tbody th:first-child { width: auto; }
+            .conversation-table td[data-column]::before {
+                content: attr(data-column);
+                display: block;
+                color: var(--text-dim);
+                font-size: 0.8125rem;
+            }
+        }
         .opt-label { min-width: 0; overflow-wrap: anywhere; white-space: pre-line; }
         .active-question .open-question:not([hidden]) { display: inline-flex; margin-right: 8px; }
         .review-terminal {
@@ -382,6 +428,96 @@ const workspaceScript = `
         container.replaceChildren(...data.prompt_options.map(createButton));
     }
 
+    function readTerminalTable(lines, start) {
+        const headerRule = lines[start + 1] || '';
+        if (!/^━{2,}(?: {2,}━{2,})+$/.test(headerRule)) return null;
+        const cuts = Array.from(headerRule.matchAll(/━{2,}/g), section => section.index);
+        const readCells = line => {
+            const characters = Array.from(line);
+            if (cuts.slice(1).some(index => index < characters.length && characters[index] !== ' ')) return null;
+            return cuts.map((offset, index) => characters.slice(offset, cuts[index + 1]).join('').trim());
+        };
+        const headers = readCells(lines[start]);
+        if (!headers || headers.some(cell => !cell)) return null;
+        const rows = [];
+        let row = null;
+        let end = start + 2;
+        for (; end < lines.length && lines[end].trim(); end++) {
+            if (/^─{2,}(?: {2,}─{2,})+$/.test(lines[end])) {
+                if (!row) return null;
+                rows.push(row);
+                row = null;
+                continue;
+            }
+            const cells = readCells(lines[end]);
+            if (!cells || (!row && !cells[0])) return null;
+            row = row ? row.map((cell, index) => [cell, cells[index]].filter(Boolean).join(' ')) : cells;
+        }
+        if (row) rows.push(row);
+        return rows.length ? { headers, rows, end } : null;
+    }
+
+    function renderTerminalTable({ headers, rows }) {
+        const table = document.createElement('table');
+        table.className = 'conversation-table';
+        table.dataset.columns = headers.length;
+        table.setAttribute('role', 'table');
+        const head = table.createTHead();
+        const body = table.createTBody();
+        head.setAttribute('role', 'rowgroup');
+        body.setAttribute('role', 'rowgroup');
+        for (const [group, values] of [[head, [headers]], [body, rows]]) {
+            for (const valuesForRow of values) {
+                const row = group.insertRow();
+                row.setAttribute('role', 'row');
+                valuesForRow.forEach((value, index) => {
+                    const heading = group === head || index === 0;
+                    const cell = document.createElement(heading ? 'th' : 'td');
+                    cell.setAttribute('role', group === head ? 'columnheader' : heading ? 'rowheader' : 'cell');
+                    if (heading) cell.scope = group === head ? 'col' : 'row';
+                    else if (headers.length > 2) cell.dataset.column = headers[index];
+                    cell.textContent = value;
+                    row.appendChild(cell);
+                });
+            }
+        }
+        return table;
+    }
+
+    function renderObservedReply(container, text) {
+        const lines = terminalLines(text);
+        const blocks = [];
+        let textStart = 0;
+        for (let index = 0; index < lines.length; index++) {
+            const table = readTerminalTable(lines, index);
+            if (!table) continue;
+            blocks.push(lines.slice(textStart, index).join('\n'), table);
+            textStart = table.end;
+            index = table.end - 1;
+        }
+        container.parentElement.classList.toggle('has-table', blocks.length > 0);
+        if (!blocks.length) {
+            container.textContent = text;
+            return;
+        }
+        blocks.push(lines.slice(textStart).join('\n'));
+        container.replaceChildren();
+        for (const block of blocks) {
+            if (typeof block !== 'string') {
+                container.appendChild(renderTerminalTable(block));
+                continue;
+            }
+            for (const paragraph of block.trim().split(/\n\s*\n/)) {
+                if (!paragraph) continue;
+                const heading = /^#{1,6} (.+)$/.exec(paragraph);
+                const node = document.createElement(heading ? 'h3' : 'p');
+                const structured = /(?:^|\n)(?:\s|[-*•>] |\d+\. )/.test(paragraph);
+                node.textContent = heading ? heading[1] : structured ? paragraph : paragraph.replace(/\n/g, ' ');
+                container.appendChild(node);
+            }
+        }
+    }
+
     function scrollToLatestMessage(container, message) {
         container.scrollTop = container.scrollHeight;
         if (!message || !container.clientHeight) return;
@@ -448,8 +584,9 @@ const workspaceScript = `
             }
             const content = document.createElement('div');
             content.className = 'conversation-text';
-            content.textContent = text;
             message.append(meta, content);
+            if (observed && role === 'agent') renderObservedReply(content, text);
+            else content.textContent = text;
             const question = questionID && Array.from(container.querySelectorAll('[data-question-id]')).find(
                 row => row.dataset.messagePane === pane && row.dataset.questionId === questionID
             );
@@ -484,7 +621,7 @@ const workspaceScript = `
                 next[overlap - 1].role === 'agent' && next[overlap - 1].text.startsWith(observed.at(-1).text)) {
                 const last = observed.at(-1);
                 last.text = next[overlap - 1].text;
-                last.message.querySelector('.conversation-text').textContent = last.text;
+                renderObservedReply(last.message.querySelector('.conversation-text'), last.text);
             }
             const additions = next.slice(overlap).map(item => ({
                 ...item,

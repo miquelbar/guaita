@@ -48,6 +48,25 @@ assert.deepEqual(codexMessages(report + footer), [{
         'The broader roadmap follows.\n\n' +
         'Example project · Release roadmap'
 }]);
+const tableRow = (heading, value) => (' ' + heading).padEnd(15) + value;
+const cells = [
+    ' Intro',
+    '',
+    tableRow('Area', 'Pending'),
+    '━━━━━━━━━━━━  ━━━━━━━━━━━━━━━━━━',
+    tableRow('Scheduling', 'Add private offers.'),
+    tableRow('', 'Close expired offers.'),
+    '────────────  ──────────────────',
+    tableRow('Payments', 'Verify reconciliation.'),
+    '',
+    'The broader roadmap follows.'
+];
+assert.deepEqual(readTerminalTable(cells, 2), {
+    headers: ['Area', 'Pending'],
+    rows: [['Scheduling', 'Add private offers. Close expired offers.'], ['Payments', 'Verify reconciliation.']],
+    end: 8
+});
+assert.equal(readTerminalTable(['Heading', '━━━━━━━━', 'ordinary text'], 0), null);
 `
 	command := exec.Command(node, "-")
 	command.Stdin = strings.NewReader(script)
