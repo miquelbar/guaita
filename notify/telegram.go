@@ -33,6 +33,8 @@ type telegramMessage struct {
 	Text string
 }
 
+const telegramAlertHeading = "🛡️ <b>Guaita Sentinel Alert</b>\n\n"
+
 // NewTelegram creates a TelegramNotifier and starts the callback query listener if enabled.
 func NewTelegram(token, chatID string, onAction func(string) error) *TelegramNotifier {
 	t := &TelegramNotifier{
@@ -154,7 +156,7 @@ func (t *TelegramNotifier) Notify(event NotificationEvent) error {
 		headerLine = fmt.Sprintf("Agent in pane <code>%s</code> asked a question and is waiting for your reply:", html.EscapeString(event.PaneID))
 	}
 
-	messageText := fmt.Sprintf("🛡️ <b>Guaita Sentinel Alert</b>\n\n%s\n\n<pre>%s</pre>",
+	messageText := telegramAlertHeading + fmt.Sprintf("%s\n\n<pre>%s</pre>",
 		headerLine,
 		html.EscapeString(body),
 	)
@@ -266,11 +268,12 @@ func (t *TelegramNotifier) DeliveryStatus() (acceptedAt, lastError string) {
 	return t.acceptedAt, t.lastError
 }
 
-// SendTest sends a plain test message without modifying any pending approval.
+// SendTest sends a test alert without modifying any pending approval.
 func (t *TelegramNotifier) SendTest() error {
 	_, err := t.sendMessage(map[string]interface{}{
-		"chat_id": t.ChatID,
-		"text":    "Guaita test notification. Telegram accepted delivery to this chat.",
+		"chat_id":    t.ChatID,
+		"parse_mode": "HTML",
+		"text":       telegramAlertHeading + "Telegram accepted delivery to this chat.\n\n✅ <b>TEST NOTIFICATION</b>",
 	})
 	return err
 }
@@ -278,8 +281,9 @@ func (t *TelegramNotifier) SendTest() error {
 // NotifyTurnFinished sends a status message without approval buttons.
 func (t *TelegramNotifier) NotifyTurnFinished(paneID string) error {
 	_, err := t.sendMessage(map[string]interface{}{
-		"chat_id": t.ChatID,
-		"text":    fmt.Sprintf("Guaita: Codex finished its turn in %s.", paneID),
+		"chat_id":    t.ChatID,
+		"parse_mode": "HTML",
+		"text":       telegramAlertHeading + fmt.Sprintf("Codex finished its turn in pane <code>%s</code>.\n\n✅ <b>TURN COMPLETE</b>", html.EscapeString(paneID)),
 	})
 	return err
 }

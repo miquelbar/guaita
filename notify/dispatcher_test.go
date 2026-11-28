@@ -631,20 +631,21 @@ func TestTelegramNotifier_TestRequiresDeliveryConfirmation(t *testing.T) {
 	}
 }
 
-func TestTelegramNotifier_CompletionsHaveNoApprovalButtons(t *testing.T) {
+func TestTelegramNotifier_CompletionUsesAlertFormatWithoutApprovalButtons(t *testing.T) {
 	tg := &TelegramNotifier{Token: "token", ChatID: "123", Client: &http.Client{
 		Transport: mockTransport(func(req *http.Request) (*http.Response, error) {
 			var data map[string]any
 			if err := json.NewDecoder(req.Body).Decode(&data); err != nil {
 				t.Fatal(err)
 			}
-			if data["reply_markup"] != nil || data["text"] != "Guaita: Codex finished its turn in w1:p1." {
+			want := "🛡️ <b>Guaita Sentinel Alert</b>\n\nCodex finished its turn in pane <code>w1:p1&lt;&amp;</code>.\n\n✅ <b>TURN COMPLETE</b>"
+			if data["reply_markup"] != nil || data["parse_mode"] != "HTML" || data["text"] != want {
 				t.Fatalf("unexpected payload: %+v", data)
 			}
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":{"message_id":42}}`))}, nil
 		}),
 	}}
-	if err := tg.NotifyTurnFinished("w1:p1"); err != nil {
+	if err := tg.NotifyTurnFinished("w1:p1<&"); err != nil {
 		t.Fatal(err)
 	}
 }
