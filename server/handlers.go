@@ -882,7 +882,7 @@ func (s *Server) maskConsumedWaiting(status *herdr.AgentStatus) {
 	if dispatcher == nil {
 		return
 	}
-	if status.Waiting && !herdr.IsCodexQuestion(status.PromptType) &&
+	if status.Waiting && !herdr.UsesQuestionAction(status.PromptType) &&
 		dispatcher.IsWaitingConsumed(status.PaneID) {
 		status.Waiting = false
 		status.PromptType = ""
@@ -895,7 +895,7 @@ func (s *Server) maskConsumedWaiting(status *herdr.AgentStatus) {
 	status.Panes = append([]herdr.PaneSummary(nil), status.Panes...)
 	for i := range status.Panes {
 		pane := &status.Panes[i]
-		if pane.Waiting && !herdr.IsCodexQuestion(pane.PromptType) &&
+		if pane.Waiting && !herdr.UsesQuestionAction(pane.PromptType) &&
 			dispatcher.IsWaitingConsumed(pane.PaneID) {
 			status.Panes[i].Waiting = false
 			status.Panes[i].PromptType = ""
@@ -1030,7 +1030,7 @@ func (s *Server) dispatchWaitingStatuses(waiting []herdr.AgentStatus) {
 
 		label := "Approval Required"
 		body := st.Output
-		reviewOnly := herdr.IsCodexQuestion(st.PromptType)
+		reviewOnly := herdr.UsesQuestionAction(st.PromptType)
 		if reviewOnly {
 			label = "Question Pending"
 			body = st.PromptText
@@ -1085,7 +1085,7 @@ func (s *Server) HandleStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsPayload {
 	s.maskConsumedWaiting(&status)
 	var questionID string
-	if status.CodexActivity && status.Waiting {
+	if status.Waiting && (status.CodexActivity || status.PromptType == herdr.PromptAgyChoice) {
 		questionID = herdr.QuestionActionID(status.PromptType, status.PromptText, status.PromptOptions)
 	}
 	return wsPayload{
@@ -1265,7 +1265,11 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, herdr.ErrQuestionUnchanged) {
-			http.Error(w, "Codex did not advance the question", http.StatusGatewayTimeout)
+			http.Error(w, "The agent did not advance the question", http.StatusGatewayTimeout)
+			return
+		}
+		if errors.Is(err, herdr.ErrQuestionOptionClipped) {
+			http.Error(w, "Read the entire option in Codex before choosing it", http.StatusPreconditionFailed)
 			return
 		}
 		if err != nil {

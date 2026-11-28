@@ -448,10 +448,10 @@ const mobileTemplate = `<!DOCTYPE html>
             </div>
         </nav>
         <main class="mobile-session">
-    <div class="activity-view" id="mobileActivity">
     <section id="mobileActiveQuestion" class="active-question" aria-label="Active question" hidden>
         <div class="conversation-text" aria-live="polite"></div>
     </section>
+    <div class="activity-view" id="mobileActivity">
     <div id="chatView" class="chat-container activity-scroll" tabindex="0" aria-label="Agent conversation">
         ` + conversationStatusHTML + `
         <div id="approvalCard" class="approval-card" style="display: none;">
@@ -698,8 +698,8 @@ const mobileTemplate = `<!DOCTYPE html>
     function updateMobileStateUI(data) {
         const isWaiting = Boolean(data.waiting);
         const isPendingQuestion = isWaiting && data.prompt_type === 'pending_question';
-        const isCodexChoice = data.prompt_type === 'codex_choice';
-        const isQuestion = isWaiting && (data.prompt_type === 'question' || isCodexChoice);
+        const isGuardedChoice = data.prompt_type === 'codex_choice' || data.prompt_type === 'agy_choice';
+        const isQuestion = isWaiting && (data.prompt_type === 'question' || isGuardedChoice);
         const openQuestion = approvalCard.querySelector('.open-question');
         openQuestion.hidden = !isPendingQuestion || !data.question_id;
         openQuestion.dataset.questionId = data.question_id || '';
@@ -712,7 +712,7 @@ const mobileTemplate = `<!DOCTYPE html>
             connStatus.innerText = '⚪ Backend Offline';
         } else if (isPendingQuestion || isQuestion) {
             connStatus.style.color = 'var(--warning)';
-            connStatus.innerText = isPendingQuestion ? 'Question pending' : isCodexChoice ? 'Choice required' : 'Waiting for reply';
+            connStatus.innerText = isPendingQuestion ? 'Question pending' : isGuardedChoice ? 'Choice required' : 'Waiting for reply';
         } else if (isWaiting) {
             connStatus.style.color = 'var(--danger)';
             connStatus.innerText = 'Approval required';
@@ -732,7 +732,7 @@ const mobileTemplate = `<!DOCTYPE html>
                 approvalCard.classList.remove('question-mode');
                 confirmPillsMobile.style.display = 'none';
                 if (btnFocusReplyMobile) btnFocusReplyMobile.style.display = 'none';
-                questionPillsMobile.style.display = isCodexChoice ? 'none' : 'grid';
+                questionPillsMobile.style.display = isGuardedChoice ? 'none' : 'grid';
                 optionsPillsMobile.style.display = 'flex';
                 updatePromptOptions(optionsPillsMobile, data, opt => {
                     const btn = document.createElement('button');
@@ -751,13 +751,13 @@ const mobileTemplate = `<!DOCTYPE html>
                     }
                     btn.className = 'pill-btn pill-option ' + styleClass;
                     btn.dataset.action = opt.key;
-                    if (isCodexChoice) btn.dataset.questionId = data.question_id || '';
-                    btn.disabled = isCodexChoice && !data.question_id;
+                    if (isGuardedChoice) btn.dataset.questionId = data.question_id || '';
+                    btn.disabled = isGuardedChoice && !data.question_id;
                     btn.innerHTML = '<span class="opt-key-badge">' + escapeHTML(opt.key) + '</span><span class="opt-label">' + icon + ' ' + escapeHTML(opt.label) + '</span>';
                     return btn;
                 });
                 if (mobileForm) mobileForm.classList.remove('awaiting-reply');
-                if (userInputEl) userInputEl.placeholder = isCodexChoice ? 'Choose an option in Activity' : 'Enter a custom option';
+                if (userInputEl) userInputEl.placeholder = isGuardedChoice ? 'Choose an option in Activity' : 'Enter a custom option';
             } else if (isPendingQuestion || isQuestion) {
                 approvalCard.classList.add('question-mode');
                 optionsPillsMobile.style.display = 'none';
@@ -793,11 +793,10 @@ const mobileTemplate = `<!DOCTYPE html>
         terminal.receive(data.pane_id, data.output);
         const newPrompt = data.waiting && !wasWaiting;
         wasWaiting = Boolean(data.waiting);
-        chatTracker.update(() => {
-            updateMobileStateUI(data);
-            if (usingFallback && data.herdr_online) connStatus.innerText += ' · Refreshing';
-            return activity.receive(data);
-        });
+        updateMobileStateUI(data);
+        activity.updateQuestion(data);
+        if (usingFallback && data.herdr_online) connStatus.innerText += ' · Refreshing';
+        chatTracker.update(() => activity.receive(data));
         if (newPrompt && navigator.vibrate) navigator.vibrate([250, 100, 250, 100, 300]);
     }
 
@@ -1504,10 +1503,10 @@ const adminTemplate = `<!DOCTYPE html>
                 </nav>
                 </div>
 
-            <div class="activity-view" id="adminActivity">
             <section id="adminActiveQuestion" class="active-question" aria-label="Active question" hidden>
                 <div class="conversation-text" aria-live="polite"></div>
             </section>
+            <div class="activity-view" id="adminActivity">
             <div id="adminChatBody" class="chat-body activity-scroll" tabindex="0" aria-label="Agent conversation">
                 ` + conversationStatusHTML + `
                 <div id="approvalBannerAdmin" class="approval-banner" style="display: none;">
@@ -1832,7 +1831,7 @@ const adminTemplate = `<!DOCTYPE html>
     function updateAdminStateUI(data) {
         const isWaiting = Boolean(data.waiting);
         const isPendingQuestion = isWaiting && data.prompt_type === 'pending_question';
-        const isCodexChoice = data.prompt_type === 'codex_choice';
+        const isGuardedChoice = data.prompt_type === 'codex_choice' || data.prompt_type === 'agy_choice';
         const isQuestion = isWaiting && data.prompt_type === 'question';
         const openQuestion = approvalBanner.querySelector('.open-question');
         openQuestion.hidden = !isPendingQuestion || !data.question_id;
@@ -1871,7 +1870,7 @@ const adminTemplate = `<!DOCTYPE html>
                 approvalBanner.classList.remove('question-mode');
                 confirmActionsAdmin.style.display = 'none';
                 if (btnFocusReplyAdmin) btnFocusReplyAdmin.style.display = 'none';
-                questionActionsAdmin.style.display = isCodexChoice ? 'none' : 'flex';
+                questionActionsAdmin.style.display = isGuardedChoice ? 'none' : 'flex';
                 optionsActionsAdmin.style.display = 'flex';
                 updatePromptOptions(optionsActionsAdmin, data, opt => {
                     const btn = document.createElement('button');
@@ -1890,13 +1889,13 @@ const adminTemplate = `<!DOCTYPE html>
                     }
                     btn.className = 'btn-act btn-act-option ' + styleClass;
                     btn.dataset.action = opt.key;
-                    if (isCodexChoice) btn.dataset.questionId = data.question_id || '';
-                    btn.disabled = isCodexChoice && !data.question_id;
+                    if (isGuardedChoice) btn.dataset.questionId = data.question_id || '';
+                    btn.disabled = isGuardedChoice && !data.question_id;
                     btn.innerHTML = '<span class="opt-key-badge">' + escapeHTML(opt.key) + '</span><span class="opt-label">' + icon + ' ' + escapeHTML(opt.label) + '</span>';
                     return btn;
                 });
                 if (adminInputPill) adminInputPill.classList.remove('awaiting-reply');
-                if (adminInputEl) adminInputEl.placeholder = isCodexChoice ? 'Choose an option in Activity' : 'Enter a custom option';
+                if (adminInputEl) adminInputEl.placeholder = isGuardedChoice ? 'Choose an option in Activity' : 'Enter a custom option';
             } else if (isPendingQuestion || isQuestion) {
                 approvalBanner.classList.add('question-mode');
                 optionsActionsAdmin.style.display = 'none';
@@ -1961,10 +1960,9 @@ const adminTemplate = `<!DOCTYPE html>
                 const data = JSON.parse(event.data);
                 workspace.update(data);
                 terminal.receive(data.pane_id, data.output);
-                adminChatTracker.update(() => {
-                    updateAdminStateUI(data);
-                    return activity.receive(data);
-                });
+                updateAdminStateUI(data);
+                activity.updateQuestion(data);
+                adminChatTracker.update(() => activity.receive(data));
 
                 if (data.clients) {
                     renderClients(data.clients);

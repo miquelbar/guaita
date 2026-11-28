@@ -177,13 +177,17 @@ var (
 var questionProgress = regexp.MustCompile(`^Question [0-9]+/[0-9]+(?: |$)`)
 var questionSubmitHint = regexp.MustCompile(`(?i)\bto submit (answer|all)\b`)
 var confirmationHeading = regexp.MustCompile(`(?i)^would you like to (run|make|apply|allow|execute)\b.*\?$`)
-var queuedQuestion = regexp.MustCompile(`^\?\s+([1-9][0-9]* questions?)$`)
+var queuedQuestion = regexp.MustCompile(`^\?\s+([1-9][0-9]* questions?)(?:\s+·\s+\d+s)?$`)
 var queuedQuestionShortcut = regexp.MustCompile(`(?i)^(?:⇧\s*←|shift\+left)\s+to answer$`)
 var codexQuestionFooter = regexp.MustCompile(`(?i)^(?:[>❯›»]\s*ask codex to do anything$|(?:gpt-|codex)\S*(?: [^·]+)?\s+·|←\s+for agents\b|⚠\s+\d+ warnings?\b)`)
+var asyncQuestionProgress = regexp.MustCompile(`^[1-9][0-9]* of [1-9][0-9]*$`)
+var asyncQuestionSubmit = regexp.MustCompile(`(?i)^\S+\s+submit(?:\s{2,}|$)`)
+var asyncQuestionNavigation = regexp.MustCompile(`(?i)\b(?:main prompt|prev question|next question|queued messages)\b`)
 
 // PromptPendingQuestion identifies a question whose form is collapsed in Codex.
 const PromptPendingQuestion = "pending_question"
 const PromptCodexChoice = "codex_choice"
+const PromptAgyChoice = "agy_choice"
 
 func pendingQuestionText(lines []string) string {
 	for i := len(lines) - 1; i >= 1 && i >= len(lines)-8; i-- {
@@ -194,7 +198,8 @@ func pendingQuestionText(lines []string) string {
 			}
 			return ""
 		}
-		if !isTUIChromeLine(line) && !codexQuestionFooter.MatchString(line) {
+		if !isTUIChromeLine(line) && !codexQuestionFooter.MatchString(line) &&
+			!(i > 0 && strings.Contains(line, " · ") && codexQuestionFooter.MatchString(lines[i-1])) {
 			break
 		}
 	}
@@ -208,12 +213,24 @@ func IsQuestionProgressLine(line string) bool {
 
 func questionOverlay(lines []string) (string, []PromptOption) {
 	for i := len(lines) - 1; i >= 0 && i >= len(lines)-8; i-- {
+		if lines[i] == asyncQuestionReadHint ||
+			(asyncQuestionSubmit.MatchString(lines[i]) && asyncQuestionNavigation.MatchString(strings.Join(lines[i:], " "))) {
+			for j := i - 1; j >= 0; j-- {
+				if asyncQuestionProgress.MatchString(lines[j]) {
+					return parseQuestionChoices(lines[j:i], lines[i:], true)
+				}
+				if strings.TrimLeft(lines[j], "•● ") == "Queued follow-up inputs" && j+1 < i {
+					return parseQuestionChoices(lines[j+1:i], lines[i:], true)
+				}
+			}
+			break
+		}
 		if !questionSubmitHint.MatchString(lines[i]) {
 			continue
 		}
 		for j := i - 1; j >= 0; j-- {
 			if IsQuestionProgressLine(lines[j]) {
-				return parseQuestionChoices(lines[j:i], lines[i:])
+				return parseQuestionChoices(lines[j:i], lines[i:], false)
 			}
 		}
 		break
@@ -773,7 +790,7 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 			pOut = "Terminal active (waiting for agent activity in pane " + panes[i].PaneID + ")"
 		}
 		outputs[panes[i].PaneID] = pOut
-		isWait, pType, pText, pOpts := analyzePrompt(pOut, panes[i].AgentState, panes[i].Waiting)
+		isWait, pType, pText, pOpts := analyzePanePrompt(pOut, panes[i].Agent, panes[i].AgentState, panes[i].Waiting)
 		panes[i].Waiting = isWait
 		panes[i].PromptType = pType
 		panes[i].PromptText = pText

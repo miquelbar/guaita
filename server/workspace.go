@@ -526,6 +526,18 @@ const workspaceScript = `
         container.scrollTop -= Math.max(0, inset - top);
     }
 
+    function hasActiveQuestion(data) {
+        return data.waiting && ['pending_question', 'codex_choice', 'agy_choice', 'question'].includes(data.prompt_type);
+    }
+
+    function activeQuestionText(data) {
+        const text = data.prompt_text || 'This session needs your input.';
+        if (data.prompt_type === 'pending_question' && data.question_id) {
+            return text.replace(/ Press Shift\+Left in Codex to open the question form\.$/, '');
+        }
+        return text;
+    }
+
     function createConversation(container, controls, questionPanel) {
         const pendingByPane = new Map();
         const observedByPane = new Map();
@@ -537,15 +549,12 @@ const workspaceScript = `
         let liveQuestion = null;
         const questionText = questionPanel.querySelector('.conversation-text');
 
-        function showQuestion(message, text = '') {
+        function markLiveQuestion(message) {
             if (liveQuestion !== message) {
                 liveQuestion?.removeAttribute('data-live-question');
                 liveQuestion = message;
                 if (message) message.dataset.liveQuestion = '';
             }
-            questionPanel.hidden = !message;
-            if (questionText.textContent !== text) questionText.textContent = text;
-            if (message && controls.parentElement !== questionPanel) questionPanel.appendChild(controls);
         }
 
         function setEmptyState(state) {
@@ -633,6 +642,17 @@ const workspaceScript = `
         }
 
         return {
+            updateQuestion(data) {
+                const visible = hasActiveQuestion(data);
+                questionPanel.hidden = !visible;
+                if (!visible) return;
+                const text = activeQuestionText(data);
+                if (questionText.textContent !== text) {
+                    questionText.textContent = text;
+                    questionPanel.scrollTop = 0;
+                }
+                if (controls.parentElement !== questionPanel) questionPanel.appendChild(controls);
+            },
             show() {
                 if (!unseenPrompt) return;
                 unseenPrompt = false;
@@ -649,7 +669,7 @@ const workspaceScript = `
                     if (pane.pane_id !== activePane && !pane.waiting) pendingByPane.delete(pane.pane_id);
                 }
                 if (!activePane || !data.waiting) {
-                    showQuestion(null);
+                    markLiveQuestion(null);
                     pendingByPane.delete(activePane);
                     unseenPrompt = false;
                     controls.remove();
@@ -668,21 +688,20 @@ const workspaceScript = `
                     const label = data.prompt_options?.length ? 'Agent · Choice' :
                         data.prompt_type === 'pending_question' ? 'Agent · Pending question' :
                         data.prompt_type === 'question' ? 'Agent · Question' : 'Agent · Approval';
-                    const text = data.prompt_type === 'pending_question' && data.question_id
-                        ? (data.prompt_text || 'Question pending.').replace(/ Press Shift\+Left in Codex to open the question form\.$/, '')
-                        : data.prompt_text || 'This session needs your input.';
+                    const text = activeQuestionText(data);
                     pending = { key, message: append(activePane, 'agent', label, text) };
                     if (data.question_id) pending.message.dataset.questionId = data.question_id;
                     pendingByPane.set(activePane, pending);
                 }
-                if (data.question_id) {
-                    showQuestion(pending.message, pending.message.querySelector('.conversation-text').textContent);
+                const standalone = hasActiveQuestion(data);
+                if (standalone) {
+                    markLiveQuestion(pending.message);
                 } else {
-                    showQuestion(null);
+                    markLiveQuestion(null);
                     if (controls.parentElement !== pending.message) pending.message.appendChild(controls);
                 }
                 updateEmpty();
-                if (isNew && !data.question_id) {
+                if (isNew && !standalone) {
                     unseenPrompt = !container.clientHeight;
                     return pending.message;
                 }
@@ -811,6 +830,8 @@ const workspaceScript = `
         let pendingSelection = null;
         let selectionTimer;
         let sending = false;
+        let openingQuestion = '';
+        let queuedChoice = null;
         let listSignature = '';
         let connected = false;
         let terminalConversation = false;
@@ -940,7 +961,15 @@ const workspaceScript = `
         });
 
         async function send(action, composer = false, label = '', questionID = '') {
-            if (sending || !action.trim()) return;
+            if (!action.trim()) return;
+            if (sending) {
+                if (openingQuestion && questionID && questionID === activeQuestion &&
+                    questionID !== openingQuestion && action !== 'open') {
+                    queuedChoice = { action, label, questionID, pane: active };
+                    report('Sending choice…');
+                }
+                return;
+            }
             if (composer && activeQuestion) {
                 report('Use the question controls in Activity.');
                 return;
@@ -955,7 +984,8 @@ const workspaceScript = `
             const showSent = questionID ? action !== 'open' : !composer || !terminalConversation;
             if (composer && action.includes('\n')) params.set('multiline', '1');
             sending = true;
-            report('Sending…');
+            openingQuestion = action === 'open' ? questionID : '';
+            report(openingQuestion ? 'Opening question…' : 'Sending…');
             updateSendButton();
             try {
                 const response = await fetch('/action', { method: 'POST', body: params });
@@ -963,8 +993,9 @@ const workspaceScript = `
                     const messages = {
                         400: 'Message is invalid or too long.',
                         409: questionID ? 'This question changed. Check Activity for the current options.' : 'This request was already handled.',
+                        412: 'Read the entire option in Codex before choosing it.',
                         422: 'Multiline input requires a Herdr agent session.',
-                        504: 'Codex did not advance. Check the active question and try again.'
+                        504: 'The agent did not advance. Check the active question and try again.'
                     };
                     throw new Error(messages[response.status] || 'The agent did not accept the message.');
                 }
@@ -984,7 +1015,13 @@ const workspaceScript = `
                 if (active === target && pendingSelection === null) report(error.message || 'Could not send.', true);
             } finally {
                 sending = false;
+                openingQuestion = '';
+                const next = queuedChoice;
+                queuedChoice = null;
                 updateSendButton();
+                if (next && next.pane === active && next.questionID === activeQuestion) {
+                    send(next.action, false, next.label, next.questionID);
+                }
             }
         }
 

@@ -83,3 +83,63 @@ func TestCodexQuestionWithClippedOptionsAndWrappedFooter(t *testing.T) {
 		t.Fatal("the countdown changed the question identifier")
 	}
 }
+
+func TestCodexAsyncQuestionUsesItsInlineForm(t *testing.T) {
+	const collapsed = "• Queued follow-up inputs\n  ? 1 question\n    ⇧← to answer\n\n" +
+		"› Ask Codex to do anything\n\n  Fixture default · /tmp\n  ← for agents · ? for shortcuts"
+	_, kind, pending, _ := analyzePrompt(collapsed, "working", false)
+	if kind != PromptPendingQuestion {
+		t.Fatalf("collapsed async question detection = %q", kind)
+	}
+	_, countdownKind, countdownText, _ := analyzePrompt(strings.Replace(collapsed, "1 question", "1 question · 19s", 1), "working", false)
+	if countdownKind != kind || countdownText != pending {
+		t.Fatalf("countdown changed the pending question: %s %q", countdownKind, countdownText)
+	}
+
+	const form = "• Working (2s • esc to interrupt)\n\n• Queued follow-up inputs\n\n" +
+		"  Which environment should be selected?\n\n  › 1. Staging\n    2. Production\n    3. Other\n\n" +
+		"  enter submit   ⌃] skip   ⇧→ main prompt"
+	_, kind, text, options := analyzePrompt(form, "working", false)
+	want := []PromptOption{{Key: "1", Label: "Staging"}, {Key: "2", Label: "Production"}, {Key: "3", Label: "Other"}}
+	if kind != PromptCodexChoice || text != "Which environment should be selected?" || !reflect.DeepEqual(options, want) {
+		t.Fatalf("unexpected async question: %s %q %+v", kind, text, options)
+	}
+	edit := strings.Replace(form, "› 1. Staging\n    2. Production\n    3. Other", "  1. Staging\n    2. Production\n  › 3. Other", 1)
+	_, kind, text, options = analyzePrompt(edit, "working", false)
+	if kind != "question" || text != "Which environment should be selected?" || len(options) != 0 {
+		t.Fatalf("unexpected write-in editor: %s %q %+v", kind, text, options)
+	}
+}
+
+func TestAgyQuestionChoiceUsesCursorAndEnter(t *testing.T) {
+	const pane = "w1:agy-question"
+	const menu = "Which environment?\n  1. Staging\n❯ 2. Production\n  3. Review only\nEnter to confirm · Esc to cancel"
+	for _, agent := range []string{"agy", "claude"} {
+		_, kind, _, _ := analyzePanePrompt(menu, agent, "blocked", true)
+		if (kind == PromptAgyChoice) != (agent == "agy") {
+			t.Fatalf("agent %q classified as %q", agent, kind)
+		}
+	}
+	knownPanes[pane] = paneMeta{isAgent: true, backend: "herdr", agent: "agy"}
+	t.Cleanup(func() { delete(knownPanes, pane) })
+	original := execCommand
+	t.Cleanup(func() { execCommand = original })
+	output := menu
+	var sent []string
+	execCommand = func(_ string, args ...string) *exec.Cmd {
+		if args[1] == "send-keys" {
+			sent = append([]string(nil), args...)
+			output = "Choice accepted."
+			return exec.Command("true")
+		}
+		return exec.Command("printf", "%s", output)
+	}
+	_, kind, question, options := analyzePanePrompt(menu, "agy", "blocked", true)
+	id := QuestionActionID(kind, question, options)
+	if err := SendQuestionAction(pane, id, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"pane", "send-keys", pane, "up", "enter"}; !reflect.DeepEqual(sent, want) {
+		t.Fatalf("sent %q, want %q", sent, want)
+	}
+}

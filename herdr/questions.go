@@ -12,6 +12,9 @@ import (
 )
 
 var codexQuestionHint = regexp.MustCompile(`(?i)^(?:tab (?:or esc )?to (?:add|clear) notes|option \d+/\d+|←/→ to navigate questions)\b`)
+var asyncOptionCount = regexp.MustCompile(`(?i)\boption \d+/(\d+)\b`)
+
+const asyncQuestionReadHint = "Scroll to read the entire option"
 
 func readPane(bin, id string) string {
 	// Both sources are passive and leave the active viewport untouched.
@@ -22,7 +25,7 @@ func readPane(bin, id string) string {
 	return string(raw)
 }
 
-func parseQuestionChoices(lines, footer []string) (string, []PromptOption) {
+func parseQuestionChoices(lines, footer []string, asynchronous bool) (string, []PromptOption) {
 	for len(lines) > 1 && codexQuestionHint.MatchString(lines[len(lines)-1]) {
 		footer = append([]string{lines[len(lines)-1]}, footer...)
 		lines = lines[:len(lines)-1]
@@ -33,6 +36,7 @@ func parseQuestionChoices(lines, footer []string) (string, []PromptOption) {
 	var options []PromptOption
 	start := len(lines)
 	previous := 0
+	selected := 0
 	for i, line := range lines[1:] {
 		if match := numberedOptionLineRegex.FindStringSubmatch(line); match != nil {
 			key := match[1] + match[2]
@@ -41,6 +45,9 @@ func parseQuestionChoices(lines, footer []string) (string, []PromptOption) {
 				return full, nil
 			}
 			previous = number
+			if menuCursorPrefixRegex.MatchString(line) {
+				selected = number
+			}
 			if len(options) == 0 {
 				start = i + 1
 			}
@@ -49,14 +56,30 @@ func parseQuestionChoices(lines, footer []string) (string, []PromptOption) {
 			options[len(options)-1].Label += "\n" + line
 		}
 	}
-	if start < 2 || len(options) == 0 {
+	if len(options) == 0 {
 		return full, nil
 	}
-	// Notes change how Codex routes numeric keys. Leave input with the terminal in that case.
-	if strings.Contains(strings.Join(footer, " "), "to clear notes") {
+	footerText := strings.Join(footer, " ")
+	if asynchronous {
+		total := previous
+		if match := asyncOptionCount.FindStringSubmatch(footerText); match != nil {
+			total, _ = strconv.Atoi(match[1])
+		}
+		// Codex places its write-in editor in the last row and routes digits to that editor.
+		if selected == total {
+			return strings.Join(lines[:start], "\n"), nil
+		}
+	}
+	// The older question form routes numeric keys to its notes field when active.
+	if strings.Contains(footerText, "to clear notes") {
 		return full, nil
 	}
 	return strings.Join(lines[:start], "\n"), options
+}
+
+// UsesQuestionAction reports whether a prompt is controlled through validated question actions.
+func UsesQuestionAction(kind string) bool {
+	return IsCodexQuestion(kind) || kind == PromptAgyChoice
 }
 
 // IsCodexQuestion reports whether an interactive question uses Codex's question form.
@@ -64,9 +87,47 @@ func IsCodexQuestion(kind string) bool {
 	return kind == PromptPendingQuestion || kind == PromptCodexChoice
 }
 
+func analyzePanePrompt(output, agent, state string, blocked bool) (bool, string, string, []PromptOption) {
+	waiting, kind, prompt, options := analyzePrompt(output, state, blocked)
+	if waiting && strings.EqualFold(agent, "agy") && len(options) > 0 && agySelectedOption(output, options) >= 0 {
+		return true, PromptAgyChoice, extractQuestionBlock(strings.Split(prompt, "\n")), options
+	}
+	return waiting, kind, prompt, options
+}
+
+func agySelectedOption(output string, options []PromptOption) int {
+	var lines []string
+	for _, row := range strings.Split(output, "\n") {
+		if line := strings.TrimSpace(row); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	for len(lines) > 0 && isTUIChromeLine(lines[len(lines)-1]) {
+		lines = lines[:len(lines)-1]
+	}
+	menu, start, end := extractMenuOptions(lines)
+	// Inline hotkeys have no cursor. They use the existing action path.
+	if end-start != len(options) || len(menu) != len(options) {
+		return -1
+	}
+	selected := -1
+	for i, option := range menu {
+		if option != options[i] {
+			return -1
+		}
+		if menuCursorPrefixRegex.MatchString(lines[start+i]) {
+			if selected >= 0 {
+				return -1
+			}
+			selected = i
+		}
+	}
+	return selected
+}
+
 // QuestionActionID binds a web action to the question and options shown in its snapshot.
 func QuestionActionID(kind, prompt string, options []PromptOption) string {
-	if !IsCodexQuestion(kind) {
+	if !UsesQuestionAction(kind) {
 		return ""
 	}
 	hash := sha256.New()
@@ -78,7 +139,8 @@ func QuestionActionID(kind, prompt string, options []PromptOption) string {
 }
 
 var ErrQuestionChanged = errors.New("the question is no longer available")
-var ErrQuestionUnchanged = errors.New("Codex did not advance the question")
+var ErrQuestionUnchanged = errors.New("the agent did not advance the question")
+var ErrQuestionOptionClipped = errors.New("Codex requires the entire option to be visible")
 
 var questionActions = struct {
 	sync.Mutex
@@ -90,29 +152,46 @@ func SendQuestionAction(paneID, expectedID, choice string) error {
 	activePaneMu.RLock()
 	meta := knownPanes[paneID]
 	activePaneMu.RUnlock()
-	if meta.backend != "herdr" || !strings.EqualFold(meta.agent, "codex") || expectedID == "" {
+	if meta.backend != "herdr" || expectedID == "" ||
+		!(strings.EqualFold(meta.agent, "codex") || strings.EqualFold(meta.agent, "agy")) {
 		return ErrQuestionChanged
 	}
 
 	questionActions.Lock()
 	defer questionActions.Unlock()
 	bin := FindHerdrBinary()
-	_, kind, prompt, options := analyzePrompt(readPane(bin, paneID), "", false)
+	output := readPane(bin, paneID)
+	_, kind, prompt, options := analyzePanePrompt(output, meta.agent, "", false)
 	if QuestionActionID(kind, prompt, options) != expectedID {
 		return ErrQuestionChanged
 	}
-	key := ""
+	var keys []string
 	if kind == PromptPendingQuestion && choice == "open" {
-		key = "shift+left"
+		keys = []string{"shift+left"}
 	} else if kind == PromptCodexChoice {
 		for _, option := range options {
 			if option.Key == choice {
-				key = option.Key
+				keys = []string{option.Key}
 				break
 			}
 		}
+	} else if kind == PromptAgyChoice {
+		selected := agySelectedOption(output, options)
+		for target, option := range options {
+			if option.Key != choice || selected < 0 {
+				continue
+			}
+			for ; selected < target; selected++ {
+				keys = append(keys, "down")
+			}
+			for ; selected > target; selected-- {
+				keys = append(keys, "up")
+			}
+			keys = append(keys, "enter")
+			break
+		}
 	}
-	if key == "" {
+	if len(keys) == 0 {
 		return ErrQuestionChanged
 	}
 
@@ -126,7 +205,7 @@ func SendQuestionAction(paneID, expectedID, choice string) error {
 	if _, exists := questionActions.sent[request]; exists {
 		return ErrQuestionChanged
 	}
-	if err := execCommand(bin, "pane", "send-keys", paneID, key).Run(); err != nil {
+	if err := execCommand(bin, append([]string{"pane", "send-keys", paneID}, keys...)...).Run(); err != nil {
 		return err
 	}
 	questionActions.sent[request] = time.Now()
@@ -134,13 +213,16 @@ func SendQuestionAction(paneID, expectedID, choice string) error {
 	for time.Now().Before(deadline) {
 		output := readPane(bin, paneID)
 		if output != "" {
-			waiting, currentKind, currentPrompt, currentOptions := analyzePrompt(output, "", false)
+			if choice != "open" && strings.Contains(output, asyncQuestionReadHint) {
+				return ErrQuestionOptionClipped
+			}
+			waiting, currentKind, currentPrompt, currentOptions := analyzePanePrompt(output, meta.agent, "", false)
 			if choice == "open" {
 				if currentKind == PromptCodexChoice ||
-					(currentKind == "question" && IsQuestionProgressLine(strings.SplitN(currentPrompt, "\n", 2)[0])) {
+					(currentKind == "question" && questionFormVisible(output)) {
 					return nil
 				}
-			} else if !waiting || (currentKind == PromptCodexChoice &&
+			} else if !waiting || (currentKind == "question" && questionFormVisible(output)) || (currentKind == kind &&
 				QuestionActionID(currentKind, currentPrompt, currentOptions) != expectedID) {
 				return nil
 			}
@@ -148,4 +230,13 @@ func SendQuestionAction(paneID, expectedID, choice string) error {
 		time.Sleep(100 * time.Millisecond)
 	}
 	return ErrQuestionUnchanged
+}
+
+func questionFormVisible(output string) bool {
+	lines := strings.FieldsFunc(output, func(ch rune) bool { return ch == '\r' || ch == '\n' })
+	for i := range lines {
+		lines[i] = strings.TrimSpace(lines[i])
+	}
+	prompt, _ := questionOverlay(lines)
+	return prompt != ""
 }
