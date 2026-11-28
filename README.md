@@ -59,6 +59,7 @@ Guaita supports three notification channels to alert you on **iOS**, **Android**
   * Delivers instant notifications to **Android**, **iPhone**, **Wear OS / Apple Watch**, and desktop.
   * Messages include the prompt context and interactive inline buttons: `[ ✓ APPROVE (Y) ]` and `[ ✕ REJECT (N) ]`.
   * Guaita listens for inline button callbacks; tapping a button on your phone or watch immediately unlocks the agent.
+  * Telegram also reports new Codex turn completions detected by Herdr.
 * **How to enable:**
   Configure it directly in the **Settings** tab of the Localhost Admin dashboard, or via environment variables:
   ```bash

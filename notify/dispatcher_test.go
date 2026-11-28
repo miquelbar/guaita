@@ -630,3 +630,21 @@ func TestTelegramNotifier_TestRequiresDeliveryConfirmation(t *testing.T) {
 		t.Fatal("expected recorded delivery failure")
 	}
 }
+
+func TestTelegramNotifier_CompletionsHaveNoApprovalButtons(t *testing.T) {
+	tg := &TelegramNotifier{Token: "token", ChatID: "123", Client: &http.Client{
+		Transport: mockTransport(func(req *http.Request) (*http.Response, error) {
+			var data map[string]any
+			if err := json.NewDecoder(req.Body).Decode(&data); err != nil {
+				t.Fatal(err)
+			}
+			if data["reply_markup"] != nil || data["text"] != "Guaita: Codex finished its turn in w1:p1." {
+				t.Fatalf("unexpected payload: %+v", data)
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":{"message_id":42}}`))}, nil
+		}),
+	}}
+	if err := tg.NotifyTurnFinished("w1:p1"); err != nil {
+		t.Fatal(err)
+	}
+}

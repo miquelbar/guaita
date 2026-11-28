@@ -876,3 +876,48 @@ func TestDispatchWaitingStatuses_SuppressesPushAlertsForIdleQuestionsWithoutOpti
 	}
 
 }
+
+func TestCompletedTurnsSendsOnlyNewCodexCompletions(t *testing.T) {
+	var turns completedTurns
+	for _, step := range []struct {
+		state   string
+		seq     uint64
+		waiting bool
+		notify  bool
+	}{
+		{state: "idle", seq: 10},
+		{state: "working"},
+		{state: "blocked", waiting: true},
+		{state: "idle", seq: 10},
+		{state: "working"},
+		{state: "done", seq: 15, notify: true},
+		{state: "idle", seq: 15},
+		{state: "done", seq: 20, notify: true},
+	} {
+		pane := herdr.PaneSummary{
+			PaneID: "w1:p1", TerminalID: "t1", Agent: "codex",
+			AgentState: step.state, CompletionSeq: step.seq, Waiting: step.waiting,
+		}
+		panes := turns.observe([]herdr.PaneSummary{pane})
+		if got := len(panes) == 1 && panes[0] == pane.PaneID; got != step.notify {
+			t.Fatalf("state %q sequence %d: notified %v, want %v", step.state, step.seq, got, step.notify)
+		}
+	}
+}
+
+func TestCompletedTurnsHandlesLegacyAndIgnoresSessionReplacement(t *testing.T) {
+	var turns completedTurns
+	pane := herdr.PaneSummary{PaneID: "w1:p1", TerminalID: "t1", Agent: "codex", AgentState: "working"}
+	if got := turns.observe([]herdr.PaneSummary{pane}); len(got) != 0 {
+		t.Fatal("starting work must not notify")
+	}
+	pane.AgentState = "idle"
+	if got := turns.observe([]herdr.PaneSummary{pane}); len(got) != 1 {
+		t.Fatal("legacy working-to-idle transition should notify")
+	}
+	pane.TerminalID = "t2"
+	pane.CompletionSeq = 5
+	if got := turns.observe([]herdr.PaneSummary{pane}); len(got) != 0 {
+		t.Fatal("a replaced session must not notify for an old completion")
+	}
+}

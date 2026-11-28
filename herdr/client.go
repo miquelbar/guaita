@@ -31,6 +31,8 @@ type PaneSummary struct {
 	PromptOptions []PromptOption `json:"prompt_options,omitempty"`
 	Focused       bool           `json:"focused,omitempty"`
 	Backend       string         `json:"backend,omitempty"`
+	TerminalID    string         `json:"-"`
+	CompletionSeq uint64         `json:"-"`
 }
 
 // AgentStatus represents the state of the monitored AI agent via Herdr or tmux.
@@ -134,7 +136,9 @@ type agentListOutput struct {
 			AgentStatus   string `json:"agent_status"`
 			Focused       bool   `json:"focused"`
 			PaneID        string `json:"pane_id"`
+			TerminalID    string `json:"terminal_id"`
 			TerminalTitle string `json:"terminal_title"`
+			CompletionSeq uint64 `json:"completion_seq"`
 		} `json:"agents"`
 	} `json:"result"`
 }
@@ -667,13 +671,15 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 					title = a.Agent
 				}
 				panes = append(panes, PaneSummary{
-					PaneID:     a.PaneID,
-					Title:      title,
-					Agent:      a.Agent,
-					AgentState: a.AgentStatus,
-					Waiting:    a.AgentStatus == "blocked",
-					Focused:    a.Focused,
-					Backend:    "herdr",
+					PaneID:        a.PaneID,
+					Title:         title,
+					Agent:         a.Agent,
+					AgentState:    a.AgentStatus,
+					Waiting:       a.AgentStatus == "blocked",
+					Focused:       a.Focused,
+					Backend:       "herdr",
+					TerminalID:    a.TerminalID,
+					CompletionSeq: a.CompletionSeq,
 				})
 				metaMap[a.PaneID] = paneMeta{isAgent: true, backend: "herdr"}
 			}

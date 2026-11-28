@@ -946,11 +946,15 @@ func (s *Server) StartMonitor(stop <-chan struct{}) {
 
 	ticker := time.NewTicker(s.cfg.PollInterval)
 	defer ticker.Stop()
+	var turns completedTurns
 
 	for {
-		_, waiting, _, err := s.pollStatus()
+		status, waiting, _, err := s.pollStatus()
 		if err == nil {
 			s.dispatchWaitingStatuses(waiting)
+			for _, paneID := range turns.observe(status.Panes) {
+				s.notifyTurnFinished(paneID)
+			}
 		}
 
 		select {
@@ -958,6 +962,51 @@ func (s *Server) StartMonitor(stop <-chan struct{}) {
 			return
 		case <-ticker.C:
 		}
+	}
+}
+
+type completedTurns map[string]herdr.PaneSummary
+
+// observe tracks completions in the background monitor only, regardless of connected clients.
+func (t *completedTurns) observe(panes []herdr.PaneSummary) []string {
+	next := make(completedTurns)
+	var completed []string
+	for _, pane := range panes {
+		if !strings.EqualFold(pane.Agent, "codex") || pane.PaneID == "" {
+			continue
+		}
+		previous, observed := (*t)[pane.PaneID]
+		sameTerminal := observed && previous.TerminalID == pane.TerminalID
+		settled := pane.AgentState == "idle" || pane.AgentState == "done"
+		waiting := pane.Waiting && isActionablePrompt(pane.PromptType, pane.PromptText, pane.AgentState, len(pane.PromptOptions))
+		newCompletion := pane.CompletionSeq > previous.CompletionSeq
+		legacyCompletion := pane.CompletionSeq == 0 && previous.CompletionSeq == 0 && previous.AgentState == "working"
+		if sameTerminal && settled && !waiting && (newCompletion || legacyCompletion) {
+			completed = append(completed, pane.PaneID)
+		}
+		if sameTerminal {
+			pane.CompletionSeq = max(pane.CompletionSeq, previous.CompletionSeq)
+		}
+		next[pane.PaneID] = pane
+	}
+	*t = next
+	return completed
+}
+
+func isActionablePrompt(kind, text, agentState string, choices int) bool {
+	return kind != "question" || choices > 0 || agentState == "blocked" || herdr.IsExplicitInputPrompt(text)
+}
+
+func (s *Server) notifyTurnFinished(paneID string) {
+	s.mu.RLock()
+	notifier := s.telegramNotifier
+	s.mu.RUnlock()
+	if notifier != nil {
+		go func() {
+			if err := notifier.NotifyTurnFinished(paneID); err != nil {
+				log.Printf("[telegram] completion delivery failed: %v", err)
+			}
+		}()
 	}
 }
 
@@ -970,7 +1019,7 @@ func (s *Server) dispatchWaitingStatuses(waiting []herdr.AgentStatus) {
 	for _, st := range waiting {
 		// An idle agent can end a response with a conversational question. Only notify when
 		// the orchestrator or terminal output identifies a pending interaction.
-		if st.PromptType == "question" && len(st.PromptOptions) == 0 && st.AgentState != "blocked" && !herdr.IsExplicitInputPrompt(st.PromptText) {
+		if !isActionablePrompt(st.PromptType, st.PromptText, st.AgentState, len(st.PromptOptions)) {
 			continue
 		}
 

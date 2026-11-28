@@ -275,6 +275,15 @@ func (t *TelegramNotifier) SendTest() error {
 	return err
 }
 
+// NotifyTurnFinished sends a status message without approval buttons.
+func (t *TelegramNotifier) NotifyTurnFinished(paneID string) error {
+	_, err := t.sendMessage(map[string]interface{}{
+		"chat_id": t.ChatID,
+		"text":    fmt.Sprintf("Guaita: Codex finished its turn in %s.", paneID),
+	})
+	return err
+}
+
 func (t *TelegramNotifier) sendMessage(payload map[string]interface{}) (id int64, err error) {
 	defer func() {
 		t.mu.Lock()
