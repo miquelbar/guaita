@@ -12,6 +12,10 @@
   <a href="https://github.com/miquelbar/guaita"><img src="https://img.shields.io/badge/architecture-mobile--first-purple.svg" alt="Architecture"></a>
 </p>
 
+<p align="center">
+  <a href="https://miquelbar.github.io/guaita/"><strong>Guaita website</strong></a>
+</p>
+
 > **Guaita** (*Catalan for "sentinel" or "lookout"*) is a lightweight, mobile-first human-in-the-loop sentinel written in pure Go. It monitors AI coding agents (Claude Code, Agy, or orchestrators) running in terminal workspaces via [Herdr](https://herdr.dev), notifies you on your mobile phone whenever an agent is waiting for human approval (`Yes/No` or text input), and allows instant, cryptographically secured responses.
 
 ---
