@@ -4,11 +4,14 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
+
+var codexQuestionHint = regexp.MustCompile(`(?i)^(?:tab (?:or esc )?to (?:add|clear) notes|option \d+/\d+|←/→ to navigate questions)\b`)
 
 func readPane(bin, id string) string {
 	// Both sources are passive and leave the active viewport untouched.
@@ -20,15 +23,24 @@ func readPane(bin, id string) string {
 }
 
 func parseQuestionChoices(lines, footer []string) (string, []PromptOption) {
+	for len(lines) > 1 && codexQuestionHint.MatchString(lines[len(lines)-1]) {
+		footer = append([]string{lines[len(lines)-1]}, footer...)
+		lines = lines[:len(lines)-1]
+	}
+	lines = append([]string(nil), lines...)
+	lines[0], _, _ = strings.Cut(lines[0], " · auto-resolves in ")
 	full := strings.Join(lines, "\n")
 	var options []PromptOption
 	start := len(lines)
+	previous := 0
 	for i, line := range lines[1:] {
 		if match := numberedOptionLineRegex.FindStringSubmatch(line); match != nil {
 			key := match[1] + match[2]
-			if key != strconv.Itoa(len(options)+1) || len(key) != 1 {
+			number, _ := strconv.Atoi(key)
+			if number <= previous || len(key) != 1 {
 				return full, nil
 			}
+			previous = number
 			if len(options) == 0 {
 				start = i + 1
 			}
@@ -58,14 +70,15 @@ func QuestionActionID(kind, prompt string, options []PromptOption) string {
 		return ""
 	}
 	hash := sha256.New()
-	fmt.Fprintf(hash, "%q:%q", kind, prompt)
+	fmt.Fprintf(hash, "%q:%q", kind, strings.Join(strings.Fields(prompt), " "))
 	for _, option := range options {
-		fmt.Fprintf(hash, ":%q:%q", option.Key, option.Label)
+		fmt.Fprintf(hash, ":%q:%q", option.Key, strings.Join(strings.Fields(option.Label), " "))
 	}
 	return fmt.Sprintf("%x", hash.Sum(nil))
 }
 
 var ErrQuestionChanged = errors.New("the question is no longer available")
+var ErrQuestionUnchanged = errors.New("Codex did not advance the question")
 
 var questionActions = struct {
 	sync.Mutex
@@ -117,5 +130,22 @@ func SendQuestionAction(paneID, expectedID, choice string) error {
 		return err
 	}
 	questionActions.sent[request] = time.Now()
-	return nil
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		output := readPane(bin, paneID)
+		if output != "" {
+			waiting, currentKind, currentPrompt, currentOptions := analyzePrompt(output, "", false)
+			if choice == "open" {
+				if currentKind == PromptCodexChoice ||
+					(currentKind == "question" && IsQuestionProgressLine(strings.SplitN(currentPrompt, "\n", 2)[0])) {
+					return nil
+				}
+			} else if !waiting || (currentKind == PromptCodexChoice &&
+				QuestionActionID(currentKind, currentPrompt, currentOptions) != expectedID) {
+				return nil
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return ErrQuestionUnchanged
 }

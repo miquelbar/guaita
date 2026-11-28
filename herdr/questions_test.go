@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os/exec"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -21,6 +22,11 @@ func TestCodexQuestionActions(t *testing.T) {
 	execCommand = func(_ string, args ...string) *exec.Cmd {
 		if args[1] == "send-keys" {
 			sent = append(sent, args)
+			if args[3] == "shift+left" {
+				output = expanded
+			} else {
+				output = "Codex is working."
+			}
 			return exec.Command("true")
 		}
 		return exec.Command("printf", "%s", output)
@@ -57,5 +63,23 @@ func TestCodexQuestionActions(t *testing.T) {
 	wantKeys := [][]string{{"pane", "send-keys", pane, "shift+left"}, {"pane", "send-keys", pane, "2"}}
 	if !reflect.DeepEqual(sent, wantKeys) {
 		t.Fatalf("sent %+v, expected %+v", sent, wantKeys)
+	}
+}
+
+func TestCodexQuestionWithClippedOptionsAndWrappedFooter(t *testing.T) {
+	screen := "Question 1/2 (2 unanswered) · auto-resolves in 9s\nWhich environment?\n" +
+		"› 2. Staging\n     Use the testing server.\n  3. Production\n" +
+		"option 2/3 | tab to add notes\nenter to submit answer\n←/→ to navigate questions"
+	_, kind, text, options := analyzePrompt(screen, "blocked", true)
+	want := []PromptOption{{Key: "2", Label: "Staging\nUse the testing server."}, {Key: "3", Label: "Production"}}
+	if kind != PromptCodexChoice || !reflect.DeepEqual(options, want) {
+		t.Fatalf("unexpected question: %s %q %+v", kind, text, options)
+	}
+	if text != "Question 1/2 (2 unanswered)\nWhich environment?" {
+		t.Fatalf("unexpected question text: %q", text)
+	}
+	_, nextKind, nextText, nextOptions := analyzePrompt(strings.Replace(screen, "in 9s", "in 8s", 1), "blocked", true)
+	if QuestionActionID(kind, text, options) != QuestionActionID(nextKind, nextText, nextOptions) {
+		t.Fatal("the countdown changed the question identifier")
 	}
 }

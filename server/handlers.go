@@ -1264,6 +1264,10 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Conflict: question has changed", http.StatusConflict)
 			return
 		}
+		if errors.Is(err, herdr.ErrQuestionUnchanged) {
+			http.Error(w, "Codex did not advance the question", http.StatusGatewayTimeout)
+			return
+		}
 		if err != nil {
 			http.Error(w, "Bad Gateway: failed to send question key", http.StatusBadGateway)
 			return

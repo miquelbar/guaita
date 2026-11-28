@@ -449,6 +449,9 @@ const mobileTemplate = `<!DOCTYPE html>
         </nav>
         <main class="mobile-session">
     <div class="activity-view" id="mobileActivity">
+    <section id="mobileActiveQuestion" class="active-question" aria-label="Active question" hidden>
+        <div class="conversation-text" aria-live="polite"></div>
+    </section>
     <div id="chatView" class="chat-container activity-scroll" tabindex="0" aria-label="Agent conversation">
         ` + conversationStatusHTML + `
         <div id="approvalCard" class="approval-card" style="display: none;">
@@ -608,7 +611,7 @@ const mobileTemplate = `<!DOCTYPE html>
     const chatTracker = createScrollTracker(chatContainer, btnJumpTermMobile);
     const rawTracker = createScrollTracker(rawTerminal, btnJumpRawMobile);
 
-    const activity = createConversation(chatContainer, approvalCard);
+    const activity = createConversation(chatContainer, approvalCard, document.getElementById('mobileActiveQuestion'));
     const terminal = createTerminalHistory(rawTerminal, rawTracker);
     const workspace = createSessionWorkspace({
         sidebar: 'mobileSessions', toggle: 'mobileSessionsToggle', title: 'mobilePaneTitle',
@@ -731,8 +734,7 @@ const mobileTemplate = `<!DOCTYPE html>
                 if (btnFocusReplyMobile) btnFocusReplyMobile.style.display = 'none';
                 questionPillsMobile.style.display = isCodexChoice ? 'none' : 'grid';
                 optionsPillsMobile.style.display = 'flex';
-                optionsPillsMobile.innerHTML = '';
-                data.prompt_options.forEach(opt => {
+                updatePromptOptions(optionsPillsMobile, data, opt => {
                     const btn = document.createElement('button');
                     btn.type = 'button';
                     let styleClass = 'pill-secondary';
@@ -752,7 +754,7 @@ const mobileTemplate = `<!DOCTYPE html>
                     if (isCodexChoice) btn.dataset.questionId = data.question_id || '';
                     btn.disabled = isCodexChoice && !data.question_id;
                     btn.innerHTML = '<span class="opt-key-badge">' + escapeHTML(opt.key) + '</span><span class="opt-label">' + icon + ' ' + escapeHTML(opt.label) + '</span>';
-                    optionsPillsMobile.appendChild(btn);
+                    return btn;
                 });
                 if (mobileForm) mobileForm.classList.remove('awaiting-reply');
                 if (userInputEl) userInputEl.placeholder = isCodexChoice ? 'Choose an option in Activity' : 'Enter a custom option';
@@ -1503,6 +1505,9 @@ const adminTemplate = `<!DOCTYPE html>
                 </div>
 
             <div class="activity-view" id="adminActivity">
+            <section id="adminActiveQuestion" class="active-question" aria-label="Active question" hidden>
+                <div class="conversation-text" aria-live="polite"></div>
+            </section>
             <div id="adminChatBody" class="chat-body activity-scroll" tabindex="0" aria-label="Agent conversation">
                 ` + conversationStatusHTML + `
                 <div id="approvalBannerAdmin" class="approval-banner" style="display: none;">
@@ -1782,7 +1787,7 @@ const adminTemplate = `<!DOCTYPE html>
     const adminChatTracker = createAdminScrollTracker(chatBody, btnJumpTermAdmin);
     const adminRawTracker = createAdminScrollTracker(rawBodyAdmin, document.getElementById('btnJumpRawAdmin'));
 
-    const activity = createConversation(chatBody, approvalBanner);
+    const activity = createConversation(chatBody, approvalBanner, document.getElementById('adminActiveQuestion'));
     const terminal = createTerminalHistory(rawBodyAdmin, adminRawTracker);
     const workspace = createSessionWorkspace({
         sidebar: 'adminSessions', toggle: 'adminSessionsToggle', title: 'adminPaneTitle',
@@ -1868,8 +1873,7 @@ const adminTemplate = `<!DOCTYPE html>
                 if (btnFocusReplyAdmin) btnFocusReplyAdmin.style.display = 'none';
                 questionActionsAdmin.style.display = isCodexChoice ? 'none' : 'flex';
                 optionsActionsAdmin.style.display = 'flex';
-                optionsActionsAdmin.innerHTML = '';
-                data.prompt_options.forEach(opt => {
+                updatePromptOptions(optionsActionsAdmin, data, opt => {
                     const btn = document.createElement('button');
                     btn.type = 'button';
                     let styleClass = '';
@@ -1889,7 +1893,7 @@ const adminTemplate = `<!DOCTYPE html>
                     if (isCodexChoice) btn.dataset.questionId = data.question_id || '';
                     btn.disabled = isCodexChoice && !data.question_id;
                     btn.innerHTML = '<span class="opt-key-badge">' + escapeHTML(opt.key) + '</span><span class="opt-label">' + icon + ' ' + escapeHTML(opt.label) + '</span>';
-                    optionsActionsAdmin.appendChild(btn);
+                    return btn;
                 });
                 if (adminInputPill) adminInputPill.classList.remove('awaiting-reply');
                 if (adminInputEl) adminInputEl.placeholder = isCodexChoice ? 'Choose an option in Activity' : 'Enter a custom option';

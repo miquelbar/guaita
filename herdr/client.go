@@ -207,11 +207,11 @@ func IsQuestionProgressLine(line string) bool {
 }
 
 func questionOverlay(lines []string) (string, []PromptOption) {
-	for i := len(lines) - 1; i >= 0 && i >= len(lines)-4; i-- {
+	for i := len(lines) - 1; i >= 0 && i >= len(lines)-8; i-- {
 		if !questionSubmitHint.MatchString(lines[i]) {
 			continue
 		}
-		for j := i - 1; j >= 0 && j >= i-32; j-- {
+		for j := i - 1; j >= 0; j-- {
 			if IsQuestionProgressLine(lines[j]) {
 				return parseQuestionChoices(lines[j:i], lines[i:])
 			}

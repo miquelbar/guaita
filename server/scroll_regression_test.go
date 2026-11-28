@@ -6,6 +6,34 @@ import (
 	"testing"
 )
 
+func TestCodexTranscriptIgnoresToolRows(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node executable not found")
+	}
+	script := workspaceScript + `
+const assert = require('node:assert/strict');
+const footer = '\n\n› unsent draft\n  GPT-6.2-Sol · Main\n  ← for agents · ? for shortcuts';
+const variants = [
+    '\n  + 16 lines (⌃t to expand)',
+    '\n  example-ui and example-modules.',
+    '\n\n  337:        &models.ExampleRule{},\n  + 225 lines (⌃t to expand)',
+    '\n  + Show details'
+];
+for (const variant of variants) {
+    assert.deepEqual(codexMessages('› continue' + variant + footer), [{role:'user', text:'continue'}]);
+}
+assert.deepEqual(codexMessages('› Please compare the available versions of\n  staging and production.\n\n• I will check.' + footer), [
+    {role:'user', text:'Please compare the available versions of\nstaging and production.'}, {role:'agent', text:'I will check.'}
+]);
+`
+	command := exec.Command(node, "-")
+	command.Stdin = strings.NewReader(script)
+	if out, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("transcript regression: %v\n%s", err, out)
+	}
+}
+
 // TestScrollBehavior_TemplateContracts verifies that both mobile and admin templates
 // adhere to the non-locking, touch-preserving, and non-flapping contracts.
 func TestScrollBehavior_TemplateContracts(t *testing.T) {

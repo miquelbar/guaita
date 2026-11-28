@@ -155,7 +155,26 @@ const workspaceCSS = `
             overscroll-behavior: contain;
             padding: 12px 12px 24px;
         }
-        .activity-scroll [hidden] { display: none; }
+        .activity-scroll [hidden], .active-question[hidden], .active-question [hidden],
+        .conversation-message[data-live-question] { display: none; }
+        .active-question {
+            flex: 0 0 auto;
+            max-height: 45dvh;
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            padding: 10px 12px;
+            border-bottom: 1px solid var(--surface-border);
+            background: var(--agent-bubble);
+        }
+        .active-question .conversation-text { font-size: 0.875rem; }
+        .active-question .approval-card, .active-question .approval-banner {
+            margin: 4px 0 0;
+            padding: 0;
+            border: 0;
+            background: transparent;
+            box-shadow: none;
+            animation: none;
+        }
         .conversation-empty {
             display: grid;
             justify-items: center;
@@ -214,8 +233,8 @@ const workspaceCSS = `
         }
         .conversation-meta strong { color: var(--accent); }
         .conversation-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-        .conversation-message .opt-label { min-width: 0; overflow-wrap: anywhere; white-space: pre-line; }
-        .conversation-message .open-question { margin: 0 10px 4px 0; }
+        .opt-label { min-width: 0; overflow-wrap: anywhere; white-space: pre-line; }
+        .active-question .open-question:not([hidden]) { display: inline-flex; margin-right: 8px; }
         .review-terminal {
             padding: 6px 0;
             border: 0;
@@ -317,8 +336,10 @@ const workspaceScript = `
             }
         }
         const messages = [];
+        const width = lines.reduce((max, line) => Math.max(max, line.trimEnd().length), 0);
         let current = null;
         let blank = false;
+        let previousWidth = 0;
         for (const line of lines.slice(0, end)) {
             const body = line.trim();
             if (/^Question \d+\/\d+|^\? \d+ questions?/.test(body)) break;
@@ -329,20 +350,33 @@ const workspaceScript = `
                 if (status.test(line) || /^(?:Ask Codex to do anything|\d+[.)]\s)/.test(match[2])) continue;
                 current = {role: match[1] === '›' ? 'user' : 'agent', text: match[2].trimEnd()};
                 messages.push(current);
+                previousWidth = line.trimEnd().length;
             } else if (current && /^\s+[└├│]/.test(line)) {
                 // Tool output groups begin with a nested tree row.
                 messages.pop();
                 current = null;
             } else if (!body) {
+                if (current?.role === 'user') current = null;
                 blank = true;
-            } else if (current && /^ {2}\S|^ {3,}\S/.test(line) && !draftFooter.test(body)) {
+            } else if (/^\+\s+(?:show details|\d+ lines?\b)/i.test(body)) {
+                current = null;
+            } else if (current && /^ {2}\S/.test(line) && !draftFooter.test(body) &&
+                (current.role === 'agent' || previousWidth >= Math.max(24, width - 16))) {
                 current.text += (blank ? '\n\n' : '\n') + line.slice(2).trimEnd();
+                previousWidth = line.trimEnd().length;
                 blank = false;
             } else {
                 current = null;
             }
         }
         return messages;
+    }
+
+    function updatePromptOptions(container, data, createButton) {
+        const signature = JSON.stringify([data.question_id, data.prompt_options]);
+        if (container.firstChild && signature === container.dataset.options) return;
+        container.dataset.options = signature;
+        container.replaceChildren(...data.prompt_options.map(createButton));
     }
 
     function scrollToLatestMessage(container, message) {
@@ -353,7 +387,7 @@ const workspaceScript = `
         container.scrollTop -= Math.max(0, inset - top);
     }
 
-    function createConversation(container, controls) {
+    function createConversation(container, controls, questionPanel) {
         const pendingByPane = new Map();
         const observedByPane = new Map();
         const empty = container.querySelector('.conversation-empty');
@@ -361,6 +395,19 @@ const workspaceScript = `
         const emptyHint = empty.querySelector('.conversation-hint');
         let activePane = '';
         let unseenPrompt = false;
+        let liveQuestion = null;
+        const questionText = questionPanel.querySelector('.conversation-text');
+
+        function showQuestion(message, text = '') {
+            if (liveQuestion !== message) {
+                liveQuestion?.removeAttribute('data-live-question');
+                liveQuestion = message;
+                if (message) message.dataset.liveQuestion = '';
+            }
+            questionPanel.hidden = !message;
+            if (questionText.textContent !== text) questionText.textContent = text;
+            if (message && controls.parentElement !== questionPanel) questionPanel.appendChild(controls);
+        }
 
         function setEmptyState(state) {
             if (empty.dataset.state === state) return;
@@ -409,7 +456,7 @@ const workspaceScript = `
         }
 
         function updateEmpty() {
-            empty.hidden = container.querySelector('[data-message-pane]:not([hidden])') !== null;
+            empty.hidden = Boolean(liveQuestion) || container.querySelector('[data-message-pane]:not([hidden])') !== null;
         }
 
         function receiveMessages(data) {
@@ -424,8 +471,14 @@ const workspaceScript = `
                 return same(item, previous) || (i === overlap - 1 && item.role === 'agent' &&
                     previous.role === item.role && item.text.startsWith(previous.text));
             })) overlap--;
-            if (!overlap && next.every((item, i) => same(item, observed[i] || {}))) return;
-            if (overlap && !same(next[overlap - 1], observed.at(-1))) {
+            if (!overlap) {
+                // A shorter snapshot may expose an earlier part of the same conversation.
+                const anchor = next.findLastIndex(item => observed.some(previous => same(item, previous)));
+                if (anchor >= 0) overlap = anchor + 1;
+            }
+            if (overlap && observed.length && observed.at(-1).role === 'agent' &&
+                !same(next[overlap - 1], observed.at(-1)) &&
+                next[overlap - 1].role === 'agent' && next[overlap - 1].text.startsWith(observed.at(-1).text)) {
                 const last = observed.at(-1);
                 last.text = next[overlap - 1].text;
                 last.message.querySelector('.conversation-text').textContent = last.text;
@@ -456,6 +509,7 @@ const workspaceScript = `
                     if (pane.pane_id !== activePane && !pane.waiting) pendingByPane.delete(pane.pane_id);
                 }
                 if (!activePane || !data.waiting) {
+                    showQuestion(null);
                     pendingByPane.delete(activePane);
                     unseenPrompt = false;
                     controls.remove();
@@ -481,9 +535,14 @@ const workspaceScript = `
                     if (data.question_id) pending.message.dataset.questionId = data.question_id;
                     pendingByPane.set(activePane, pending);
                 }
-                if (controls.parentElement !== pending.message) pending.message.appendChild(controls);
+                if (data.question_id) {
+                    showQuestion(pending.message, pending.message.querySelector('.conversation-text').textContent);
+                } else {
+                    showQuestion(null);
+                    if (controls.parentElement !== pending.message) pending.message.appendChild(controls);
+                }
                 updateEmpty();
-                if (isNew) {
+                if (isNew && !data.question_id) {
                     unseenPrompt = !container.clientHeight;
                     return pending.message;
                 }
@@ -764,7 +823,8 @@ const workspaceScript = `
                     const messages = {
                         400: 'Message is invalid or too long.',
                         409: questionID ? 'This question changed. Check Activity for the current options.' : 'This request was already handled.',
-                        422: 'Multiline input requires a Herdr agent session.'
+                        422: 'Multiline input requires a Herdr agent session.',
+                        504: 'Codex did not advance. Check the active question and try again.'
                     };
                     throw new Error(messages[response.status] || 'The agent did not accept the message.');
                 }
