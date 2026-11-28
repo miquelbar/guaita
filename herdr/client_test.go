@@ -46,6 +46,10 @@ func TestHelperProcess(t *testing.T) {
 	if mode == "fail" {
 		os.Exit(1)
 	}
+	if mode == "scrollback_rows" {
+		fmt.Print("\x1b[32mOld line\x1b[0m\n\n  Current line\n")
+		return
+	}
 
 	switch subCmd {
 	case "status":
@@ -265,6 +269,26 @@ func TestGetStatus_UsesPassiveDetectionSourceWithoutScrollHarvesting(t *testing.
 	}
 	if status.Output != "Clean passive terminal output" {
 		t.Errorf("unexpected output: %s", status.Output)
+	}
+}
+
+func TestReadScrollbackPreservesRowsWithPassiveANSIRead(t *testing.T) {
+	oldExec, oldPanes := execCommand, knownPanes
+	t.Cleanup(func() { execCommand, knownPanes = oldExec, oldPanes })
+	knownPanes = map[string]paneMeta{"w1:p2": {backend: "herdr"}}
+	t.Setenv("TEST_HERDR_MODE", "scrollback_rows")
+	var args []string
+	execCommand = func(command string, commandArgs ...string) *exec.Cmd {
+		args = commandArgs
+		return fakeExecCommand(command, commandArgs...)
+	}
+	output, err := ReadScrollback("w1:p2")
+	if err != nil || output != "Old line\n\n  Current line\n" {
+		t.Fatalf("unexpected scrollback %q: %v", output, err)
+	}
+	want := []string{"pane", "read", "w1:p2", "--source", "recent", "--format", "ansi", "--lines", "100000"}
+	if !reflect.DeepEqual(args, want) {
+		t.Errorf("expected passive ANSI read: got %v, want %v", args, want)
 	}
 }
 

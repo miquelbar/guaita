@@ -610,7 +610,7 @@ func TestHandleSelectPane_AndPaneRouting(t *testing.T) {
 	}
 }
 
-func TestHandleWebSocket_StreamsPromptTypeAndQuestionHighlight(t *testing.T) {
+func TestHandleWebSocket_StreamsPromptForConversation(t *testing.T) {
 	srv := New(Config{
 		SessionToken: "secret123",
 		SessionDays:  7,
@@ -666,12 +666,12 @@ func TestHandleWebSocket_StreamsPromptTypeAndQuestionHighlight(t *testing.T) {
 		t.Errorf("unexpected prompt_text: %q", payload.PromptText)
 	}
 
-	// Verify mobile and admin HTML templates include state banners, question quote boxes, and scroll tracker
+	// Verify mobile and admin HTML templates include a conversation, prompt controls, and a separate terminal view
 	mobileHTML := RenderMobileHTMLWithNonce(7, "testnonce")
 	if strings.Contains(mobileHTML, "%!") {
 		t.Errorf("mobileHTML contains broken fmt.Sprintf verb")
 	}
-	for _, needle := range []string{"agentStateBanner", "promptQuoteMobile", "questionPillsMobile", "createScrollTracker"} {
+	for _, needle := range []string{"createConversation", "rawTerminalView", "questionPillsMobile", "createScrollTracker"} {
 		if !strings.Contains(mobileHTML, needle) {
 			t.Errorf("expected mobileHTML to contain %q", needle)
 		}
@@ -681,7 +681,7 @@ func TestHandleWebSocket_StreamsPromptTypeAndQuestionHighlight(t *testing.T) {
 	if strings.Contains(adminHTML, "%!") {
 		t.Errorf("adminHTML contains broken fmt.Sprintf verb")
 	}
-	for _, needle := range []string{"adminStateBanner", "promptQuoteAdmin", "questionActionsAdmin", "createAdminScrollTracker"} {
+	for _, needle := range []string{"createConversation", "adminRawBody", "questionActionsAdmin", "createAdminScrollTracker"} {
 		if !strings.Contains(adminHTML, needle) {
 			t.Errorf("expected adminHTML to contain %q", needle)
 		}

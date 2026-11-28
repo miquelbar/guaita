@@ -118,37 +118,66 @@ const workspaceCSS = `
             overscroll-behavior: contain;
             padding: 12px 12px 24px;
         }
-        .activity-scroll .agent { max-width: none; width: 100%%; }
-        .activity-scroll .agent > .msg-content,
-        .activity-scroll .agent > .bubble {
-            background: transparent;
-            border: 0;
-            box-shadow: none;
-            padding: 0;
-            min-width: 0;
+        .activity-scroll [hidden] { display: none; }
+        .conversation-empty {
+            margin: auto;
+            max-width: 32ch;
+            color: var(--text-dim);
+            text-align: center;
+            font-size: 0.875rem;
+            line-height: 1.5;
         }
-        .activity-scroll .agent-state-banner, .activity-scroll .admin-state-banner {
+        .conversation-message {
+            align-self: flex-start;
+            flex-shrink: 0;
+            width: fit-content;
+            max-width: min(86%%, 72ch);
+            padding: 10px 12px;
+            background: var(--agent-bubble);
+            border: 1px solid var(--surface-border);
+            border-radius: 4px 14px 14px;
+            font-size: 0.875rem;
+            line-height: 1.5;
+        }
+        .conversation-message.user {
+            align-self: flex-end;
+            background: var(--user-bubble);
+            border-radius: 14px 4px 14px 14px;
+        }
+        .conversation-meta {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px 12px;
+            margin-bottom: 4px;
+            color: var(--text-dim);
             font-size: 0.75rem;
         }
-        .activity-scroll [hidden] { display: none; }
-        .session-output, .raw-output {
-            font-size: 0.8125rem;
-            line-height: 1.55;
-            max-height: none;
-            overflow-wrap: anywhere;
-            overflow-anchor: none;
+        .conversation-meta strong { color: var(--accent); }
+        .conversation-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+        .conversation-message .approval-card,
+        .conversation-message .approval-banner {
+            margin: 10px 0 0;
+            padding: 0;
+            border: 0;
+            background: transparent;
+            box-shadow: none;
+            animation: none;
         }
-        .session-output { overflow: visible; }
         .raw-output {
             flex: 1;
             min-height: 0;
+            max-height: none;
             margin: 0;
             border: 0;
             border-radius: 0;
             overflow: auto;
             overscroll-behavior: contain;
+            overflow-anchor: none;
+            white-space: pre;
+            overflow-wrap: normal;
+            font-size: 0.8125rem;
+            line-height: 1.55;
         }
-        .sent-message { white-space: pre-wrap; overflow-wrap: anywhere; }
         .input-pill-box, .chat-input-pill {
             align-items: flex-end;
             padding: 6px 8px 6px 12px;
@@ -174,7 +203,7 @@ const workspaceCSS = `
             flex-shrink: 0;
         }
         .session-send:disabled { opacity: 0.5; cursor: default; }
-        .has-prompt:not(.terminal-mode) :is(.quick-chips, .quick-actions) { display: none; }
+        :is(.mobile-session, .chat-panel):not(.terminal-mode) :is(.quick-chips, .quick-actions) { display: none; }
         .composer-meta {
             display: flex;
             justify-content: space-between;
@@ -200,6 +229,173 @@ const workspaceCSS = `
 `
 
 const workspaceScript = `
+    function createConversation(container, controls) {
+        const pendingByPane = new Map();
+        const empty = container.querySelector('.conversation-empty');
+        let activePane = '';
+
+        function append(pane, role, label, text) {
+            const message = document.createElement('article');
+            message.className = 'conversation-message ' + role;
+            message.dataset.messagePane = pane;
+            message.hidden = pane !== activePane;
+            const meta = document.createElement('div');
+            meta.className = 'conversation-meta';
+            const author = document.createElement('strong');
+            author.textContent = label;
+            const time = document.createElement('time');
+            const now = new Date();
+            time.dateTime = now.toISOString();
+            time.textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            meta.append(author, time);
+            const content = document.createElement('div');
+            content.className = 'conversation-text';
+            content.textContent = text;
+            message.append(meta, content);
+            container.appendChild(message);
+            return message;
+        }
+
+        function updateEmpty() {
+            empty.hidden = container.querySelector('[data-message-pane]:not([hidden])') !== null;
+        }
+
+        return {
+            receive(data) {
+                activePane = data.pane_id || '';
+                for (const pane of data.panes || []) {
+                    if (pane.pane_id !== activePane && !pane.waiting) pendingByPane.delete(pane.pane_id);
+                }
+                if (!activePane || !data.waiting) {
+                    pendingByPane.delete(activePane);
+                    controls.remove();
+                    updateEmpty();
+                    return;
+                }
+
+                const key = JSON.stringify([data.prompt_type, data.prompt_text, data.prompt_options]);
+                let pending = pendingByPane.get(activePane);
+                if (!pending || key !== pending.key) {
+                    const label = data.prompt_options?.length ? 'Agent · Choice' :
+                        data.prompt_type === 'question' ? 'Agent · Question' : 'Agent · Approval';
+                    const text = data.prompt_text || 'This session needs your input. Open Terminal to review the context.';
+                    pending = { key, message: append(activePane, 'agent', label, text) };
+                    pendingByPane.set(activePane, pending);
+                }
+                if (controls.parentElement !== pending.message) pending.message.appendChild(controls);
+                updateEmpty();
+            },
+            sent(text, pane) {
+                append(pane, 'user', 'You', text);
+                updateEmpty();
+            }
+        };
+    }
+
+    function terminalLines(output) {
+        if (!output) return [];
+        const lines = output.replace(/\r\n/g, '\n').split('\n');
+        if (lines[lines.length - 1] === '') lines.pop();
+        return lines;
+    }
+
+    // Find the longest suffix of the previous capture that still appears at the start of the new one.
+    function terminalOverlap(previous, next) {
+        if (!next.length) return 0;
+        const pattern = next.map(line => line.trimEnd());
+        const prefix = new Uint32Array(pattern.length);
+        for (let i = 1, size = 0; i < pattern.length; i++) {
+            while (size && pattern[i] !== pattern[size]) size = prefix[size - 1];
+            if (pattern[i] === pattern[size]) size++;
+            prefix[i] = size;
+        }
+        let size = 0;
+        for (let i = Math.max(0, previous.length - next.length); i < previous.length; i++) {
+            const line = previous[i].trimEnd();
+            while (size && line !== pattern[size]) size = prefix[size - 1];
+            if (line === pattern[size]) size++;
+        }
+        return size;
+    }
+
+    function createTerminalHistory(view, tracker) {
+        const histories = new Map();
+        let active = '';
+        let visible = false;
+        let needsBottom = true;
+        let rendered = null;
+
+        function render() {
+            if (!visible) return;
+            const record = histories.get(active);
+            const text = record ? record.older.concat(record.screen).join('\n') : 'No active terminal.';
+            if (text === rendered && !needsBottom) return;
+            rendered = text;
+            if (needsBottom) tracker.scrollToBottom();
+            needsBottom = false;
+            tracker.update(() => { view.textContent = text; });
+        }
+
+        async function loadScrollback() {
+            const pane = active;
+            const record = histories.get(pane);
+            if (!visible || !record || record.loaded || record.loading || Date.now() < (record.retryAfter || 0)) return;
+            record.loading = true;
+            record.retryAfter = Date.now() + 15000;
+            try {
+                const response = await fetch('/api/terminal?' + new URLSearchParams({ pane_id: pane }));
+                if (!response.ok) return;
+                const archive = terminalLines(await response.text());
+                const observed = record.older.concat(record.screen);
+                const overlap = terminalOverlap(archive, observed);
+                // A passive archive may end a frame earlier or later than the live capture.
+                record.older = archive.slice(0, archive.length - overlap).concat(record.older);
+                record.loaded = true;
+                if (pane === active) render();
+            } catch {
+                // Keep displaying the captures already received while scrollback is unavailable.
+            } finally {
+                record.loading = false;
+            }
+        }
+
+        return {
+            show(open) {
+                visible = open;
+                if (visible) {
+                    render();
+                    loadScrollback();
+                }
+            },
+            receive(pane, output) {
+                pane = pane || '';
+                if (pane !== active) {
+                    active = pane;
+                    needsBottom = true;
+                }
+                if (pane && output !== undefined) {
+                    let record = histories.get(pane);
+                    if (!record) {
+                        record = { output: '', older: [], screen: [] };
+                        histories.set(pane, record);
+                    }
+                    if (output !== record.output) {
+                        const next = terminalLines(output);
+                        if (next.length) {
+                            const overlap = terminalOverlap(record.screen, next);
+                            const redraw = !overlap && record.screen[0] === next[0] && next.length >= record.screen.length;
+                            if (!redraw) record.older = record.older.concat(record.screen.slice(0, record.screen.length - overlap));
+                            record.screen = next;
+                        }
+                        record.output = output;
+                    }
+                }
+                render();
+                loadScrollback();
+            }
+        };
+    }
+
     function createSessionWorkspace({ sidebar, toggle, title, feedback, form, input, activity, onSessionChange, onSend, onSuccess }) {
         const panel = document.getElementById(sidebar);
         const list = panel.querySelector('.session-list');
@@ -339,7 +535,7 @@ const workspaceScript = `
             }
         });
 
-        async function send(action, composer = false) {
+        async function send(action, composer = false, label = '') {
             if (sending || !action.trim()) return;
             if (!connected || !active || pendingSelection !== null) {
                 report(pendingSelection !== null ? 'Switching sessions…' : 'Waiting for an active session.');
@@ -368,10 +564,8 @@ const workspaceScript = `
                         resizeDraft();
                     }
                 }
-                if (active === target) {
-                    onSend(composer ? action : action.toUpperCase(), target);
-                    if (pendingSelection === null) report('Sent');
-                }
+                onSend(composer ? action : (label || action.toUpperCase()), target);
+                if (active === target && pendingSelection === null) report('Sent');
                 if (onSuccess) onSuccess();
             } catch (error) {
                 if (active === target && pendingSelection === null) report(error.message || 'Could not send.', true);

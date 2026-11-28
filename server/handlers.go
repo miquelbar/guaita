@@ -320,6 +320,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/admin/{$}", s.HandleAdmin)
 	mux.HandleFunc("/ws", s.HandleWebSocket)
 	mux.HandleFunc("/api/status", s.HandleStatus)
+	mux.HandleFunc("/api/terminal", s.HandleTerminal)
 	mux.HandleFunc("/action", s.HandleAction)
 	mux.HandleFunc("/manifest.json", s.HandleManifest)
 	mux.HandleFunc("/sw.js", s.HandleServiceWorker)
@@ -1030,6 +1031,25 @@ func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsP
 		Title:         status.Title,
 		HerdrOnline:   status.HerdrOnline,
 	}
+}
+
+// HandleTerminal retrieves scrollback for a pane already discovered by the monitor.
+func (s *Server) HandleTerminal(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.checkRemoteAuth(w, r) {
+		return
+	}
+	output, err := herdr.ReadScrollback(r.URL.Query().Get("pane_id"))
+	if err != nil {
+		http.Error(w, "Terminal history unavailable", http.StatusBadGateway)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = w.Write([]byte(output))
 }
 
 // HandleWebSocket streams real-time status and telemetry to connected clients.

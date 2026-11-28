@@ -55,6 +55,29 @@ type paneMeta struct {
 // ErrMultilineUnsupported indicates that a pane cannot submit multiline input through Herdr.
 var ErrMultilineUnsupported = errors.New("multiline input requires a Herdr agent pane")
 
+var terminalEscapes = regexp.MustCompile("\x1b(?:\\[[0-?]*[ -/]*[@-~]|\\][^\x07\x1b]*(?:\x07|\x1b\\\\)|[@-_])")
+
+// ReadScrollback reads the terminal buffer without moving the agent viewport.
+func ReadScrollback(paneID string) (string, error) {
+	activePaneMu.RLock()
+	meta, ok := knownPanes[paneID]
+	activePaneMu.RUnlock()
+	if !ok {
+		return "", errors.New("unknown pane")
+	}
+	if meta.backend == "tmux" {
+		bin, err := lookPath("tmux")
+		if err != nil {
+			return "", err
+		}
+		out, err := execCommand(bin, "capture-pane", "-p", "-t", paneID, "-S", "-").Output()
+		return string(out), err
+	}
+	// ANSI reads are passive even when the requested history exceeds the screen height.
+	out, err := execCommand(FindHerdrBinary(), "pane", "read", paneID, "--source", "recent", "--format", "ansi", "--lines", "100000").Output()
+	return string(terminalEscapes.ReplaceAll(out, nil)), err
+}
+
 var (
 	execCommand       = exec.Command
 	lookPath          = exec.LookPath
