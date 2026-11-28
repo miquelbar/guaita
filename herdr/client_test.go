@@ -468,13 +468,22 @@ func TestAnalyzePrompt_QuestionAndConfirmClassification(t *testing.T) {
 		},
 		{
 			name:             "inline slash choice prompt",
-			output:           "Apply database migration? [y/N/a]:",
+			output:           "Preparing release\nApply database migration? [y/N/a]:",
 			agentState:       "idle",
 			initiallyWaiting: false,
 			wantWaiting:      true,
 			wantType:         "confirm",
 			wantTextContains: "Apply database migration?",
 			wantOptionCount:  3,
+		},
+		{
+			name:             "confirmation includes the command above the question",
+			output:           "────────────────────\n$ npm run check \\\n  -- --configuration staging\nProceed?",
+			agentState:       "blocked",
+			initiallyWaiting: true,
+			wantWaiting:      true,
+			wantType:         "confirm",
+			wantTextContains: "--configuration staging\nProceed?",
 		},
 		{
 			name:             "normal idle completion statement",
@@ -548,6 +557,14 @@ func TestAnalyzePrompt_QuestionAndConfirmClassification(t *testing.T) {
 				t.Errorf("got %d options, want %d: %+v", len(gotOpts), tc.wantOptionCount, gotOpts)
 			}
 		})
+	}
+}
+
+func TestAnalyzePromptStartsAtCurrentApproval(t *testing.T) {
+	output := "Earlier command completed.\nWould you like to run the following command?\n$ npm run check\n❯ 1. Yes, proceed\n  2. No\nEnter to confirm"
+	_, _, text, _ := analyzePrompt(output, "blocked", true)
+	if want := "Would you like to run the following command?\n$ npm run check"; text != want {
+		t.Errorf("promptText = %q, want %q", text, want)
 	}
 }
 

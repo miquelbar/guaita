@@ -452,6 +452,7 @@ const mobileTemplate = `<!DOCTYPE html>
     <div id="chatView" class="chat-container activity-scroll" tabindex="0" aria-label="Agent conversation">
         ` + conversationStatusHTML + `
         <div id="approvalCard" class="approval-card" style="display: none;">
+            <button type="button" id="reviewTerminalMobile" class="review-terminal">Review in Terminal</button>
             <div id="optionsPillsMobile" class="action-pills-column" style="display: none;"></div>
             <div id="confirmPillsMobile" class="action-pills">
                 <button type="button" class="pill-btn pill-approve" data-action="approve">✓ APPROVE (Y)</button>
@@ -584,9 +585,9 @@ const mobileTemplate = `<!DOCTYPE html>
                 }
                 const wasPinned = pinned;
                 const prevTop = el.scrollTop;
-                mutateFn();
+                const message = mutateFn();
                 if (wasPinned) {
-                    el.scrollTop = el.scrollHeight;
+                    scrollToLatestMessage(el, message);
                 } else {
                     el.scrollTop = prevTop;
                 }
@@ -678,7 +679,12 @@ const mobileTemplate = `<!DOCTYPE html>
             document.getElementById('tabChat').classList.remove('active');
         }
         terminal.show(mode === 'terminal');
+        if (mode === 'chat') activity.show();
     }
+    document.getElementById('reviewTerminalMobile').addEventListener('click', () => {
+        switchView('terminal');
+        rawTerminal.focus();
+    });
 
     function escapeHTML(str) {
         if (!str) return '';
@@ -779,8 +785,8 @@ const mobileTemplate = `<!DOCTYPE html>
         wasWaiting = Boolean(data.waiting);
         chatTracker.update(() => {
             updateMobileStateUI(data);
-            activity.receive(data);
             if (usingFallback && data.herdr_online) connStatus.innerText += ' · Refreshing';
+            return activity.receive(data);
         });
         if (newPrompt && navigator.vibrate) navigator.vibrate([250, 100, 250, 100, 300]);
     }
@@ -1491,6 +1497,7 @@ const adminTemplate = `<!DOCTYPE html>
             <div id="adminChatBody" class="chat-body activity-scroll" tabindex="0" aria-label="Agent conversation">
                 ` + conversationStatusHTML + `
                 <div id="approvalBannerAdmin" class="approval-banner" style="display: none;">
+                    <button type="button" id="reviewTerminalAdmin" class="review-terminal">Review in Terminal</button>
                     <div id="optionsActionsAdmin" class="action-grid-column" style="display: none;"></div>
                     <div id="confirmActionsAdmin" class="action-grid">
                         <button class="btn-act btn-act-app" data-action="approve">✓ APPROVE (Y)</button>
@@ -1743,9 +1750,9 @@ const adminTemplate = `<!DOCTYPE html>
                 }
                 const wasPinned = pinned;
                 const prevTop = el.scrollTop;
-                mutateFn();
+                const message = mutateFn();
                 if (wasPinned) {
-                    el.scrollTop = el.scrollHeight;
+                    scrollToLatestMessage(el, message);
                 } else {
                     el.scrollTop = prevTop;
                 }
@@ -1795,7 +1802,12 @@ const adminTemplate = `<!DOCTYPE html>
         document.getElementById('btnAdminChat').classList.toggle('active', mode === 'chat');
         document.getElementById('btnAdminTerm').classList.toggle('active', mode === 'term');
         terminal.show(mode === 'term');
+        if (mode === 'chat') activity.show();
     }
+    document.getElementById('reviewTerminalAdmin').addEventListener('click', () => {
+        switchAdminView('term');
+        rawBodyAdmin.focus();
+    });
 
     function escapeHTML(str) {
         if (!str) return '';
@@ -1927,7 +1939,7 @@ const adminTemplate = `<!DOCTYPE html>
                 terminal.receive(data.pane_id, data.output);
                 adminChatTracker.update(() => {
                     updateAdminStateUI(data);
-                    activity.receive(data);
+                    return activity.receive(data);
                 });
 
                 if (data.clients) {

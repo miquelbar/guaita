@@ -174,6 +174,7 @@ var (
 
 var questionProgress = regexp.MustCompile(`^Question [0-9]+/[0-9]+(?: |$)`)
 var questionSubmitHint = regexp.MustCompile(`(?i)\bto submit (answer|all)\b`)
+var confirmationHeading = regexp.MustCompile(`(?i)^would you like to (run|make|apply|allow|execute)\b.*\?$`)
 
 // IsQuestionProgressLine recognizes the heading of an interactive question overlay.
 func IsQuestionProgressLine(line string) bool {
@@ -531,14 +532,13 @@ func analyzePrompt(outputText, agentState string, initiallyWaiting bool) (bool, 
 	contentTail5 := tailSliceJoin(contentLines, 5)
 
 	// First, check if structured menu options exist (numbered, lettered, or inline slash choices)
-	opts, optStart, _ := extractMenuOptions(contentLines)
+	opts, optStart, optEnd := extractMenuOptions(contentLines)
 	if len(opts) >= 2 {
-		contextText := ""
-		if optStart > 0 {
-			contextText = strings.Join(contentLines[:optStart], "\n")
-		} else {
-			contextText = contentLines[0]
+		contextEnd := optStart
+		if optStart == 0 || optEnd-optStart == 1 {
+			contextEnd++
 		}
+		context := contentLines[:contextEnd]
 		pType := "confirm"
 		hasApprove := false
 		for _, o := range opts {
@@ -549,8 +549,15 @@ func analyzePrompt(outputText, agentState string, initiallyWaiting bool) (bool, 
 		}
 		if !hasApprove {
 			pType = "question"
+		} else {
+			for i := len(context) - 1; i >= 0; i-- {
+				if confirmationHeading.MatchString(context[i]) {
+					context = context[i:]
+					break
+				}
+			}
 		}
-		return true, pType, contextText, opts
+		return true, pType, strings.Join(context, "\n"), opts
 	}
 	if question := questionOverlay(contentLines); question != "" {
 		return true, "question", question, nil
@@ -572,17 +579,18 @@ func analyzePrompt(outputText, agentState string, initiallyWaiting bool) (bool, 
 				break
 			}
 		}
-		promptLine := contentTail5
-		for i := len(contentLines) - 1; i >= 0 && i >= len(contentLines)-5; i-- {
-			if promptRegex.MatchString(contentLines[i]) {
-				promptLine = contentLines[i]
+		context := contentLines[max(0, len(contentLines)-6):]
+		for i := len(context) - 1; i >= 0; i-- {
+			if isTUIChromeLine(context[i]) && promptRegex.MatchString(strings.Join(context[i+1:], "\n")) {
+				context = context[i+1:]
 				break
 			}
 		}
+		promptText := strings.Join(context, "\n")
 		if hasNumberedOpts && !yesNoChoiceRegex.MatchString(contentTail) {
-			return true, "question", promptLine, nil
+			return true, "question", promptText, nil
 		}
-		return true, "confirm", promptLine, nil
+		return true, "confirm", promptText, nil
 	}
 
 	// 2. Check for explicit text-input prompt (e.g. "Enter file path:", "Escribe el nombre:")

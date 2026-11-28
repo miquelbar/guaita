@@ -214,6 +214,17 @@ const workspaceCSS = `
         }
         .conversation-meta strong { color: var(--accent); }
         .conversation-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+        .conversation-message .opt-label { min-width: 0; overflow-wrap: anywhere; }
+        .review-terminal {
+            padding: 6px 0;
+            border: 0;
+            background: transparent;
+            color: var(--accent);
+            font: inherit;
+            text-decoration: underline;
+            text-underline-offset: 0.2em;
+            cursor: pointer;
+        }
         .conversation-message .approval-card,
         .conversation-message .approval-banner {
             margin: 10px 0 0;
@@ -289,12 +300,21 @@ const workspaceCSS = `
 `
 
 const workspaceScript = `
+    function scrollToLatestMessage(container, message) {
+        container.scrollTop = container.scrollHeight;
+        if (!message || !container.clientHeight) return;
+        const top = message.getBoundingClientRect().top - container.getBoundingClientRect().top;
+        const inset = parseFloat(getComputedStyle(container).paddingTop);
+        container.scrollTop -= Math.max(0, inset - top);
+    }
+
     function createConversation(container, controls) {
         const pendingByPane = new Map();
         const empty = container.querySelector('.conversation-empty');
         const emptyStatus = empty.querySelector('.conversation-status');
         const emptyHint = empty.querySelector('.conversation-hint');
         let activePane = '';
+        let unseenPrompt = false;
 
         function setEmptyState(state) {
             if (empty.dataset.state === state) return;
@@ -340,6 +360,12 @@ const workspaceScript = `
         }
 
         return {
+            show() {
+                if (!unseenPrompt) return;
+                unseenPrompt = false;
+                const pending = pendingByPane.get(activePane);
+                if (pending) scrollToLatestMessage(container, pending.message);
+            },
             disconnect(expired = false) {
                 setEmptyState(expired ? 'expired' : 'reconnecting');
             },
@@ -350,6 +376,7 @@ const workspaceScript = `
                 }
                 if (!activePane || !data.waiting) {
                     pendingByPane.delete(activePane);
+                    unseenPrompt = false;
                     controls.remove();
                     const state = data.herdr_online === false ? 'offline' : !activePane ? 'noPane' :
                         data.agent_state === 'working' || data.agent_state === 'running' ? 'working' :
@@ -361,15 +388,20 @@ const workspaceScript = `
 
                 const key = JSON.stringify([data.prompt_type, data.prompt_text, data.prompt_options]);
                 let pending = pendingByPane.get(activePane);
-                if (!pending || key !== pending.key) {
+                const isNew = !pending || key !== pending.key;
+                if (isNew) {
                     const label = data.prompt_options?.length ? 'Agent · Choice' :
                         data.prompt_type === 'question' ? 'Agent · Question' : 'Agent · Approval';
-                    const text = data.prompt_text || 'This session needs your input. Open Terminal to review the context.';
+                    const text = data.prompt_text || 'This session needs your input.';
                     pending = { key, message: append(activePane, 'agent', label, text) };
                     pendingByPane.set(activePane, pending);
                 }
                 if (controls.parentElement !== pending.message) pending.message.appendChild(controls);
                 updateEmpty();
+                if (isNew) {
+                    unseenPrompt = !container.clientHeight;
+                    return pending.message;
+                }
             },
             sent(text, pane) {
                 append(pane, 'user', 'You', text);
