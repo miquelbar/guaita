@@ -51,9 +51,9 @@ func RenderAdminHTML(data AdminPageData) string {
 	return fmt.Sprintf(adminTemplate,
 		data.LocalIP,
 		data.Port,
+		data.SessionDays,
 		data.QRCodeBase64,
 		data.PairingURL,
-		data.SessionDays,
 		data.NtfyQRBase64,
 		data.NtfyTopic,
 		data.NtfyURL,
@@ -1770,6 +1770,18 @@ const adminTemplate = `<!DOCTYPE html>
             gap: 18px;
         }
         .section-pane.active { display: flex; }
+        .access-grid {
+            display: grid;
+            grid-template-columns: minmax(260px, 320px) minmax(0, 1fr);
+            gap: 16px;
+            align-items: start;
+        }
+        .access-clients { display: grid; gap: 16px; min-width: 0; }
+        .pairing-card { margin: 0; }
+        .pairing-card h2 { margin: 0 0 8px; font-size: 1rem; }
+        .pairing-card p { margin: 0; color: var(--text-dim); font-size: 0.875rem; line-height: 1.45; }
+        .pairing-card .btn-regen { align-self: flex-start; margin-top: 12px; }
+        .top-nav button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
         .clients-grid {
             display: grid;
             grid-template-columns: 1.5fr 1fr;
@@ -1777,13 +1789,17 @@ const adminTemplate = `<!DOCTYPE html>
         }
         .settings-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%%), 1fr));
             gap: 18px;
         }
         @media (max-width: 960px) {
             header { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
             #connStatus { justify-self: auto; }
             .clients-grid { grid-template-columns: 1fr; }
+        }
+        @media (max-width: 760px) {
+            .access-grid { grid-template-columns: minmax(0, 1fr); }
+            .nav-tab { padding-inline: 8px; }
         }
     ` + workspaceCSS + `
     </style>
@@ -1796,9 +1812,9 @@ const adminTemplate = `<!DOCTYPE html>
             <span class="badge">LAN: %s:%s</span>
         </div>
         <nav class="top-nav" aria-label="Primary sections">
-            <button id="navSentinel" class="nav-tab active" data-section="sentinel">🤖 Sentinel</button>
-            <button id="navClients" class="nav-tab" data-section="clients">👥 Clients (<span id="clientCountTab">0</span>)</button>
-            <button id="navSettings" class="nav-tab" data-section="settings">⚙️ Settings</button>
+            <button id="navSentinel" class="nav-tab active" data-section="sentinel" aria-controls="sectionSentinel" aria-pressed="true">Monitor</button>
+            <button id="navClients" class="nav-tab" data-section="clients" aria-controls="sectionClients" aria-pressed="false">Device access (<span id="clientCountTab">0</span>)</button>
+            <button id="navSettings" class="nav-tab" data-section="settings" aria-controls="sectionSettings" aria-pressed="false">Notifications</button>
         </nav>
         <div id="connStatus" style="font-size: 0.8rem; color: var(--success); font-weight: 600;">● Live Herdr Link</div>
     </header>
@@ -1814,24 +1830,6 @@ const adminTemplate = `<!DOCTYPE html>
                     </div>
                     <div class="session-toolbar">
                         <button type="button" id="adminSessionsToggle" class="sessions-toggle" aria-expanded="false" aria-controls="adminSessions">Sessions</button>
-                        <details class="pairing-details">
-                            <summary>Mobile pairing</summary>
-                            <div class="card">
-                                <div class="card-header">
-                                    <button class="btn-regen" data-fn="regenerateToken">Regenerate Token</button>
-                                </div>
-                                <div class="qr-box">
-                                    <img id="qrImg" src="data:image/png;base64,%s" alt="Guaita Mobile Pairing QR">
-                                </div>
-                                <div class="url-field">
-                                    <span id="pairingURL">%s</span>
-                                    <button class="btn-copy" data-fn="copyURL">Copy Link</button>
-                                </div>
-                                <div style="font-size: 0.75rem; color: var(--text-dim); margin-top: 10px; line-height: 1.4;">
-                                    Scan with your mobile camera. Sessions persist for <strong>%d days</strong> across Wi-Fi and UniFi Teleport VPN.
-                                </div>
-                            </div>
-                        </details>
                         <div class="view-pill">
                             <button id="btnAdminChat" aria-pressed="true" class="btn-view-toggle active" data-admin-view="chat">Activity</button>
                             <button id="btnAdminTerm" aria-pressed="false" class="btn-view-toggle" data-admin-view="term">Terminal</button>
@@ -1901,58 +1899,74 @@ const adminTemplate = `<!DOCTYPE html>
         </div>
     </section>
 
-    <section id="sectionClients" class="section-pane">
-        <div class="clients-grid">
-            <div class="card" style="margin-bottom: 0;">
-                <div class="card-header">
-                    <span>👥 Connected Clients (<span id="clientCount">0</span>)</span>
+    <section id="sectionClients" class="section-pane" aria-label="Device access">
+        <div class="access-grid">
+            <div class="card pairing-card">
+                <h2>Mobile Pairing</h2>
+                <p>Scan the QR code to pair a phone. The session lasts %d days.</p>
+                <div class="qr-box">
+                    <img id="qrImg" src="data:image/png;base64,%s" alt="Guaita mobile pairing QR code">
                 </div>
-                <div class="table-wrap">
-                    <table>
-                        <thead>
-                            <tr>
-                                <th>Device / IP</th>
-                                <th>Connected</th>
-                                <th>Action</th>
-                            </tr>
-                        </thead>
-                        <tbody id="clientsTable">
-                            <tr><td colspan="3" style="text-align: center; color: var(--text-dim);">No active clients</td></tr>
-                        </tbody>
-                    </table>
+                <div class="url-field">
+                    <span id="pairingURL">%s</span>
+                    <button type="button" class="btn-copy" data-fn="copyURL">Copy Link</button>
                 </div>
+                <button type="button" class="btn-regen" data-fn="regenerateToken">Regenerate Token</button>
             </div>
+            <div class="access-clients">
+                <div class="clients-grid">
+                    <div class="card" style="margin-bottom: 0;">
+                        <div class="card-header">
+                            <span>👥 Connected Clients (<span id="clientCount">0</span>)</span>
+                        </div>
+                        <div class="table-wrap">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th>Device / IP</th>
+                                        <th>Connected</th>
+                                        <th>Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="clientsTable">
+                                    <tr><td colspan="3" style="text-align: center; color: var(--text-dim);">No active clients</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
 
-            <div class="card" style="margin-bottom: 0;">
-                <div class="card-header">
-                    <span>🚫 Banned IPs (<span id="bannedCount">0</span>)</span>
+                    <div class="card" style="margin-bottom: 0;">
+                        <div class="card-header">
+                            <span>🚫 Banned IPs (<span id="bannedCount">0</span>)</span>
+                        </div>
+                        <div id="bannedList" style="font-size: 0.78rem; color: var(--text-dim);">No banned IPs</div>
+                    </div>
                 </div>
-                <div id="bannedList" style="font-size: 0.78rem; color: var(--text-dim);">No banned IPs</div>
-            </div>
-        </div>
 
-        <div class="card" style="margin-bottom: 0;">
-            <div class="card-header">
-                <span>📜 Security Audit Log</span>
-            </div>
-            <div class="table-wrap" style="max-height: 420px; overflow-y: auto;">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Time</th>
-                            <th>IP</th>
-                            <th>Event</th>
-                        </tr>
-                    </thead>
-                    <tbody id="auditTable">
-                        <tr><td colspan="3" style="text-align: center; color: var(--text-dim);">No events yet</td></tr>
-                    </tbody>
-                </table>
+                <div class="card" style="margin-bottom: 0;">
+                    <div class="card-header">
+                        <span>📜 Security Audit Log</span>
+                    </div>
+                    <div class="table-wrap" style="max-height: 420px; overflow-y: auto;">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Time</th>
+                                    <th>IP</th>
+                                    <th>Event</th>
+                                </tr>
+                            </thead>
+                            <tbody id="auditTable">
+                                <tr><td colspan="3" style="text-align: center; color: var(--text-dim);">No events yet</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
             </div>
         </div>
     </section>
 
-    <section id="sectionSettings" class="section-pane">
+    <section id="sectionSettings" class="section-pane" aria-label="Notifications">
         <div class="settings-grid">
             <div class="card" style="margin-bottom: 0;">
                 <div class="card-header">
@@ -2154,9 +2168,11 @@ const adminTemplate = `<!DOCTYPE html>
         document.getElementById('sectionSentinel').classList.toggle('active', section === 'sentinel');
         document.getElementById('sectionClients').classList.toggle('active', section === 'clients');
         document.getElementById('sectionSettings').classList.toggle('active', section === 'settings');
-        document.getElementById('navSentinel').classList.toggle('active', section === 'sentinel');
-        document.getElementById('navClients').classList.toggle('active', section === 'clients');
-        document.getElementById('navSettings').classList.toggle('active', section === 'settings');
+        for (const button of document.querySelectorAll('.top-nav [data-section]')) {
+            const active = button.dataset.section === section;
+            button.classList.toggle('active', active);
+            button.setAttribute('aria-pressed', String(active));
+        }
     }
 
     function switchAdminView(mode) {

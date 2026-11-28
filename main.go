@@ -204,13 +204,13 @@ func main() {
 	pairingURL := fmt.Sprintf("%s://%s:%s/?token=%s", scheme, localIP, *port, sessionToken)
 
 	adminToken := ""
-	adminURL := fmt.Sprintf("%s://localhost:%s/", scheme, *port)
+	adminURL := fmt.Sprintf("%s://localhost:%s/admin", scheme, *port)
 	if *adminAuthFlag {
 		adminToken = *adminTokenFlag
 		if adminToken == "" {
 			adminToken = generateToken()
 		}
-		adminURL = fmt.Sprintf("%s://localhost:%s/?admin_token=%s", scheme, *port, adminToken)
+		adminURL = fmt.Sprintf("%s://localhost:%s/admin?admin_token=%s", scheme, *port, adminToken)
 	}
 
 	// Configure ntfy topic independently from sessionToken

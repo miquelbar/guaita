@@ -64,6 +64,57 @@ func TestHandleIndex_LocalhostAdmin(t *testing.T) {
 	}
 }
 
+func TestAdminRoute_LocalOnly(t *testing.T) {
+	srv := New(Config{LocalIP: "192.168.1.50", Port: "8085", SessionToken: "pair-secret", AdminToken: "admin-secret"})
+	handler := srv.Routes()
+	request := func(path, addr string, cookie *http.Cookie, forwarded bool) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "http://localhost:8085"+path, nil)
+		req.RemoteAddr = addr
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		if forwarded {
+			req.Header.Set("X-Forwarded-For", "192.168.1.51")
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	const local, remote = "127.0.0.1:50000", "192.168.1.51:50000"
+	if rec := request("/admin", local, nil, false); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated admin request returned %d", rec.Code)
+	}
+	login := request("/admin?admin_token=admin-secret", local, nil, false)
+	if login.Code != http.StatusOK || !strings.Contains(login.Body.String(), "LOCALHOST ADMIN") {
+		t.Fatalf("local admin login returned %d", login.Code)
+	}
+	adminCookies := login.Result().Cookies()
+	if len(adminCookies) != 1 || adminCookies[0].Name != "guaita_admin" {
+		t.Fatal("expected an admin session cookie")
+	}
+	if denied := request("/admin?token=pair-secret", remote, nil, false); denied.Code != http.StatusUnauthorized || len(denied.Result().Cookies()) != 0 {
+		t.Fatalf("admin route accepted a remote pairing token, status %d", denied.Code)
+	}
+	pair := request("/?token=pair-secret", remote, nil, false)
+	remoteCookies := pair.Result().Cookies()
+	if pair.Code != http.StatusOK || len(remoteCookies) != 1 || remoteCookies[0].Name != "guaita_session" ||
+		!strings.Contains(pair.Body.String(), `id="mobileActivity"`) || strings.Contains(pair.Body.String(), `id="pairingURL"`) {
+		t.Fatalf("remote root did not return the mobile interface, status %d", pair.Code)
+	}
+	for _, path := range []string{"/admin", "/admin/"} {
+		if rec := request(path, local, adminCookies[0], false); rec.Code != http.StatusOK {
+			t.Errorf("local admin cookie at %s returned %d", path, rec.Code)
+		}
+		if rec := request(path, remote, remoteCookies[0], false); rec.Code != http.StatusUnauthorized {
+			t.Errorf("remote session at %s returned %d", path, rec.Code)
+		}
+		if rec := request(path, local, adminCookies[0], true); rec.Code != http.StatusUnauthorized {
+			t.Errorf("proxied admin cookie at %s returned %d", path, rec.Code)
+		}
+	}
+}
+
 func TestHandleIndex_RemoteUnauthorized(t *testing.T) {
 	srv := New(Config{SessionToken: "secret123", SessionDays: 7})
 	req := httptest.NewRequest(http.MethodGet, "/", nil)

@@ -316,6 +316,8 @@ func securityHeadersMiddleware(next http.Handler) http.Handler {
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.HandleIndex)
+	mux.HandleFunc("/admin", s.HandleAdmin)
+	mux.HandleFunc("/admin/{$}", s.HandleAdmin)
 	mux.HandleFunc("/ws", s.HandleWebSocket)
 	mux.HandleFunc("/action", s.HandleAction)
 	mux.HandleFunc("/manifest.json", s.HandleManifest)
@@ -639,55 +641,70 @@ func (s *Server) checkRemoteAuth(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
-// HandleIndex serves the Admin Dashboard for localhost or the Mobile Gate for remote visitors.
-func (s *Server) HandleIndex(w http.ResponseWriter, r *http.Request) {
-	nonce := generateRandomHex(16)
-	if s.isLoopbackDirect(r) {
-		if !s.isLocalAdmin(r) {
-			s.mu.RLock()
-			adminToken := s.cfg.AdminToken
-			adminCookie := s.activeAdminCookie
-			s.mu.RUnlock()
-
-			provided := r.URL.Query().Get("admin_token")
-			if !constantTimeEqual(provided, adminToken) {
-				s.RecordAudit("127.0.0.1", "ADMIN_AUTH_FAILED", "Missing or invalid admin_token on localhost")
-				http.Error(w, "Unauthorized: Admin token required on localhost", http.StatusUnauthorized)
-				return
-			}
-			isSecure := s.cfg.TLSEnabled || r.TLS != nil
-			http.SetCookie(w, &http.Cookie{
-				Name:     "guaita_admin",
-				Value:    adminCookie,
-				Expires:  time.Now().Add(time.Duration(s.cfg.SessionDays) * 24 * time.Hour),
-				HttpOnly: true,
-				SameSite: http.SameSiteLaxMode,
-				Secure:   isSecure,
-				Path:     "/",
-			})
-		}
-
-		pairingURL := s.PairingURL()
-		ntfyURL := fmt.Sprintf("%s/%s", strings.TrimSuffix(s.cfg.NtfyServer, "/"), s.cfg.NtfyTopic)
-		data := AdminPageData{
-			PairingURL:     pairingURL,
-			QRCodeBase64:   GenerateQRBase64(pairingURL),
-			SessionDays:    s.cfg.SessionDays,
-			SessionToken:   s.Token(),
-			LocalIP:        s.cfg.LocalIP,
-			Port:           s.cfg.Port,
-			NtfyTopic:      s.cfg.NtfyTopic,
-			NtfyURL:        ntfyURL,
-			NtfyQRBase64:   GenerateQRBase64(ntfyURL),
-			TelegramActive: s.cfg.TelegramEnabled,
-			CSPNonce:       nonce,
-		}
-		setCSPWithNonce(w, nonce)
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(RenderAdminHTML(data)))
+// HandleAdmin serves the control center only to authenticated direct loopback clients.
+func (s *Server) HandleAdmin(w http.ResponseWriter, r *http.Request) {
+	if !s.isLoopbackDirect(r) {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	nonce := generateRandomHex(16)
+	if !s.isLocalAdmin(r) {
+		s.mu.RLock()
+		adminToken := s.cfg.AdminToken
+		adminCookie := s.activeAdminCookie
+		s.mu.RUnlock()
+
+		provided := r.URL.Query().Get("admin_token")
+		if !constantTimeEqual(provided, adminToken) {
+			s.RecordAudit("127.0.0.1", "ADMIN_AUTH_FAILED", "Missing or invalid admin_token on localhost")
+			http.Error(w, "Unauthorized: Admin token required on localhost", http.StatusUnauthorized)
+			return
+		}
+		isSecure := s.cfg.TLSEnabled || r.TLS != nil
+		http.SetCookie(w, &http.Cookie{
+			Name:     "guaita_admin",
+			Value:    adminCookie,
+			Expires:  time.Now().Add(time.Duration(s.cfg.SessionDays) * 24 * time.Hour),
+			HttpOnly: true,
+			SameSite: http.SameSiteLaxMode,
+			Secure:   isSecure,
+			Path:     "/",
+		})
+	}
+
+	pairingURL := s.PairingURL()
+	ntfyURL := fmt.Sprintf("%s/%s", strings.TrimSuffix(s.cfg.NtfyServer, "/"), s.cfg.NtfyTopic)
+	data := AdminPageData{
+		PairingURL:     pairingURL,
+		QRCodeBase64:   GenerateQRBase64(pairingURL),
+		SessionDays:    s.cfg.SessionDays,
+		SessionToken:   s.Token(),
+		LocalIP:        s.cfg.LocalIP,
+		Port:           s.cfg.Port,
+		NtfyTopic:      s.cfg.NtfyTopic,
+		NtfyURL:        ntfyURL,
+		NtfyQRBase64:   GenerateQRBase64(ntfyURL),
+		TelegramActive: s.cfg.TelegramEnabled,
+		CSPNonce:       nonce,
+	}
+	setCSPWithNonce(w, nonce)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(RenderAdminHTML(data)))
+}
+
+// HandleIndex serves the mobile interface and preserves the local dashboard entry point.
+func (s *Server) HandleIndex(w http.ResponseWriter, r *http.Request) {
+	if s.isLoopbackDirect(r) {
+		s.HandleAdmin(w, r)
+		return
+	}
+	nonce := generateRandomHex(16)
 
 	ip := s.effectiveRemoteIP(r)
 	if s.IsBanned(ip) {

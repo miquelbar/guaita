@@ -38,17 +38,6 @@ const workspaceCSS = `
             flex-direction: column;
         }
         .session-sidebar.is-open { display: flex; }
-        .pairing-details summary { list-style: none; }
-        .pairing-details summary::-webkit-details-marker { display: none; }
-        .pairing-details .card {
-            position: absolute;
-            z-index: 40;
-            inset-block-start: 100%%;
-            inset-inline-end: 0;
-            width: min(296px, 95%%);
-            padding: 12px;
-            margin: 0;
-        }
         .session-sidebar h2 {
             font-size: 0.875rem;
             font-weight: 650;
@@ -100,7 +89,7 @@ const workspaceCSS = `
             overflow-wrap: anywhere;
         }
         .session-empty { padding: 4px 8px; }
-        .sessions-toggle, .pairing-details summary {
+        .sessions-toggle {
             display: inline-flex;
             align-items: center;
             border: 1px solid var(--surface-border);
@@ -114,7 +103,7 @@ const workspaceCSS = `
             cursor: pointer;
             white-space: nowrap;
         }
-        .sessions-toggle[aria-expanded="true"], .pairing-details[open] summary { border-color: var(--accent); }
+        .sessions-toggle[aria-expanded="true"] { border-color: var(--accent); }
         .mobile-header .view-toggle, .chat-header .view-pill { flex-shrink: 0; }
         .mobile-header .toggle-btn, .chat-header .btn-view-toggle { min-height: 36px; }
         body:has(#sectionSentinel.active) { height: 100dvh; min-height: 0; }
@@ -243,7 +232,6 @@ const workspaceScript = `
 
         toggleButton.addEventListener('click', () => {
             const open = !panel.classList.contains('is-open');
-            if (open) document.querySelector('.pairing-details[open]')?.removeAttribute('open');
             setOpen(open);
             if (open) list.querySelector('[aria-current="true"], button')?.focus();
         });

@@ -98,7 +98,7 @@ Or with your own trusted certificate (e.g., generated via `mkcert`):
 ```
 
 ### Access
-* **On your Mac (Admin Dashboard):** Open `https://localhost:8085/` (or `http://localhost:8085/` with `-tls=false`).
+* **On your Mac (Admin Dashboard):** Open the admin link printed at startup. The dashboard is at `https://localhost:8085/admin` (or `http://localhost:8085/admin` with `-tls=false`).
 * **On your iPhone (Mobile Gate):** Scan the QR code shown in the terminal or on the Admin web page. The one-time pairing token is immediately exchanged for a single-device `HttpOnly` session cookie and stripped from the URL.
 
 ---
