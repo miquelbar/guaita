@@ -74,7 +74,7 @@ h1, h2 { line-height: 1.09; text-wrap: balance; }
 h1 {
     max-width: 15ch;
     font-size: clamp(2.75rem, 7vw, 5.1rem);
-    letter-spacing: -0.05em;
+    letter-spacing: -0.035em;
 }
 h1 em { display: block; color: var(--accent-hover); font-style: normal; }
 h2 { font-size: clamp(2rem, 5vw, 3.2rem); letter-spacing: -0.035em; }
