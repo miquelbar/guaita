@@ -2,6 +2,7 @@ package herdr
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -50,6 +51,9 @@ type paneMeta struct {
 	isAgent bool
 	backend string
 }
+
+// ErrMultilineUnsupported indicates that a pane cannot submit multiline input through Herdr.
+var ErrMultilineUnsupported = errors.New("multiline input requires a Herdr agent pane")
 
 var (
 	execCommand       = exec.Command
@@ -462,12 +466,6 @@ func analyzePrompt(outputText, agentState string, initiallyWaiting bool) (bool, 
 		return false, "", "", nil
 	}
 
-	// If the agent is actively executing commands or tasks in the terminal (live spinner),
-	// it cannot be paused waiting for user approval.
-	if !initiallyWaiting && activeWorkingSpinnerRegex.MatchString(outputText) {
-		return false, "", "", nil
-	}
-
 	contentTail := tailSliceJoin(contentLines, 6)
 	contentTail5 := tailSliceJoin(contentLines, 5)
 
@@ -492,6 +490,11 @@ func analyzePrompt(outputText, agentState string, initiallyWaiting bool) (bool, 
 			pType = "question"
 		}
 		return true, pType, contextText, opts
+	}
+	// A menu at the bottom can follow a spinner retained in the detection snapshot.
+	// Keep the spinner guard for other output, where it may still be active.
+	if !initiallyWaiting && activeWorkingSpinnerRegex.MatchString(outputText) {
+		return false, "", "", nil
 	}
 
 	// 1. Check for confirmation / TUI menu prompt
@@ -771,6 +774,14 @@ func SendActionToPane(paneID, action string) error {
 		backend = meta.backend
 	}
 	activePaneMu.RUnlock()
+
+	if strings.ContainsRune(action, '\n') {
+		if !ok || !isAgent || backend != "herdr" {
+			return ErrMultilineUnsupported
+		}
+		// Submit the text as one paste followed by Enter, including on a blocked agent.
+		return execCommand(FindHerdrBinary(), "pane", "run", paneID, "--", action).Run()
+	}
 
 	cleanAction := strings.TrimSpace(action)
 	if backend == "tmux" {

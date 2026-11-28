@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -529,6 +530,26 @@ func TestSecurity_DNSRebindingHostValidation(t *testing.T) {
 	handler.ServeHTTP(recTunnel, reqTunnel)
 	if recTunnel.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 Unauthorized for public tunnel host without token, got %d", recTunnel.Code)
+	}
+}
+
+func TestActionMultilineComposition(t *testing.T) {
+	var pane, message string
+	srv := New(Config{SessionToken: "multiline-test"})
+	srv.actionPaneSender = func(p, m string) error {
+		pane, message = p, m
+		return nil
+	}
+	form := url.Values{
+		"action": {"  first\r\n\r\n\tsecond\x03\x1b\rthird\n"}, "pane_id": {"w1:p2"}, "multiline": {"1"},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/action", strings.NewReader(form.Encode()))
+	req.RemoteAddr = "127.0.0.1:50000"
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	srv.HandleAction(rec, req)
+	if rec.Code != http.StatusOK || pane != "w1:p2" || message != "  first\n\n\tsecond\nthird\n" {
+		t.Fatalf("got status %d, pane %q and message %q", rec.Code, pane, message)
 	}
 }
 

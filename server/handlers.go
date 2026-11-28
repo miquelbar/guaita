@@ -1088,21 +1088,30 @@ func (s *Server) requirePostAndSameOrigin(w http.ResponseWriter, r *http.Request
 }
 
 // sanitizeActionInput bounds action length and strips dangerous ASCII control characters
-// (e.g., Ctrl+C \x03, ESC \x1b, newlines) while preserving printable UTF-8, spaces, and tabs.
-func sanitizeActionInput(raw string) (string, bool) {
+// and preserves line breaks only for explicit multiline composition.
+func sanitizeActionInput(raw string, multiline bool) (string, bool) {
 	if len(raw) > maxActionBytes {
 		return "", false
+	}
+	if multiline {
+		raw = strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n")
+		if !strings.ContainsRune(raw, '\n') {
+			return "", false
+		}
 	}
 	var b strings.Builder
 	b.Grow(len(raw))
 	for _, r := range raw {
-		if r == '\t' || (r >= 0x20 && r != 0x7f) {
+		if r == '\t' || (multiline && r == '\n') || (r >= 0x20 && r != 0x7f) {
 			b.WriteRune(r)
 		}
 	}
 	clean := strings.TrimSpace(b.String())
 	if clean == "" || len(clean) > maxActionBytes {
 		return "", false
+	}
+	if multiline {
+		return b.String(), true
 	}
 	return clean, true
 }
@@ -1119,6 +1128,7 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	_ = r.ParseForm()
 	action := r.FormValue("action")
+	multiline := r.PostForm.Get("multiline") == "1"
 	paneID := strings.TrimSpace(r.FormValue("pane_id"))
 	if action == "" && r.Body != nil {
 		var payload struct {
@@ -1134,7 +1144,7 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if action != "" {
-		clean, ok := sanitizeActionInput(action)
+		clean, ok := sanitizeActionInput(action, multiline)
 		if !ok {
 			http.Error(w, "Bad Request: invalid or oversized action", http.StatusBadRequest)
 			return
@@ -1149,6 +1159,10 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 			detail = fmt.Sprintf("[%s] %s", paneID, clean)
 		}
 		if err := s.sendCoordinatedAction(paneID, clean, false); err != nil {
+			if errors.Is(err, herdr.ErrMultilineUnsupported) {
+				http.Error(w, "Multiline input requires a Herdr agent pane", http.StatusUnprocessableEntity)
+				return
+			}
 			if errors.Is(err, errApprovalConsumed) {
 				http.Error(w, "Conflict: approval request already handled", http.StatusConflict)
 				return

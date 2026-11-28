@@ -9,17 +9,17 @@ import (
 
 // AdminPageData contains parameters needed to render the Localhost Admin Control Center.
 type AdminPageData struct {
-	PairingURL      string
-	QRCodeBase64    string
-	SessionDays     int
-	SessionToken    string
-	LocalIP         string
-	Port            string
-	NtfyTopic       string
-	NtfyURL         string
-	NtfyQRBase64    string
-	TelegramActive  bool
-	CSPNonce        string
+	PairingURL     string
+	QRCodeBase64   string
+	SessionDays    int
+	SessionToken   string
+	LocalIP        string
+	Port           string
+	NtfyTopic      string
+	NtfyURL        string
+	NtfyQRBase64   string
+	TelegramActive bool
+	CSPNonce       string
 }
 
 // GenerateQRBase64 encodes a target URL into a Base64-encoded PNG image string.
@@ -66,7 +66,7 @@ const mobileTemplate = `<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
     <title>Guaita // Mobile Sentinel</title>
     <link rel="manifest" href="/manifest.json">
     <meta name="apple-mobile-web-app-capable" content="yes">
@@ -307,7 +307,7 @@ const mobileTemplate = `<!DOCTYPE html>
             font-size: 11px;
             line-height: 1.45;
             white-space: pre-wrap;
-            word-break: break-all;
+            overflow-wrap: anywhere;
             background: #070a12;
             padding: 10px;
             border-radius: 8px;
@@ -586,53 +586,53 @@ const mobileTemplate = `<!DOCTYPE html>
             font-size: 11.5px;
             line-height: 1.5;
             white-space: pre-wrap;
-            word-break: break-all;
+            overflow-wrap: anywhere;
             background: #050811;
             color: #cbd5e1;
             overflow-y: auto;
             -webkit-overflow-scrolling: touch;
             display: none;
         }
+    ` + workspaceCSS + `
     </style>
 </head>
 <body>
-    <header>
+    <header class="mobile-header">
         <div class="header-brand">
             <div class="avatar-circle">🛡️</div>
             <div class="brand-text">
-                <h1>Guaita Sentinel</h1>
+                <h1 id="mobilePaneTitle">Guaita</h1>
                 <div id="connStatus" class="status-subtitle">● Connecting...</div>
             </div>
         </div>
         <div style="display: flex; align-items: center; gap: 8px;">
-            <select id="mobilePaneSelect" aria-label="Select session pane" style="background: var(--surface); color: var(--text); border: 1px solid var(--surface-border); border-radius: 8px; padding: 5px 8px; font-size: 0.72rem; max-width: 155px; outline: none;">
-                <option value="">Auto</option>
-            </select>
+            <button type="button" id="mobileSessionsToggle" class="sessions-toggle" aria-expanded="false" aria-controls="mobileSessions">Sessions</button>
             <div class="view-toggle">
-                <button type="button" id="tabChat" class="toggle-btn active" data-view="chat">💬 Chat</button>
-                <button type="button" id="tabTerminal" class="toggle-btn" data-view="terminal">💻 Raw</button>
+                <button type="button" id="tabChat" aria-pressed="true" class="toggle-btn active" data-view="chat">Activity</button>
+                <button type="button" id="tabTerminal" aria-pressed="false" class="toggle-btn" data-view="terminal">Terminal</button>
             </div>
         </div>
     </header>
 
-    <!-- Main ChatGPT-style message stream -->
-    <div id="chatView" class="chat-container">
+    <div class="mobile-workspace">
+        <nav id="mobileSessions" class="session-sidebar" aria-label="Sessions">
+            <h2>Sessions</h2>
+            <div class="session-list">Loading sessions…</div>
+        </nav>
+        <main class="mobile-session">
+    <div class="activity-view" id="mobileActivity">
+    <div id="chatView" class="chat-container activity-scroll" tabindex="0" aria-label="Agent activity">
         <div id="agentStatusRow" class="message-row agent">
-            <div class="msg-avatar agent">🤖</div>
             <div id="agentMsgCard" class="msg-content">
                 <div style="font-size: 0.72rem; color: var(--accent); font-weight: 600; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;">
-                    <span>HERDR SENTINEL</span>
+                    <span>Live output</span>
                     <span id="agentTime" style="color: var(--text-dim); font-weight: 400;"></span>
                 </div>
                 <div id="agentStateBanner" class="agent-state-banner state-idle">
                     <span class="state-dot"></span>
-                    <span id="agentStateLabel">💤 IDLE / READY — Monitoring agent workspace</span>
+                    <span id="agentStateLabel">Connecting to the agent…</span>
                 </div>
-                <div id="agentText" style="font-size: 0.8rem; color: var(--text-dim); margin-bottom: 4px;">Live terminal stream from selected session pane:</div>
-                <div class="terminal-wrap">
-                    <div id="terminalSnippet" class="terminal-block">Loading initial agent buffer...</div>
-                    <button type="button" id="btnJumpTermMobile" class="btn-jump-bottom">↓ Bottom</button>
-                </div>
+                <div id="terminalSnippet" class="terminal-block session-output">Loading agent output…</div>
                 <div id="approvalCard" class="approval-card" style="display: none;">
                     <div id="approvalTitleMobile" class="approval-title">⚠️ Approval Requested</div>
                     <div id="approvalDescMobile" style="font-size: 0.8rem; color: #cbd5e1;">Agent is paused awaiting human confirmation:</div>
@@ -651,14 +651,16 @@ const mobileTemplate = `<!DOCTYPE html>
             </div>
         </div>
     </div>
-
-    <!-- Fullscreen terminal view -->
-    <div id="rawTerminalWrap" style="flex: 1; position: relative; display: none;">
-        <div id="rawTerminalView" class="terminal-fullscreen" style="display: block; width: 100%%; height: 100%%; box-sizing: border-box;"></div>
-        <button type="button" id="btnJumpRawMobile" class="btn-jump-bottom">↓ Bottom</button>
+    <button type="button" id="btnJumpTermMobile" class="btn-jump-bottom">Latest output</button>
     </div>
 
-    <!-- Bottom ChatGPT-style bar -->
+    <!-- Terminal view -->
+    <div id="rawTerminalWrap" class="activity-view" style="display: none;">
+        <div id="rawTerminalView" class="terminal-fullscreen raw-output" tabindex="0" aria-label="Terminal output" style="display: block;"></div>
+        <button type="button" id="btnJumpRawMobile" class="btn-jump-bottom">Latest output</button>
+    </div>
+
+    <!-- Session composer -->
     <div class="bottom-bar">
         <div class="quick-chips">
             <button type="button" class="chip" data-action="approve">✓ Approve (Y)</button>
@@ -667,15 +669,19 @@ const mobileTemplate = `<!DOCTYPE html>
             <button type="button" class="chip" data-action="esc">⎋ Esc</button>
         </div>
         <form id="mobileInputForm" class="input-pill-box">
-            <input type="text" id="userInput" class="chat-input" placeholder="Reply to agent or type command..." enterkeyhint="send" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
-            <button type="submit" class="btn-send-round" title="Send">↑</button>
+            <textarea id="userInput" class="chat-input session-draft" rows="1" aria-label="Message to agent" placeholder="Message to agent" enterkeyhint="enter" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+            <button type="submit" class="btn-send-round session-send">Send</button>
         </form>
-        <div style="text-align: center; font-size: 0.65rem; color: var(--text-dim); margin-top: 6px;">
-            Encrypted session active (Expires in %d days)
+        <div class="composer-meta">
+            <span id="mobileFeedback" role="status"></span>
+            <span>Expires in %d days</span>
         </div>
+    </div>
+        </main>
     </div>
 
 <script nonce="%s">
+    ` + workspaceScript + `
     // Strip any leftover token query param from browser history; auth relies on HttpOnly cookie.
     if (window.location.search.includes('token=')) {
         try { window.history.replaceState({}, document.title, window.location.pathname); } catch(e){}
@@ -699,7 +705,6 @@ const mobileTemplate = `<!DOCTYPE html>
     const agentStateBanner = document.getElementById('agentStateBanner');
     const agentStateLabel = document.getElementById('agentStateLabel');
     const agentMsgCard = document.getElementById('agentMsgCard');
-    const agentTextEl = document.getElementById('agentText');
     const chatContainer = document.getElementById('chatView');
     const agentStatusRow = document.getElementById('agentStatusRow');
     const agentTimeEl = document.getElementById('agentTime');
@@ -711,8 +716,6 @@ const mobileTemplate = `<!DOCTYPE html>
     let lastOutput = '';
     let lastRenderSig = '';
     let moveAgentAfterUser = false;
-    let currentPaneID = '';
-    const mobilePaneSelect = document.getElementById('mobilePaneSelect');
 
     function createScrollTracker(el, jumpBtn) {
         let pinned = true;
@@ -799,63 +802,22 @@ const mobileTemplate = `<!DOCTYPE html>
         return tracker;
     }
 
-    const chatTracker = createScrollTracker(chatContainer, null);
-    const termTracker = createScrollTracker(termSnippet, btnJumpTermMobile);
+    const chatTracker = createScrollTracker(chatContainer, btnJumpTermMobile);
     const rawTracker = createScrollTracker(rawTerminal, btnJumpRawMobile);
 
-    function paneStateTag(p) {
-        if (p.waiting) {
-            return p.prompt_type === 'question' ? '❓ ' : '🛑 ';
-        }
-        if (p.agent_state === 'working') return '⚡ ';
-        if (p.agent_state === 'idle' || p.agent_state === 'done') return '💤 ';
-        return '• ';
-    }
-
-    function paneStateSuffix(p) {
-        if (p.waiting) {
-            return p.prompt_type === 'question' ? ' [QUESTION]' : ' [APPROVAL]';
-        }
-        if (p.agent_state === 'working') return ' [WORKING]';
-        if (p.agent_state === 'idle' || p.agent_state === 'done') return ' [IDLE]';
-        return '';
-    }
-
-    function renderMobilePanes(panes, selectedPane) {
-        if (!mobilePaneSelect || !panes) return;
-        const targetVal = selectedPane || '';
-        const prevSig = Array.from(mobilePaneSelect.options).map(o => o.value + '|' + o.textContent).join(';;');
-        const opts = [{ value: '', label: 'Auto (Blocked first)' }];
-        panes.forEach(p => {
-            const title = p.title ? (' · ' + p.title) : '';
-            opts.push({ value: p.pane_id, label: paneStateTag(p) + p.pane_id + title + paneStateSuffix(p) });
-        });
-        const nextSig = opts.map(o => o.value + '|' + o.label).join(';;');
-        if (prevSig !== nextSig) {
-            mobilePaneSelect.innerHTML = '';
-            opts.forEach(o => {
-                const opt = document.createElement('option');
-                opt.value = o.value;
-                opt.textContent = o.label;
-                mobilePaneSelect.appendChild(opt);
-            });
-        }
-        mobilePaneSelect.value = targetVal;
-    }
-
-    if (mobilePaneSelect) {
-        mobilePaneSelect.addEventListener('change', () => {
-            lastRenderSig = '';
-            termTracker.scrollToBottom();
-            rawTracker.scrollToBottom();
+    const workspace = createSessionWorkspace({
+        sidebar: 'mobileSessions', toggle: 'mobileSessionsToggle', title: 'mobilePaneTitle',
+        feedback: 'mobileFeedback', form: mobileForm, input: userInputEl, activity: chatContainer,
+        onSessionChange: () => {
+            lastRenderSig = null;
+            wasWaiting = false;
+            moveAgentAfterUser = false;
             chatTracker.scrollToBottom();
-            fetch('/api/panes/select', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: new URLSearchParams({ pane_id: mobilePaneSelect.value })
-            });
-        });
-    }
+            rawTracker.scrollToBottom();
+        },
+        onSend: appendUserMessage,
+        onSuccess: () => { if (navigator.vibrate) navigator.vibrate(50); }
+    });
 
     function nowTimeStr() {
         return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -880,29 +842,33 @@ const mobileTemplate = `<!DOCTYPE html>
     }
 
     function switchView(mode) {
+        document.querySelector('.mobile-session').classList.toggle('terminal-mode', mode === 'terminal');
+        document.getElementById('tabChat').setAttribute('aria-pressed', String(mode === 'chat'));
+        document.getElementById('tabTerminal').setAttribute('aria-pressed', String(mode === 'terminal'));
         if (mode === 'chat') {
-            chatContainer.style.display = 'flex';
+            document.getElementById('mobileActivity').style.display = 'flex';
             if (rawTerminalWrap) rawTerminalWrap.style.display = 'none';
             else rawTerminal.style.display = 'none';
             document.getElementById('tabChat').classList.add('active');
             document.getElementById('tabTerminal').classList.remove('active');
         } else {
-            chatContainer.style.display = 'none';
-            if (rawTerminalWrap) rawTerminalWrap.style.display = 'block';
+            document.getElementById('mobileActivity').style.display = 'none';
+            if (rawTerminalWrap) rawTerminalWrap.style.display = 'flex';
             else rawTerminal.style.display = 'block';
             document.getElementById('tabTerminal').classList.add('active');
             document.getElementById('tabChat').classList.remove('active');
         }
     }
 
-    function appendUserMessage(text) {
+    function appendUserMessage(text, paneID) {
         const row = document.createElement('div');
         row.className = 'message-row user';
+        row.dataset.messagePane = paneID;
         row.innerHTML = ` + "`" + `
             <div class="msg-avatar user">👤</div>
             <div class="msg-content">
                 <div style="font-size: 0.7rem; color: #94a3b8; margin-bottom: 2px;">YOU • ${nowTimeStr()}</div>
-                <div>${escapeHTML(text)}</div>
+                <div class="sent-message">${escapeHTML(text)}</div>
             </div>
         ` + "`" + `;
         chatContainer.appendChild(row);
@@ -957,39 +923,35 @@ const mobileTemplate = `<!DOCTYPE html>
             agentStateLabel.textContent = '⚪ OFFLINE — Herdr / tmux inactive';
             connStatus.style.color = 'var(--text-dim)';
             connStatus.innerText = '⚪ Backend Offline';
-            if (agentTextEl) agentTextEl.textContent = 'No active agent terminal detected.';
         } else if (isQuestion) {
             agentStateBanner.classList.add('state-question');
             agentMsgCard.classList.add('card-question');
             agentStateLabel.textContent = '❓ WAITING FOR REPLY' + paneLabel + ' — Agent asked a question';
             connStatus.style.color = 'var(--warning)';
-            connStatus.innerText = '❓ Waiting for your written reply';
-            if (agentTextEl) agentTextEl.textContent = 'Agent is paused waiting for you to write a response:';
+            connStatus.innerText = 'Waiting for reply';
         } else if (isWaiting) {
             agentStateBanner.classList.add('state-confirm');
             agentMsgCard.classList.add('card-confirm');
             agentStateLabel.textContent = '🛑 APPROVAL REQUIRED' + paneLabel + ' — Yes / No confirmation';
             connStatus.style.color = 'var(--danger)';
-            connStatus.innerText = '🛑 Approval Required (Yes/No)';
-            if (agentTextEl) agentTextEl.textContent = 'Agent is paused on a confirmation prompt:';
+            connStatus.innerText = 'Approval required';
         } else if (isWorking) {
             agentStateBanner.classList.add('state-working');
             agentMsgCard.classList.add('card-working');
             agentStateLabel.textContent = '⚡ WORKING' + paneLabel + ' — Agent is actively executing...';
             connStatus.style.color = 'var(--accent)';
-            connStatus.innerText = '⚡ Agent Working...';
-            if (agentTextEl) agentTextEl.textContent = 'Agent is currently running tasks and streaming output:';
+            connStatus.innerText = 'Working';
         } else {
             agentStateBanner.classList.add('state-idle');
             agentMsgCard.classList.add('card-idle');
             agentStateLabel.textContent = '💤 IDLE / READY' + paneLabel + ' — Waiting for next instruction';
             connStatus.style.color = 'var(--success)';
-            connStatus.innerText = '💤 Agent Idle (Ready)';
-            if (agentTextEl) agentTextEl.textContent = 'Agent finished its turn and is ready for instructions:';
+            connStatus.innerText = 'Idle';
         }
 
         const hasOptions = isWaiting && Array.isArray(data.prompt_options) && data.prompt_options.length > 0;
 
+        document.querySelector('.mobile-session').classList.toggle('has-prompt', isWaiting);
         if (isWaiting) {
             approvalCard.style.display = 'block';
             if (hasOptions) {
@@ -1022,7 +984,7 @@ const mobileTemplate = `<!DOCTYPE html>
                     optionsPillsMobile.appendChild(btn);
                 });
                 if (mobileForm) mobileForm.classList.remove('awaiting-reply');
-                if (userInputEl) userInputEl.placeholder = 'Type custom option or command...';
+                if (userInputEl) userInputEl.placeholder = 'Enter a custom option';
             } else if (isQuestion) {
                 approvalCard.classList.add('question-mode');
                 approvalTitleMobile.textContent = '❓ Question — Written Reply Required';
@@ -1033,7 +995,7 @@ const mobileTemplate = `<!DOCTYPE html>
                 if (btnFocusReplyMobile) btnFocusReplyMobile.style.display = '';
                 questionPillsMobile.style.display = 'grid';
                 if (mobileForm) mobileForm.classList.add('awaiting-reply');
-                if (userInputEl) userInputEl.placeholder = '✍️ Type your answer to the agent question...';
+                if (userInputEl) userInputEl.placeholder = 'Write your reply';
             } else {
                 approvalCard.classList.remove('question-mode');
                 approvalTitleMobile.textContent = '⚠️ Approval Required (Yes / No)';
@@ -1044,7 +1006,7 @@ const mobileTemplate = `<!DOCTYPE html>
                 if (btnFocusReplyMobile) btnFocusReplyMobile.style.display = '';
                 questionPillsMobile.style.display = 'none';
                 if (mobileForm) mobileForm.classList.remove('awaiting-reply');
-                if (userInputEl) userInputEl.placeholder = 'Reply to agent or type command...';
+                if (userInputEl) userInputEl.placeholder = 'Message to agent';
             }
 
             if (data.prompt_text) {
@@ -1060,7 +1022,7 @@ const mobileTemplate = `<!DOCTYPE html>
             optionsPillsMobile.innerHTML = '';
             if (btnFocusReplyMobile) btnFocusReplyMobile.style.display = '';
             if (mobileForm) mobileForm.classList.remove('awaiting-reply');
-            if (userInputEl) userInputEl.placeholder = 'Reply to agent or type command...';
+            if (userInputEl) userInputEl.placeholder = 'Message to agent';
         }
     }
 
@@ -1096,9 +1058,11 @@ const mobileTemplate = `<!DOCTYPE html>
         ws.onmessage = (event) => {
             try {
                 const data = JSON.parse(event.data);
+                workspace.update(data);
                 const outputChanged = data.output !== undefined && data.output !== lastOutput;
                 const optionsSig = (data.prompt_options || []).map(o => o.key + ':' + o.label).join(',');
                 const renderSig = [
+                    data.pane_id || '',
                     data.output || '',
                     data.waiting ? '1' : '0',
                     data.prompt_type || '',
@@ -1106,103 +1070,46 @@ const mobileTemplate = `<!DOCTYPE html>
                     optionsSig
                 ].join('||');
 
-                if (data.output !== undefined && renderSig !== lastRenderSig) {
+                const changed = data.output !== undefined && renderSig !== lastRenderSig;
+                const newPrompt = data.waiting && !wasWaiting;
+                wasWaiting = Boolean(data.waiting);
+                const moveActivity = newPrompt || (moveAgentAfterUser && outputChanged);
+                if (changed) {
                     lastOutput = data.output;
-                    lastRenderSig = renderSig;
-                    if (outputChanged && agentTimeEl) {
-                        agentTimeEl.innerText = nowTimeStr();
-                    }
-                    termTracker.update(() => {
-                        termSnippet.innerHTML = formatTerminalWithHighlight(
-                            data.output,
-                            data.waiting,
-                            data.prompt_type,
-                            data.prompt_text
-                        );
-                    });
                     rawTracker.update(() => {
                         rawTerminal.innerText = data.output;
                     });
                 }
-
-                if (data.pane_id) {
-                    currentPaneID = data.pane_id;
-                }
-                if (data.panes) {
-                    renderMobilePanes(data.panes, data.selected_pane);
-                }
-
-                updateMobileStateUI(data);
-
-                if (data.waiting) {
-                    if (!wasWaiting) {
-                        chatTracker.update(() => {
-                            chatContainer.appendChild(agentStatusRow);
-                        });
-                        moveAgentAfterUser = false;
-                        if (navigator.vibrate) navigator.vibrate([250, 100, 250, 100, 300]);
-                        wasWaiting = true;
+                chatTracker.update(() => {
+                    updateMobileStateUI(data);
+                    if (lastRenderSig !== renderSig && data.output !== undefined) {
+                        lastRenderSig = renderSig;
+                        if (outputChanged) agentTimeEl.innerText = nowTimeStr();
+                        termSnippet.innerHTML = formatTerminalWithHighlight(
+                            data.output, data.waiting, data.prompt_type, data.prompt_text
+                        );
                     }
-                } else {
-                    wasWaiting = false;
-                }
-
-                if (moveAgentAfterUser && outputChanged) {
-                    chatTracker.update(() => {
+                    if (moveActivity || (data.waiting && chatContainer.lastElementChild !== agentStatusRow)) {
                         chatContainer.appendChild(agentStatusRow);
-                    });
-                    moveAgentAfterUser = false;
-                }
+                        moveAgentAfterUser = false;
+                    }
+                });
+
+                if (newPrompt && navigator.vibrate) navigator.vibrate([250, 100, 250, 100, 300]);
+
             } catch (err) {
                 console.error("WS parse error", err);
             }
         };
 
         ws.onclose = () => {
+            workspace.disconnect();
             scheduleReconnect();
         };
 
         ws.onerror = (err) => {
             console.warn("WebSocket error:", err);
         };
-    }
-
-    function dispatchAction(action, displayLabel) {
-        if (displayLabel) {
-            appendUserMessage(displayLabel);
-        }
-        const params = { action: action };
-        if (currentPaneID) {
-            params.pane_id = currentPaneID;
-        }
-        fetch('/action', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/x-www-form-urlencoded'
-            },
-            body: new URLSearchParams(params)
-        }).then(res => {
-            if (!res.ok) {
-                console.error('Action failed:', res.status);
-            } else if (navigator.vibrate) {
-                navigator.vibrate(50);
-            }
-        }).catch(err => {
-            console.error('Network error on action:', err);
-        });
-    }
-
-    function sendAction(action) {
-        dispatchAction(action, action.toUpperCase());
-    }
-
-    function sendInput() {
-        const input = document.getElementById('userInput');
-        const val = input.value.trim();
-        if (!val) return;
-        dispatchAction(val, val);
-        input.value = '';
-        input.blur();
     }
 
     document.addEventListener('click', (e) => {
@@ -1220,15 +1127,9 @@ const mobileTemplate = `<!DOCTYPE html>
         }
         const actionBtn = e.target.closest('[data-action]');
         if (actionBtn) {
-            sendAction(actionBtn.dataset.action);
+            workspace.send(actionBtn.dataset.action);
         }
     });
-    if (mobileForm) {
-        mobileForm.addEventListener('submit', (e) => {
-            e.preventDefault();
-            sendInput();
-        });
-    }
 
     connect();
 </script>
@@ -1300,15 +1201,6 @@ const adminTemplate = `<!DOCTYPE html>
             background: rgba(16, 185, 129, 0.15);
             color: var(--success);
             border-color: rgba(16, 185, 129, 0.3);
-        }
-        .layout-grid {
-            display: grid;
-            grid-template-columns: 380px 1fr;
-            gap: 20px;
-            flex: 1;
-        }
-        @media (max-width: 960px) {
-            .layout-grid { grid-template-columns: 1fr; }
         }
         .card {
             background: var(--surface);
@@ -1570,7 +1462,7 @@ const adminTemplate = `<!DOCTYPE html>
             font-size: 11.5px;
             line-height: 1.5;
             white-space: pre-wrap;
-            word-break: break-all;
+            overflow-wrap: anywhere;
             background: #070a12;
             padding: 12px;
             border-radius: 8px;
@@ -1893,6 +1785,7 @@ const adminTemplate = `<!DOCTYPE html>
             #connStatus { justify-self: auto; }
             .clients-grid { grid-template-columns: 1fr; }
         }
+    ` + workspaceCSS + `
     </style>
 </head>
 <body>
@@ -1911,66 +1804,61 @@ const adminTemplate = `<!DOCTYPE html>
     </header>
 
     <section id="sectionSentinel" class="section-pane active">
-        <div class="layout-grid">
-            <div>
-                <!-- Mobile Pairing QR Card -->
-                <div class="card">
-                    <div class="card-header">
-                        <span>📱 Mobile Pairing</span>
-                        <button class="btn-regen" data-fn="regenerateToken">Regenerate Token</button>
-                    </div>
-                    <div class="qr-box">
-                        <img id="qrImg" src="data:image/png;base64,%s" alt="Guaita Mobile Pairing QR">
-                    </div>
-                    <div class="url-field">
-                        <span id="pairingURL">%s</span>
-                        <button class="btn-copy" data-fn="copyURL">Copy Link</button>
-                    </div>
-                    <div style="font-size: 0.72rem; color: var(--text-dim); margin-top: 10px; line-height: 1.4;">
-                        Scan with your mobile camera. Sessions persist for <strong>%d days</strong> across Wi-Fi and UniFi Teleport VPN.
-                    </div>
-                </div>
-            </div>
-
-            <!-- Agent Sentinel & Conversation Panel -->
-            <div class="chat-panel">
+        <div class="chat-panel">
                 <div class="chat-header">
                     <div class="agent-info">
-                        <div class="avatar">🤖</div>
                         <div>
-                            <div style="font-weight: 600; font-size: 0.95rem;">Herdr Agent Sentinel</div>
-                            <div id="paneBadge" style="font-size: 0.72rem; color: var(--accent);">Target: Auto-detecting pane...</div>
+                            <div id="adminPaneTitle" class="active-session-name">Agent output</div>
+                            <div id="paneBadge" style="font-size: 0.72rem; color: var(--accent);">Connecting…</div>
                         </div>
                     </div>
-                    <div style="display: flex; align-items: center; gap: 10px;">
-                        <select id="adminPaneSelect" aria-label="Select session pane" style="background: var(--bg); color: var(--text); border: 1px solid var(--surface-border); border-radius: 8px; padding: 6px 10px; font-size: 0.76rem; max-width: 240px; outline: none;">
-                            <option value="">Auto (Blocked first)</option>
-                        </select>
+                    <div class="session-toolbar">
+                        <button type="button" id="adminSessionsToggle" class="sessions-toggle" aria-expanded="false" aria-controls="adminSessions">Sessions</button>
+                        <details class="pairing-details">
+                            <summary>Mobile pairing</summary>
+                            <div class="card">
+                                <div class="card-header">
+                                    <button class="btn-regen" data-fn="regenerateToken">Regenerate Token</button>
+                                </div>
+                                <div class="qr-box">
+                                    <img id="qrImg" src="data:image/png;base64,%s" alt="Guaita Mobile Pairing QR">
+                                </div>
+                                <div class="url-field">
+                                    <span id="pairingURL">%s</span>
+                                    <button class="btn-copy" data-fn="copyURL">Copy Link</button>
+                                </div>
+                                <div style="font-size: 0.75rem; color: var(--text-dim); margin-top: 10px; line-height: 1.4;">
+                                    Scan with your mobile camera. Sessions persist for <strong>%d days</strong> across Wi-Fi and UniFi Teleport VPN.
+                                </div>
+                            </div>
+                        </details>
                         <div class="view-pill">
-                            <button id="btnAdminChat" class="btn-view-toggle active" data-admin-view="chat">💬 Chat</button>
-                            <button id="btnAdminTerm" class="btn-view-toggle" data-admin-view="term">💻 Raw</button>
+                            <button id="btnAdminChat" aria-pressed="true" class="btn-view-toggle active" data-admin-view="chat">Activity</button>
+                            <button id="btnAdminTerm" aria-pressed="false" class="btn-view-toggle" data-admin-view="term">Terminal</button>
                         </div>
                     </div>
                 </div>
 
-            <div id="adminChatBody" class="chat-body">
+                <div class="session-overlays">
+                <nav id="adminSessions" class="session-sidebar" aria-label="Sessions">
+                    <h2>Sessions</h2>
+                    <div class="session-list">Loading sessions…</div>
+                </nav>
+                </div>
+
+            <div class="activity-view" id="adminActivity">
+            <div id="adminChatBody" class="chat-body activity-scroll" tabindex="0" aria-label="Agent activity">
                 <div id="adminAgentRow" class="msg-row agent">
-                    <div style="font-size: 20px;">🤖</div>
                     <div id="adminAgentBubble" class="bubble" style="width: 100%%;">
                         <div style="font-size: 0.75rem; color: var(--accent); font-weight: 600; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;">
-                            <span>AGENT EXECUTION STREAM</span>
+                            <span>Live output</span>
                             <span id="adminAgentTime" style="color: var(--text-dim); font-weight: 400;"></span>
                         </div>
                         <div id="adminStateBanner" class="admin-state-banner state-idle">
                             <span class="admin-state-dot"></span>
-                            <span id="adminStateLabel">💤 IDLE / READY — Monitoring active Herdr session</span>
+                            <span id="adminStateLabel">Connecting to the agent…</span>
                         </div>
-                        <div id="agentTextAdmin" style="font-size: 0.82rem; color: var(--text-dim);">Live terminal stream from selected session pane:</div>
-                        <div class="terminal-wrap-admin">
-                            <div id="terminalSnippetAdmin" class="terminal-viewport">Awaiting Herdr output...</div>
-                            <button type="button" id="btnJumpTermAdmin" class="btn-jump-bottom-admin">↓ Bottom</button>
-                        </div>
-                        
+                        <div id="terminalSnippetAdmin" class="terminal-viewport session-output">Loading agent output…</div>
                         <div id="approvalBannerAdmin" class="approval-banner" style="display: none;">
                             <div id="approvalTitleAdmin" style="font-size: 0.82rem; font-weight: 700; color: var(--danger); text-transform: uppercase;">⚠️ Human Approval Required</div>
                             <div id="approvalDescAdmin" style="font-size: 0.8rem; color: #cbd5e1; margin-top: 4px;">Agent is waiting for your confirmation:</div>
@@ -1989,8 +1877,13 @@ const adminTemplate = `<!DOCTYPE html>
                     </div>
                 </div>
             </div>
+            <button type="button" id="btnJumpTermAdmin" class="btn-jump-bottom-admin">Latest output</button>
+            </div>
 
-            <div id="adminRawBody" class="terminal-viewport" style="display: none; height: 100%%; margin: 0; border: none; border-radius: 0;"></div>
+            <div id="adminRawWrap" class="activity-view" style="display: none;">
+                <div id="adminRawBody" class="terminal-viewport raw-output" tabindex="0" aria-label="Terminal output"></div>
+                <button type="button" id="btnJumpRawAdmin" class="btn-jump-bottom-admin">Latest output</button>
+            </div>
 
             <div class="chat-footer">
                 <div class="quick-actions">
@@ -1999,12 +1892,12 @@ const adminTemplate = `<!DOCTYPE html>
                     <button class="btn-quick" data-action="enter">↵ Enter</button>
                     <button class="btn-quick" data-action="esc">⎋ Esc</button>
                 </div>
-                <div id="adminInputPill" class="chat-input-pill">
-                    <input type="text" id="adminInput" class="txt-chat" placeholder="Reply to agent or send instruction...">
-                    <button class="btn-arrow-send" data-fn="sendAdminInput" title="Send">↑</button>
-                </div>
+                <form id="adminInputPill" class="chat-input-pill">
+                    <textarea id="adminInput" class="txt-chat session-draft" rows="1" aria-label="Message to agent" placeholder="Message to agent" enterkeyhint="enter" autocomplete="off" spellcheck="false"></textarea>
+                    <button type="submit" class="btn-arrow-send session-send">Send</button>
+                </form>
+                <div class="composer-meta"><span id="adminFeedback" role="status"></span><span>Ctrl / ⌘ + Enter to send</span></div>
             </div>
-        </div>
         </div>
     </section>
 
@@ -2118,6 +2011,7 @@ const adminTemplate = `<!DOCTYPE html>
     </section>
 
 <script nonce="%s">
+    ` + workspaceScript + `
     // Strip any leftover admin_token query param from browser history; auth relies on HttpOnly cookie.
     if (window.location.search.includes('admin_token=')) {
         try { window.history.replaceState({}, document.title, window.location.pathname); } catch(e){}
@@ -2139,7 +2033,6 @@ const adminTemplate = `<!DOCTYPE html>
     const adminStateBanner = document.getElementById('adminStateBanner');
     const adminStateLabel = document.getElementById('adminStateLabel');
     const adminAgentBubble = document.getElementById('adminAgentBubble');
-    const agentTextAdminEl = document.getElementById('agentTextAdmin');
     const adminInputPill = document.getElementById('adminInputPill');
     const adminInputEl = document.getElementById('adminInput');
     const btnJumpTermAdmin = document.getElementById('btnJumpTermAdmin');
@@ -2153,8 +2046,6 @@ const adminTemplate = `<!DOCTYPE html>
     let adminLastRenderSig = '';
     let adminWasWaiting = false;
     let adminMoveAgentAfterUser = false;
-    let adminCurrentPaneID = '';
-    const adminPaneSelect = document.getElementById('adminPaneSelect');
 
     function createAdminScrollTracker(el, jumpBtn) {
         let pinned = true;
@@ -2238,63 +2129,22 @@ const adminTemplate = `<!DOCTYPE html>
         return tracker;
     }
 
-    const adminChatTracker = createAdminScrollTracker(chatBody, null);
-    const adminTermTracker = createAdminScrollTracker(termSnippetAdmin, btnJumpTermAdmin);
-    const adminRawTracker = createAdminScrollTracker(rawBodyAdmin, null);
+    const adminChatTracker = createAdminScrollTracker(chatBody, btnJumpTermAdmin);
+    const adminRawTracker = createAdminScrollTracker(rawBodyAdmin, document.getElementById('btnJumpRawAdmin'));
 
-    function adminPaneStateTag(p) {
-        if (p.waiting) {
-            return p.prompt_type === 'question' ? '❓ ' : '🛑 ';
-        }
-        if (p.agent_state === 'working') return '⚡ ';
-        if (p.agent_state === 'idle' || p.agent_state === 'done') return '💤 ';
-        return '• ';
-    }
-
-    function adminPaneStateSuffix(p) {
-        if (p.waiting) {
-            return p.prompt_type === 'question' ? ' [QUESTION]' : ' [APPROVAL]';
-        }
-        if (p.agent_state === 'working') return ' [WORKING]';
-        if (p.agent_state === 'idle' || p.agent_state === 'done') return ' [IDLE]';
-        return '';
-    }
-
-    function renderAdminPanes(panes, selectedPane) {
-        if (!adminPaneSelect || !panes) return;
-        const targetVal = selectedPane || '';
-        const prevSig = Array.from(adminPaneSelect.options).map(o => o.value + '|' + o.textContent).join(';;');
-        const opts = [{ value: '', label: 'Auto (Blocked first)' }];
-        panes.forEach(p => {
-            const title = p.title ? (' · ' + p.title) : '';
-            opts.push({ value: p.pane_id, label: adminPaneStateTag(p) + p.pane_id + title + adminPaneStateSuffix(p) });
-        });
-        const nextSig = opts.map(o => o.value + '|' + o.label).join(';;');
-        if (prevSig !== nextSig) {
-            adminPaneSelect.innerHTML = '';
-            opts.forEach(o => {
-                const opt = document.createElement('option');
-                opt.value = o.value;
-                opt.textContent = o.label;
-                adminPaneSelect.appendChild(opt);
-            });
-        }
-        adminPaneSelect.value = targetVal;
-    }
-
-    if (adminPaneSelect) {
-        adminPaneSelect.addEventListener('change', () => {
-            adminLastRenderSig = '';
-            adminTermTracker.scrollToBottom();
-            adminRawTracker.scrollToBottom();
+    const workspace = createSessionWorkspace({
+        sidebar: 'adminSessions', toggle: 'adminSessionsToggle', title: 'adminPaneTitle',
+        feedback: 'adminFeedback', form: document.getElementById('adminInputPill'), input: adminInputEl,
+        activity: chatBody,
+        onSessionChange: () => {
+            adminLastRenderSig = null;
+            adminWasWaiting = false;
+            adminMoveAgentAfterUser = false;
             adminChatTracker.scrollToBottom();
-            fetch('/api/panes/select', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: new URLSearchParams({ pane_id: adminPaneSelect.value })
-            });
-        });
-    }
+            adminRawTracker.scrollToBottom();
+        },
+        onSend: appendUserMessage
+    });
 
     function nowTimeStr() {
         return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -2310,20 +2160,24 @@ const adminTemplate = `<!DOCTYPE html>
     }
 
     function switchAdminView(mode) {
-        chatBody.style.display = mode === 'chat' ? 'flex' : 'none';
-        rawBodyAdmin.style.display = mode === 'term' ? 'block' : 'none';
+        document.querySelector('.chat-panel').classList.toggle('terminal-mode', mode === 'term');
+        document.getElementById('btnAdminChat').setAttribute('aria-pressed', String(mode === 'chat'));
+        document.getElementById('btnAdminTerm').setAttribute('aria-pressed', String(mode === 'term'));
+        document.getElementById('adminActivity').style.display = mode === 'chat' ? 'flex' : 'none';
+        document.getElementById('adminRawWrap').style.display = mode === 'term' ? 'flex' : 'none';
         document.getElementById('btnAdminChat').classList.toggle('active', mode === 'chat');
         document.getElementById('btnAdminTerm').classList.toggle('active', mode === 'term');
     }
 
-    function appendUserMessage(text) {
+    function appendUserMessage(text, paneID) {
         const row = document.createElement('div');
         row.className = 'msg-row user';
+        row.dataset.messagePane = paneID;
         row.innerHTML = ` + "`" + `
             <div style="font-size: 18px;">👤</div>
             <div class="bubble">
                 <div style="font-size: 0.7rem; color: #94a3b8; margin-bottom: 2px;">YOU • ${nowTimeStr()}</div>
-                <div>${escapeHTML(text)}</div>
+                <div class="sent-message">${escapeHTML(text)}</div>
             </div>
         ` + "`" + `;
         chatBody.appendChild(row);
@@ -2378,44 +2232,39 @@ const adminTemplate = `<!DOCTYPE html>
             adminStateLabel.textContent = '⚪ OFFLINE — Herdr / tmux inactive';
             paneBadge.style.color = 'var(--text-dim)';
             paneBadge.innerText = '⚪ Offline • No active pane';
-            if (agentTextAdminEl) agentTextAdminEl.textContent = 'No active agent terminal detected.';
         } else if (isQuestion) {
             adminStateBanner.classList.add('state-question');
             adminAgentBubble.classList.add('card-question');
             adminStateLabel.textContent = '❓ WAITING FOR REPLY' + paneLabel + ' — Agent asked a question';
             paneBadge.style.color = 'var(--warning)';
             paneBadge.innerText = '❓ QUESTION / INPUT REQUIRED • Pane ' + (data.pane_id || 'active');
-            if (agentTextAdminEl) agentTextAdminEl.textContent = 'Agent is paused waiting for a written reply:';
         } else if (hasOptions) {
             adminStateBanner.classList.add('state-confirm');
             adminAgentBubble.classList.add('card-confirm');
             adminStateLabel.textContent = '⚡ CHOICE REQUIRED' + paneLabel + ' — Select an option';
             paneBadge.style.color = 'var(--accent)';
             paneBadge.innerText = '⚡ CHOICE REQUIRED • Pane ' + (data.pane_id || 'active');
-            if (agentTextAdminEl) agentTextAdminEl.textContent = 'Agent is paused waiting for your choice:';
         } else if (isWaiting) {
             adminStateBanner.classList.add('state-confirm');
             adminAgentBubble.classList.add('card-confirm');
             adminStateLabel.textContent = '🛑 APPROVAL REQUIRED' + paneLabel + ' — Yes / No confirmation';
             paneBadge.style.color = 'var(--danger)';
             paneBadge.innerText = '🛑 APPROVAL REQUIRED (YES/NO) • Pane ' + (data.pane_id || 'active');
-            if (agentTextAdminEl) agentTextAdminEl.textContent = 'Agent is paused waiting for human confirmation:';
         } else if (isWorking) {
             adminStateBanner.classList.add('state-working');
             adminAgentBubble.classList.add('card-working');
             adminStateLabel.textContent = '⚡ WORKING' + paneLabel + ' — Agent is actively executing...';
             paneBadge.style.color = 'var(--accent)';
             paneBadge.innerText = '⚡ WORKING • Pane ' + (data.pane_id || 'active');
-            if (agentTextAdminEl) agentTextAdminEl.textContent = 'Agent is actively executing tasks and streaming output:';
         } else {
             adminStateBanner.classList.add('state-idle');
             adminAgentBubble.classList.add('card-idle');
             adminStateLabel.textContent = '💤 IDLE / READY' + paneLabel + ' — Waiting for next instruction';
             paneBadge.style.color = 'var(--success)';
             paneBadge.innerText = '💤 IDLE / READY • Pane ' + (data.pane_id || 'active');
-            if (agentTextAdminEl) agentTextAdminEl.textContent = 'Agent finished its turn and is ready for instructions:';
         }
 
+        document.querySelector('.chat-panel').classList.toggle('has-prompt', isWaiting);
         if (isWaiting) {
             approvalBanner.style.display = 'block';
             if (hasOptions) {
@@ -2449,7 +2298,7 @@ const adminTemplate = `<!DOCTYPE html>
                     optionsActionsAdmin.appendChild(btn);
                 });
                 if (adminInputPill) adminInputPill.classList.remove('awaiting-reply');
-                if (adminInputEl) adminInputEl.placeholder = 'Type custom option or send instruction...';
+                if (adminInputEl) adminInputEl.placeholder = 'Enter a custom option';
             } else if (isQuestion) {
                 approvalBanner.classList.add('question-mode');
                 approvalTitleAdmin.style.color = '#fbbf24';
@@ -2461,7 +2310,7 @@ const adminTemplate = `<!DOCTYPE html>
                 if (btnFocusReplyAdmin) btnFocusReplyAdmin.style.display = '';
                 questionActionsAdmin.style.display = 'flex';
                 if (adminInputPill) adminInputPill.classList.add('awaiting-reply');
-                if (adminInputEl) adminInputEl.placeholder = '✍️ Type your answer to the agent question...';
+                if (adminInputEl) adminInputEl.placeholder = 'Write your reply';
             } else {
                 approvalBanner.classList.remove('question-mode');
                 approvalTitleAdmin.style.color = 'var(--danger)';
@@ -2473,7 +2322,7 @@ const adminTemplate = `<!DOCTYPE html>
                 if (btnFocusReplyAdmin) btnFocusReplyAdmin.style.display = '';
                 questionActionsAdmin.style.display = 'none';
                 if (adminInputPill) adminInputPill.classList.remove('awaiting-reply');
-                if (adminInputEl) adminInputEl.placeholder = 'Reply to agent or send instruction...';
+                if (adminInputEl) adminInputEl.placeholder = 'Message to agent';
             }
 
             if (data.prompt_text) {
@@ -2489,7 +2338,7 @@ const adminTemplate = `<!DOCTYPE html>
             optionsActionsAdmin.innerHTML = '';
             if (btnFocusReplyAdmin) btnFocusReplyAdmin.style.display = '';
             if (adminInputPill) adminInputPill.classList.remove('awaiting-reply');
-            if (adminInputEl) adminInputEl.placeholder = 'Reply to agent or send instruction...';
+            if (adminInputEl) adminInputEl.placeholder = 'Message to agent';
         }
     }
 
@@ -2525,9 +2374,11 @@ const adminTemplate = `<!DOCTYPE html>
         ws.onmessage = (event) => {
             try {
                 const data = JSON.parse(event.data);
+                workspace.update(data);
                 const outputChanged = data.output !== undefined && data.output !== adminLastOutput;
                 const optionsSig = (data.prompt_options || []).map(o => o.key + ':' + o.label).join(',');
                 const renderSig = [
+                    data.pane_id || '',
                     data.output || '',
                     data.waiting ? '1' : '0',
                     data.prompt_type || '',
@@ -2535,52 +2386,30 @@ const adminTemplate = `<!DOCTYPE html>
                     optionsSig
                 ].join('||');
 
-                if (data.output !== undefined && renderSig !== adminLastRenderSig) {
+                const changed = data.output !== undefined && renderSig !== adminLastRenderSig;
+                const newPrompt = data.waiting && !adminWasWaiting;
+                adminWasWaiting = Boolean(data.waiting);
+                const moveActivity = newPrompt || (adminMoveAgentAfterUser && outputChanged);
+                if (changed) {
                     adminLastOutput = data.output;
-                    adminLastRenderSig = renderSig;
-                    if (outputChanged && adminAgentTimeEl) {
-                        adminAgentTimeEl.innerText = nowTimeStr();
-                    }
-                    adminTermTracker.update(() => {
-                        termSnippetAdmin.innerHTML = formatAdminTerminalWithHighlight(
-                            data.output,
-                            data.waiting,
-                            data.prompt_type,
-                            data.prompt_text
-                        );
-                    });
                     adminRawTracker.update(() => {
                         rawBodyAdmin.innerText = data.output;
                     });
                 }
-
-                if (data.pane_id) {
-                    adminCurrentPaneID = data.pane_id;
-                }
-                if (data.panes) {
-                    renderAdminPanes(data.panes, data.selected_pane);
-                }
-
-                updateAdminStateUI(data);
-
-                if (data.waiting) {
-                    if (!adminWasWaiting) {
-                        adminChatTracker.update(() => {
-                            chatBody.appendChild(adminAgentRow);
-                        });
-                        adminMoveAgentAfterUser = false;
-                        adminWasWaiting = true;
+                adminChatTracker.update(() => {
+                    updateAdminStateUI(data);
+                    if (adminLastRenderSig !== renderSig && data.output !== undefined) {
+                        adminLastRenderSig = renderSig;
+                        if (outputChanged) adminAgentTimeEl.innerText = nowTimeStr();
+                        termSnippetAdmin.innerHTML = formatAdminTerminalWithHighlight(
+                            data.output, data.waiting, data.prompt_type, data.prompt_text
+                        );
                     }
-                } else {
-                    adminWasWaiting = false;
-                }
-
-                if (adminMoveAgentAfterUser && outputChanged) {
-                    adminChatTracker.update(() => {
+                    if (moveActivity || (data.waiting && chatBody.lastElementChild !== adminAgentRow)) {
                         chatBody.appendChild(adminAgentRow);
-                    });
-                    adminMoveAgentAfterUser = false;
-                }
+                        adminMoveAgentAfterUser = false;
+                    }
+                });
 
                 if (data.clients) {
                     renderClients(data.clients);
@@ -2605,6 +2434,7 @@ const adminTemplate = `<!DOCTYPE html>
         };
 
         ws.onclose = () => {
+            workspace.disconnect();
             scheduleAdminReconnect();
         };
 
@@ -2811,33 +2641,6 @@ const adminTemplate = `<!DOCTYPE html>
         });
     }
 
-    function dispatchAdminAction(action, displayLabel) {
-        if (displayLabel) {
-            appendUserMessage(displayLabel);
-        }
-        const params = { action: action };
-        if (adminCurrentPaneID) {
-            params.pane_id = adminCurrentPaneID;
-        }
-        fetch('/action', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: new URLSearchParams(params)
-        });
-    }
-
-    function sendAction(action) {
-        dispatchAdminAction(action, action.toUpperCase());
-    }
-
-    function sendAdminInput() {
-        const input = document.getElementById('adminInput');
-        const val = input.value.trim();
-        if (!val) return;
-        dispatchAdminAction(val, val);
-        input.value = '';
-    }
-
     function copyURL() {
         const urlText = document.getElementById('pairingURL').innerText;
         navigator.clipboard.writeText(urlText).then(() => {
@@ -2867,21 +2670,16 @@ const adminTemplate = `<!DOCTYPE html>
         }
         const actionBtn = e.target.closest('[data-action]');
         if (actionBtn) {
-            sendAction(actionBtn.dataset.action);
+            workspace.send(actionBtn.dataset.action);
             return;
         }
         const fnBtn = e.target.closest('[data-fn]');
         if (fnBtn) {
-            const fnMap = { regenerateToken, copyURL, sendAdminInput, saveTelegramConfig, disableTelegramConfig };
+            const fnMap = { regenerateToken, copyURL, saveTelegramConfig, disableTelegramConfig };
             const fn = fnMap[fnBtn.dataset.fn];
             if (fn) fn();
         }
     });
-    if (adminInputEl) {
-        adminInputEl.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') sendAdminInput();
-        });
-    }
 
     connect();
 </script>

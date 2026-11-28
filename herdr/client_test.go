@@ -1,9 +1,11 @@
 package herdr
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -345,6 +347,33 @@ func TestSendAction(t *testing.T) {
 	}
 }
 
+func TestSendActionMultiline(t *testing.T) {
+	oldExec, oldPanes := execCommand, knownPanes
+	t.Cleanup(func() { execCommand, knownPanes = oldExec, oldPanes })
+	knownPanes = map[string]paneMeta{
+		"w1:p2": {isAgent: true, backend: "herdr"},
+		"w1:p3": {backend: "herdr"},
+		"%1":    {backend: "tmux"},
+	}
+	var calls [][]string
+	execCommand = func(_ string, args ...string) *exec.Cmd {
+		calls = append(calls, args)
+		return exec.Command(os.Args[0], "-test.run=^$")
+	}
+	message := "- first line\n  second line\n"
+	if err := SendActionToPane("w1:p2", message); err != nil {
+		t.Fatal(err)
+	}
+	for _, pane := range []string{"w1:p3", "%1", "missing"} {
+		if err := SendActionToPane(pane, message); !errors.Is(err, ErrMultilineUnsupported) {
+			t.Errorf("%s: expected unsupported multiline input, got %v", pane, err)
+		}
+	}
+	if want := [][]string{{"pane", "run", "w1:p2", "--", message}}; !reflect.DeepEqual(calls, want) {
+		t.Errorf("expected one intact paste, got %q", calls)
+	}
+}
+
 func TestAnalyzePrompt_QuestionAndConfirmClassification(t *testing.T) {
 	cases := []struct {
 		name             string
@@ -403,6 +432,15 @@ func TestAnalyzePrompt_QuestionAndConfirmClassification(t *testing.T) {
 			wantType:         "confirm",
 			wantTextContains: "$ npm --prefix e2e run test:e2e",
 			wantOptionCount:  3,
+		},
+		{
+			name:             "codex approval after an older spinner despite working status",
+			output:           "⣻ Running command...\nWould you like to run the following command?\n❯ 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\nPress enter to confirm or esc to cancel",
+			agentState:       "working",
+			wantWaiting:      true,
+			wantType:         "confirm",
+			wantTextContains: "Would you like to run the following command?",
+			wantOptionCount:  2,
 		},
 		{
 			name:             "inline slash choice prompt",
