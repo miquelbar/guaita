@@ -1024,8 +1024,13 @@ func (s *Server) dispatchWaitingStatuses(waiting []herdr.AgentStatus) {
 		}
 
 		label := "Approval Required"
+		body := st.Output
+		reviewOnly := st.PromptType == herdr.PromptPendingQuestion
 		if len(st.PromptOptions) > 0 {
 			label = fmt.Sprintf("Options Menu (%d Choices)", len(st.PromptOptions))
+		} else if reviewOnly {
+			label = "Question Pending"
+			body = st.PromptText
 		} else if st.PromptType == "question" {
 			label = "Question (Reply Needed)"
 		}
@@ -1046,11 +1051,12 @@ func (s *Server) dispatchWaitingStatuses(waiting []herdr.AgentStatus) {
 
 		events = append(events, notify.NotificationEvent{
 			Title:      title,
-			Body:       st.Output,
+			Body:       body,
 			PaneID:     st.PaneID,
 			PromptKey:  promptKey,
 			PairingURL: baseURL,
 			Options:    notifOpts,
+			ReviewOnly: reviewOnly,
 		})
 	}
 	s.cfg.Dispatcher.SyncWaitingPanes(events)

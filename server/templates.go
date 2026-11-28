@@ -693,6 +693,7 @@ const mobileTemplate = `<!DOCTYPE html>
 
     function updateMobileStateUI(data) {
         const isWaiting = Boolean(data.waiting);
+        const isPendingQuestion = isWaiting && data.prompt_type === 'pending_question';
         const isQuestion = isWaiting && data.prompt_type === 'question';
         const isWorking = !isWaiting && data.agent_state === 'working';
         const isOffline = data.herdr_online === false;
@@ -701,9 +702,9 @@ const mobileTemplate = `<!DOCTYPE html>
         if (isOffline) {
             connStatus.style.color = 'var(--text-dim)';
             connStatus.innerText = '⚪ Backend Offline';
-        } else if (isQuestion) {
+        } else if (isPendingQuestion || isQuestion) {
             connStatus.style.color = 'var(--warning)';
-            connStatus.innerText = 'Waiting for reply';
+            connStatus.innerText = isPendingQuestion ? 'Question pending' : 'Waiting for reply';
         } else if (isWaiting) {
             connStatus.style.color = 'var(--danger)';
             connStatus.innerText = 'Approval required';
@@ -748,15 +749,15 @@ const mobileTemplate = `<!DOCTYPE html>
                 });
                 if (mobileForm) mobileForm.classList.remove('awaiting-reply');
                 if (userInputEl) userInputEl.placeholder = 'Enter a custom option';
-            } else if (isQuestion) {
+            } else if (isPendingQuestion || isQuestion) {
                 approvalCard.classList.add('question-mode');
                 optionsPillsMobile.style.display = 'none';
                 optionsPillsMobile.innerHTML = '';
                 confirmPillsMobile.style.display = 'none';
                 if (btnFocusReplyMobile) btnFocusReplyMobile.style.display = '';
-                questionPillsMobile.style.display = 'grid';
-                if (mobileForm) mobileForm.classList.add('awaiting-reply');
-                if (userInputEl) userInputEl.placeholder = 'Write your reply';
+                questionPillsMobile.style.display = isPendingQuestion ? 'none' : 'grid';
+                if (mobileForm) mobileForm.classList.toggle('awaiting-reply', !isPendingQuestion);
+                if (userInputEl) userInputEl.placeholder = isPendingQuestion ? 'Message to agent' : 'Write your reply';
             } else {
                 approvalCard.classList.remove('question-mode');
                 optionsPillsMobile.style.display = 'none';
@@ -1816,6 +1817,7 @@ const adminTemplate = `<!DOCTYPE html>
 
     function updateAdminStateUI(data) {
         const isWaiting = Boolean(data.waiting);
+        const isPendingQuestion = isWaiting && data.prompt_type === 'pending_question';
         const isQuestion = isWaiting && data.prompt_type === 'question';
         const hasOptions = isWaiting && Array.isArray(data.prompt_options) && data.prompt_options.length > 0;
         const isWorking = !isWaiting && data.agent_state === 'working';
@@ -1825,6 +1827,9 @@ const adminTemplate = `<!DOCTYPE html>
         if (isOffline) {
             paneBadge.style.color = 'var(--text-dim)';
             paneBadge.innerText = '⚪ Offline • No active pane';
+        } else if (isPendingQuestion) {
+            paneBadge.style.color = 'var(--warning)';
+            paneBadge.innerText = 'Question pending • Pane ' + (data.pane_id || 'active');
         } else if (isQuestion) {
             paneBadge.style.color = 'var(--warning)';
             paneBadge.innerText = '❓ QUESTION / INPUT REQUIRED • Pane ' + (data.pane_id || 'active');
@@ -1873,15 +1878,15 @@ const adminTemplate = `<!DOCTYPE html>
                 });
                 if (adminInputPill) adminInputPill.classList.remove('awaiting-reply');
                 if (adminInputEl) adminInputEl.placeholder = 'Enter a custom option';
-            } else if (isQuestion) {
+            } else if (isPendingQuestion || isQuestion) {
                 approvalBanner.classList.add('question-mode');
                 optionsActionsAdmin.style.display = 'none';
                 optionsActionsAdmin.innerHTML = '';
                 confirmActionsAdmin.style.display = 'none';
                 if (btnFocusReplyAdmin) btnFocusReplyAdmin.style.display = '';
-                questionActionsAdmin.style.display = 'flex';
-                if (adminInputPill) adminInputPill.classList.add('awaiting-reply');
-                if (adminInputEl) adminInputEl.placeholder = 'Write your reply';
+                questionActionsAdmin.style.display = isPendingQuestion ? 'none' : 'flex';
+                if (adminInputPill) adminInputPill.classList.toggle('awaiting-reply', !isPendingQuestion);
+                if (adminInputEl) adminInputEl.placeholder = isPendingQuestion ? 'Message to agent' : 'Write your reply';
             } else {
                 approvalBanner.classList.remove('question-mode');
                 optionsActionsAdmin.style.display = 'none';

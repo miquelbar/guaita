@@ -152,7 +152,9 @@ func (t *TelegramNotifier) Notify(event NotificationEvent) error {
 	body := truncateRunesTail(event.Body, 1800)
 
 	headerLine := fmt.Sprintf("Agent in pane <code>%s</code> is paused awaiting human approval:", html.EscapeString(event.PaneID))
-	if strings.Contains(strings.ToLower(event.Title), "question") {
+	if event.ReviewOnly {
+		headerLine = fmt.Sprintf("Agent in pane <code>%s</code> has a question pending in its terminal:", html.EscapeString(event.PaneID))
+	} else if strings.Contains(strings.ToLower(event.Title), "question") {
 		headerLine = fmt.Sprintf("Agent in pane <code>%s</code> asked a question and is waiting for your reply:", html.EscapeString(event.PaneID))
 	}
 
@@ -163,7 +165,13 @@ func (t *TelegramNotifier) Notify(event NotificationEvent) error {
 
 	var keyboard [][]map[string]string
 	hasURL := false
-	if len(event.Options) > 0 {
+	if event.ReviewOnly {
+		keyboard = [][]map[string]string{}
+		if event.PairingURL != "" {
+			hasURL = true
+			keyboard = [][]map[string]string{{{"text": "Open Guaita", "url": event.PairingURL}}}
+		}
+	} else if len(event.Options) > 0 {
 		keyboard = make([][]map[string]string, 0, len(event.Options)+1)
 		for _, opt := range event.Options {
 			cbData := "act:" + opt.Key

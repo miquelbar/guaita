@@ -39,6 +39,7 @@ type NotificationEvent struct {
 	ActionApproveURL string
 	ActionRejectURL  string
 	Options          []NotificationOption
+	ReviewOnly       bool
 }
 
 // Notifier defines the common interface for notification channels.

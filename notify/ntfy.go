@@ -60,7 +60,9 @@ func (n *NtfyNotifier) Notify(event NotificationEvent) error {
 	// Never leak raw terminal output, code, or potential secrets to the public ntfy.sh relay.
 	body := event.Body
 	if strings.EqualFold(n.ServerURL, "https://ntfy.sh") || strings.EqualFold(n.ServerURL, "http://ntfy.sh") {
-		if event.PaneID != "" {
+		if event.ReviewOnly {
+			body = "Agent has a pending question. Open Guaita to review it."
+		} else if event.PaneID != "" {
 			body = fmt.Sprintf("Agent paused in pane %s waiting for human approval. Open Guaita to inspect and respond.", event.PaneID)
 		} else {
 			body = "Agent paused waiting for human approval. Open Guaita to inspect and respond."

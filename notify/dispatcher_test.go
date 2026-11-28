@@ -445,6 +445,37 @@ func TestParseTelegramAction(t *testing.T) {
 	}
 }
 
+func TestTelegramNotifier_PendingQuestionHasNoActionCallbacks(t *testing.T) {
+	var captured struct {
+		Text   string `json:"text"`
+		Markup struct {
+			Keyboard [][]map[string]string `json:"inline_keyboard"`
+		} `json:"reply_markup"`
+	}
+	client := &http.Client{Transport: mockTransport(func(r *http.Request) (*http.Response, error) {
+		if err := json.NewDecoder(r.Body).Decode(&captured); err != nil {
+			return nil, err
+		}
+		body := `{"ok":true,"result":{"message_id":99}}`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	tg := NewTelegram("token", "123", nil)
+	tg.Client = client
+	if err := tg.Notify(NotificationEvent{
+		PaneID: "w1:p1", ReviewOnly: true, PairingURL: "https://example.org/",
+		Body: "1 question pending. Press Shift+Left in Codex to open the question form.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	keyboard := captured.Markup.Keyboard
+	if len(keyboard) != 1 || len(keyboard[0]) != 1 || keyboard[0][0]["url"] != "https://example.org/" || keyboard[0][0]["callback_data"] != "" {
+		t.Fatalf("expected only an Open Guaita link, got %+v", keyboard)
+	}
+	if !strings.Contains(captured.Text, "question pending") || strings.Contains(captured.Text, "approval") {
+		t.Fatalf("unexpected text: %s", captured.Text)
+	}
+}
+
 func TestTelegramNotifier_CustomOptionsKeyboard(t *testing.T) {
 	var requests []struct {
 		path    string

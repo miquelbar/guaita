@@ -391,6 +391,7 @@ const workspaceScript = `
                 const isNew = !pending || key !== pending.key;
                 if (isNew) {
                     const label = data.prompt_options?.length ? 'Agent · Choice' :
+                        data.prompt_type === 'pending_question' ? 'Agent · Pending question' :
                         data.prompt_type === 'question' ? 'Agent · Question' : 'Agent · Approval';
                     const text = data.prompt_text || 'This session needs your input.';
                     pending = { key, message: append(activePane, 'agent', label, text) };

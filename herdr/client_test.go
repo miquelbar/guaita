@@ -568,6 +568,28 @@ func TestAnalyzePromptStartsAtCurrentApproval(t *testing.T) {
 	}
 }
 
+func TestAnalyzePromptPendingQuestion(t *testing.T) {
+	queued := "? 1 question\n⇧← to answer"
+	footer := "› Ask Codex to do anything\nGPT-6.2-Sol medium · ~/Projects/example · Main [default]\n← for agents · ? for shortcuts     ⚠ 1 warning · f2 to view"
+	for _, state := range []string{"blocked", "working", "idle"} {
+		t.Run(state, func(t *testing.T) {
+			output := "Queued follow-up inputs\n" + queued + "\n" + footer
+			waiting, kind, text, options := analyzePrompt(output, state, state == "blocked")
+			if !waiting || kind != PromptPendingQuestion || len(options) != 0 {
+				t.Fatalf("waiting = %v, kind = %q, options = %+v", waiting, kind, options)
+			}
+			if want := "1 question pending. Press Shift+Left in Codex to open the question form."; text != want {
+				t.Errorf("promptText = %q, want %q", text, want)
+			}
+		})
+	}
+
+	waiting, kind, _, _ := analyzePrompt(queued+"\nAllow this? [y/N]", "blocked", true)
+	if !waiting || kind != "confirm" {
+		t.Fatalf("an active approval should take precedence, got waiting = %v, kind = %q", waiting, kind)
+	}
+}
+
 func TestGetStatusWithPanes_DetectsUnfocusedWaitingPaneForAlerts(t *testing.T) {
 	oldExec := execCommand
 	defer func() { execCommand = oldExec }()
