@@ -114,47 +114,6 @@ const mobileTemplate = `<!DOCTYPE html>
             z-index: 50;
             flex-shrink: 0;
         }
-        .header-brand {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-        }
-        .avatar-circle {
-            width: 32px;
-            height: 32px;
-            border-radius: 50%%;
-            background: linear-gradient(135deg, #0284c7, #0f172a);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 14px;
-            border: 1px solid rgba(56, 189, 248, 0.4);
-        }
-        .brand-text h1 { font-size: 0.95rem; margin: 0; font-weight: 600; letter-spacing: -0.01em; }
-        .brand-text .status-subtitle { font-size: 0.7rem; color: var(--success); display: flex; align-items: center; gap: 4px; }
-        .view-toggle {
-            display: flex;
-            background: var(--surface);
-            border: 1px solid var(--surface-border);
-            border-radius: 20px;
-            padding: 2px;
-        }
-        .toggle-btn {
-            background: transparent;
-            border: none;
-            color: var(--text-dim);
-            padding: 4px 10px;
-            font-size: 0.72rem;
-            font-weight: 600;
-            border-radius: 16px;
-            cursor: pointer;
-            touch-action: manipulation;
-        }
-        .toggle-btn.active {
-            background: var(--accent);
-            color: #0b0f19;
-        }
-
         /* Chat area */
         .chat-container {
             flex: 1;
@@ -419,19 +378,14 @@ const mobileTemplate = `<!DOCTYPE html>
 </head>
 <body>
     <header class="mobile-header">
-        <div class="header-brand">
-            <div class="avatar-circle">🛡️</div>
-            <div class="brand-text">
-                <h1 id="mobilePaneTitle">Guaita</h1>
-                <div id="connStatus" class="status-subtitle">● Connecting...</div>
-            </div>
+        <div class="session-identity">
+            <button type="button" id="mobileSessionsToggle" class="session-icon-button" aria-label="Sessions" title="Sessions" aria-expanded="false" aria-controls="mobileSessions">` + sessionsIcon + `</button>
+            <span id="connStatus" class="session-state" role="status" title="Connecting…">` + sessionStateIcon + `<span>Connecting…</span></span>
+            <h1 id="mobilePaneTitle" class="active-session-name">Guaita</h1>
         </div>
-        <div style="display: flex; align-items: center; gap: 8px;">
-            <button type="button" id="mobileSessionsToggle" class="sessions-toggle" aria-expanded="false" aria-controls="mobileSessions">Sessions</button>
-            <div class="view-toggle">
-                <button type="button" id="tabChat" aria-pressed="true" class="toggle-btn active" data-view="chat">Activity</button>
-                <button type="button" id="tabTerminal" aria-pressed="false" class="toggle-btn" data-view="terminal">Terminal</button>
-            </div>
+        <div class="session-toolbar" role="group" aria-label="Session views">
+            <button type="button" id="tabChat" aria-pressed="true" class="session-icon-button" aria-label="Activity" title="Activity" data-view="chat">` + activityIcon + `</button>
+            <button type="button" id="tabTerminal" aria-pressed="false" class="session-icon-button" aria-label="Terminal" title="Terminal" data-view="terminal">` + terminalIcon + `</button>
         </div>
     </header>
 
@@ -673,14 +627,10 @@ const mobileTemplate = `<!DOCTYPE html>
             document.getElementById('mobileActivity').style.display = 'flex';
             if (rawTerminalWrap) rawTerminalWrap.style.display = 'none';
             else rawTerminal.style.display = 'none';
-            document.getElementById('tabChat').classList.add('active');
-            document.getElementById('tabTerminal').classList.remove('active');
         } else {
             document.getElementById('mobileActivity').style.display = 'none';
             if (rawTerminalWrap) rawTerminalWrap.style.display = 'flex';
             else rawTerminal.style.display = 'block';
-            document.getElementById('tabTerminal').classList.add('active');
-            document.getElementById('tabChat').classList.remove('active');
         }
         terminal.show(mode === 'terminal');
         if (mode === 'chat') activity.show();
@@ -695,7 +645,7 @@ const mobileTemplate = `<!DOCTYPE html>
         return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     }
 
-    function updateMobileStateUI(data) {
+    function updateMobileStateUI(data, usingFallback) {
         const isWaiting = Boolean(data.waiting);
         const isPendingQuestion = isWaiting && data.prompt_type === 'pending_question';
         const isGuardedChoice = data.prompt_type === 'codex_choice' || data.prompt_type === 'agy_choice';
@@ -707,22 +657,23 @@ const mobileTemplate = `<!DOCTYPE html>
         const isOffline = data.herdr_online === false;
 
 
+        let stateLabel = 'Idle';
+        let stateColor = 'var(--success)';
         if (isOffline) {
-            connStatus.style.color = 'var(--text-dim)';
-            connStatus.innerText = '⚪ Backend Offline';
+            stateLabel = 'Backend offline';
+            stateColor = 'var(--text-dim)';
         } else if (isPendingQuestion || isQuestion) {
-            connStatus.style.color = 'var(--warning)';
-            connStatus.innerText = isPendingQuestion ? 'Question pending' : isGuardedChoice ? 'Choice required' : 'Waiting for reply';
+            stateLabel = isPendingQuestion ? 'Question pending' : isGuardedChoice ? 'Choice required' : 'Waiting for reply';
+            stateColor = 'var(--warning)';
         } else if (isWaiting) {
-            connStatus.style.color = 'var(--danger)';
-            connStatus.innerText = 'Approval required';
+            stateLabel = 'Approval required';
+            stateColor = 'var(--danger)';
         } else if (isWorking) {
-            connStatus.style.color = 'var(--accent)';
-            connStatus.innerText = 'Working';
-        } else {
-            connStatus.style.color = 'var(--success)';
-            connStatus.innerText = 'Idle';
+            stateLabel = 'Working';
+            stateColor = 'var(--accent)';
         }
+        if (usingFallback && data.herdr_online) stateLabel += ' · Refreshing';
+        setSessionState(connStatus, stateLabel, stateColor);
 
         const hasOptions = isWaiting && Array.isArray(data.prompt_options) && data.prompt_options.length > 0;
 
@@ -793,9 +744,8 @@ const mobileTemplate = `<!DOCTYPE html>
         terminal.receive(data.pane_id, data.output);
         const newPrompt = data.waiting && !wasWaiting;
         wasWaiting = Boolean(data.waiting);
-        updateMobileStateUI(data);
+        updateMobileStateUI(data, usingFallback);
         activity.updateQuestion(data);
-        if (usingFallback && data.herdr_online) connStatus.innerText += ' · Refreshing';
         chatTracker.update(() => activity.receive(data));
         if (newPrompt && navigator.vibrate) navigator.vibrate([250, 100, 250, 100, 300]);
     }
@@ -810,8 +760,7 @@ const mobileTemplate = `<!DOCTYPE html>
     const staleAfter = 4500;
 
     function markReconnecting() {
-        connStatus.style.color = 'var(--text-dim)';
-        connStatus.innerText = 'Reconnecting…';
+        setSessionState(connStatus, 'Reconnecting…', 'var(--text-dim)');
         workspace.disconnect();
         activity.disconnect();
     }
@@ -832,8 +781,7 @@ const mobileTemplate = `<!DOCTYPE html>
                 if (ws) ws.close();
                 workspace.disconnect();
                 activity.disconnect(true);
-                connStatus.style.color = 'var(--warning)';
-                connStatus.innerText = 'Session expired · Scan the pairing QR';
+                setSessionState(connStatus, 'Session expired · Scan QR', 'var(--warning)', 'expired');
                 return;
             }
             if (!response.ok) throw new Error('Status refresh failed');
@@ -1104,21 +1052,6 @@ const adminTemplate = `<!DOCTYPE html>
             align-items: center;
             background: rgba(0,0,0,0.15);
         }
-        .agent-info {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-        }
-        .agent-info .avatar {
-            width: 32px;
-            height: 32px;
-            border-radius: 50%%;
-            background: linear-gradient(135deg, #0284c7, #0f172a);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 14px;
-        }
         .chat-body {
             flex: 1;
             overflow-y: auto;
@@ -1336,28 +1269,6 @@ const adminTemplate = `<!DOCTYPE html>
             font-weight: bold;
             cursor: pointer;
         }
-        .view-pill {
-            display: flex;
-            background: var(--bg);
-            border: 1px solid var(--surface-border);
-            border-radius: 18px;
-            padding: 2px;
-        }
-        .btn-view-toggle {
-            background: transparent;
-            border: none;
-            color: var(--text-dim);
-            padding: 4px 10px;
-            font-size: 0.72rem;
-            font-weight: 600;
-            border-radius: 14px;
-            cursor: pointer;
-        }
-        .btn-view-toggle.active {
-            background: var(--accent);
-            color: #0b0f19;
-        }
-
         /* iOS Push Notification Card */
         .notify-channel {
             background: rgba(0,0,0,0.25);
@@ -1481,18 +1392,14 @@ const adminTemplate = `<!DOCTYPE html>
     <section id="sectionSentinel" class="section-pane active">
         <div class="chat-panel">
                 <div class="chat-header">
-                    <div class="agent-info">
-                        <div>
-                            <div id="adminPaneTitle" class="active-session-name">Agent output</div>
-                            <div id="paneBadge" style="font-size: 0.72rem; color: var(--accent);">Connecting…</div>
-                        </div>
+                    <div class="session-identity">
+                        <button type="button" id="adminSessionsToggle" class="session-icon-button" aria-label="Sessions" title="Sessions" aria-expanded="false" aria-controls="adminSessions">` + sessionsIcon + `</button>
+                        <span id="paneBadge" class="session-state" role="status" title="Connecting…">` + sessionStateIcon + `<span>Connecting…</span></span>
+                        <div id="adminPaneTitle" class="active-session-name">Agent output</div>
                     </div>
-                    <div class="session-toolbar">
-                        <button type="button" id="adminSessionsToggle" class="sessions-toggle" aria-expanded="false" aria-controls="adminSessions">Sessions</button>
-                        <div class="view-pill">
-                            <button id="btnAdminChat" aria-pressed="true" class="btn-view-toggle active" data-admin-view="chat">Activity</button>
-                            <button id="btnAdminTerm" aria-pressed="false" class="btn-view-toggle" data-admin-view="term">Terminal</button>
-                        </div>
+                    <div class="session-toolbar" role="group" aria-label="Session views">
+                        <button type="button" id="btnAdminChat" aria-pressed="true" class="session-icon-button" aria-label="Activity" title="Activity" data-admin-view="chat">` + activityIcon + `</button>
+                        <button type="button" id="btnAdminTerm" aria-pressed="false" class="session-icon-button" aria-label="Terminal" title="Terminal" data-admin-view="term">` + terminalIcon + `</button>
                     </div>
                 </div>
 
@@ -1813,8 +1720,6 @@ const adminTemplate = `<!DOCTYPE html>
         document.getElementById('btnAdminTerm').setAttribute('aria-pressed', String(mode === 'term'));
         document.getElementById('adminActivity').style.display = mode === 'chat' ? 'flex' : 'none';
         document.getElementById('adminRawWrap').style.display = mode === 'term' ? 'flex' : 'none';
-        document.getElementById('btnAdminChat').classList.toggle('active', mode === 'chat');
-        document.getElementById('btnAdminTerm').classList.toggle('active', mode === 'term');
         terminal.show(mode === 'term');
         if (mode === 'chat') activity.show();
     }
@@ -1842,26 +1747,19 @@ const adminTemplate = `<!DOCTYPE html>
 
 
         if (isOffline) {
-            paneBadge.style.color = 'var(--text-dim)';
-            paneBadge.innerText = '⚪ Offline • No active pane';
+            setSessionState(paneBadge, 'Offline · No active session', 'var(--text-dim)');
         } else if (isPendingQuestion) {
-            paneBadge.style.color = 'var(--warning)';
-            paneBadge.innerText = 'Question pending • Pane ' + (data.pane_id || 'active');
+            setSessionState(paneBadge, 'Question pending', 'var(--warning)');
         } else if (isQuestion) {
-            paneBadge.style.color = 'var(--warning)';
-            paneBadge.innerText = '❓ QUESTION / INPUT REQUIRED • Pane ' + (data.pane_id || 'active');
+            setSessionState(paneBadge, 'Waiting for reply', 'var(--warning)');
         } else if (hasOptions) {
-            paneBadge.style.color = 'var(--accent)';
-            paneBadge.innerText = '⚡ CHOICE REQUIRED • Pane ' + (data.pane_id || 'active');
+            setSessionState(paneBadge, 'Choice required', 'var(--warning)');
         } else if (isWaiting) {
-            paneBadge.style.color = 'var(--danger)';
-            paneBadge.innerText = '🛑 APPROVAL REQUIRED (YES/NO) • Pane ' + (data.pane_id || 'active');
+            setSessionState(paneBadge, 'Approval required', 'var(--danger)');
         } else if (isWorking) {
-            paneBadge.style.color = 'var(--accent)';
-            paneBadge.innerText = '⚡ WORKING • Pane ' + (data.pane_id || 'active');
+            setSessionState(paneBadge, 'Working', 'var(--accent)');
         } else {
-            paneBadge.style.color = 'var(--success)';
-            paneBadge.innerText = '💤 IDLE / READY • Pane ' + (data.pane_id || 'active');
+            setSessionState(paneBadge, 'Idle', 'var(--success)');
         }
 
         if (isWaiting) {

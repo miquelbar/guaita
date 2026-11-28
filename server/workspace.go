@@ -11,13 +11,45 @@ const conversationStatusHTML = `<div class="conversation-empty" data-state="conn
     <span class="conversation-hint"></span>
 </div>`
 
+const sessionsIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 4v16M13 9h4m-4 6h4"/></svg>`
+const activityIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l1.2-3.2a7.5 7.5 0 1 1 13.8-4.3Z"/><path d="M9 10h7m-7 4h4"/></svg>`
+const terminalIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="3"/><path d="m7.5 9 3 3-3 3m5.5 0h3.5"/></svg>`
+const sessionStateIcon = `<svg viewBox="0 0 10 10" aria-hidden="true"><circle cx="5" cy="5" r="3.5"/></svg>`
+
 const workspaceCSS = `
-        .mobile-header { gap: 8px; }
-        .mobile-header .avatar-circle { display: none; }
-        .mobile-header .header-brand { min-width: 0; }
-        .mobile-header .brand-text { min-width: 0; }
-        .mobile-header h1 { overflow-wrap: anywhere; }
-        .mobile-header .status-subtitle { display: block; overflow-wrap: anywhere; }
+        .mobile-header { gap: 8px; padding: max(4px, env(safe-area-inset-top)) 10px 4px; }
+        .session-identity {
+            display: flex;
+            align-items: center;
+            min-width: 0;
+            gap: 8px;
+        }
+        .active-session-name {
+            margin: 0;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            font-size: 0.875rem;
+            font-weight: 650;
+        }
+        .session-state {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            flex-shrink: 0;
+            color: var(--text-dim);
+            font-size: 0.75rem;
+        }
+        .session-state svg { width: 10px; height: 10px; fill: currentColor; }
+        .session-state:not([data-state="expired"]) span {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            overflow: hidden;
+            clip-path: inset(50%%);
+            white-space: nowrap;
+        }
         .mobile-workspace, .mobile-session, .activity-view {
             display: flex;
             flex-direction: column;
@@ -29,8 +61,8 @@ const workspaceCSS = `
         .session-toolbar {
             display: flex;
             align-items: center;
-            flex-wrap: wrap;
-            gap: 6px;
+            flex-shrink: 0;
+            gap: 2px;
         }
         .session-overlays { position: relative; z-index: 35; }
         .session-sidebar {
@@ -126,30 +158,39 @@ const workspaceCSS = `
             overflow-wrap: anywhere;
         }
         .session-empty { padding: 4px 8px; }
-        .sessions-toggle {
-            display: inline-flex;
-            align-items: center;
-            border: 1px solid var(--surface-border);
+        .session-icon-button {
+            display: inline-grid;
+            place-items: center;
+            flex-shrink: 0;
+            width: 44px;
+            height: 44px;
+            padding: 0;
+            border: 1px solid transparent;
             border-radius: 8px;
-            padding: 0 10px;
-            min-height: 40px;
-            background: var(--surface);
-            color: var(--text);
-            font: inherit;
-            font-size: 0.8125rem;
+            background: transparent;
+            color: var(--text-dim);
             cursor: pointer;
-            white-space: nowrap;
+            touch-action: manipulation;
         }
-        .sessions-toggle[aria-expanded="true"] { border-color: var(--accent); }
-        .mobile-header .view-toggle, .chat-header .view-pill { flex-shrink: 0; }
-        .mobile-header .toggle-btn, .chat-header .btn-view-toggle { min-height: 36px; }
+        .session-icon-button svg {
+            width: 20px;
+            height: 20px;
+            fill: none;
+            stroke: currentColor;
+            stroke-width: 1.7;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+        }
+        .session-icon-button:hover { color: var(--text); background: var(--surface-hover); }
+        .session-icon-button:is([aria-pressed="true"], [aria-expanded="true"]) {
+            color: var(--accent);
+            background: color-mix(in srgb, var(--accent) 12%%, transparent);
+            border-color: color-mix(in srgb, var(--accent) 32%%, transparent);
+        }
         body:has(#sectionSentinel.active) { height: 100dvh; min-height: 0; }
         #sectionSentinel { min-height: 0; }
         .chat-panel { flex: 1; min-width: 0; min-height: 320px; height: auto; }
-        .chat-header { gap: 8px; position: relative; z-index: 36; }
-        .chat-header .agent-info { min-width: 0; }
-        .chat-header .avatar { display: none; }
-        .active-session-name { overflow-wrap: anywhere; font-weight: 650; }
+        .chat-header { gap: 8px; padding: 4px 10px; position: relative; z-index: 36; }
         .activity-scroll {
             min-height: 0;
             overscroll-behavior: contain;
@@ -351,21 +392,26 @@ const workspaceCSS = `
             font-size: 0.7rem;
         }
         .composer-meta [data-error="true"] { color: #fca5a5; }
-        :is(.session-choice, .sessions-toggle, .session-send, .activity-scroll, .raw-output):focus-visible {
+        :is(.session-choice, .session-icon-button, .session-send, .activity-scroll, .raw-output):focus-visible {
             outline: 2px solid var(--accent);
             outline-offset: -2px;
         }
         @media (max-width: 760px) {
             .mobile-header { padding-inline: 8px; }
-            .mobile-header .toggle-btn { padding-inline: 7px; }
             body:has(#sectionSentinel.active) { padding: 8px; }
             body:has(#sectionSentinel.active) > header { gap: 6px; margin-bottom: 8px; padding-bottom: 8px; }
-            .chat-header { flex-wrap: wrap; padding: 8px; }
-            .chat-header .session-toolbar { justify-content: space-between; }
         }
 `
 
 const workspaceScript = `
+    function setSessionState(element, text, color, state = '') {
+        const label = element.querySelector('span');
+        if (label.textContent !== text) label.textContent = text;
+        element.title = text;
+        element.style.color = color;
+        element.dataset.state = state;
+    }
+
     function codexMessages(output) {
         const lines = terminalLines(output);
         const draftFooter = /^(?:(?:gpt-|codex)\S*[^·]*·|←\s+for agents\b)/i;
@@ -1069,7 +1115,11 @@ const workspaceScript = `
                 if (pendingSelection !== null && selected === pendingSelection && (selected === '' || active === selected)) {
                     finishSelection();
                 }
-                paneTitle.textContent = data.title || active || 'Agent output';
+                const sessionName = data.title || active || 'Agent output';
+                if (paneTitle.textContent !== sessionName) {
+                    paneTitle.textContent = sessionName;
+                    paneTitle.title = sessionName;
+                }
                 renderList(data.panes || []);
                 updateSendButton();
             }
