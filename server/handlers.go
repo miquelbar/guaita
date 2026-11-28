@@ -333,6 +333,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/clients/unban", s.HandleUnbanClient)
 	mux.HandleFunc("/api/token/regenerate", s.HandleRegenerateToken)
 	mux.HandleFunc("/api/telegram/config", s.HandleTelegramConfig)
+	mux.HandleFunc("/api/telegram/preference", s.HandleTelegramPreference)
 	mux.HandleFunc("/api/telegram/test", s.HandleTelegramTest)
 	mux.HandleFunc("/api/panes/select", s.HandleSelectPane)
 	return securityHeadersMiddleware(s.hostValidationMiddleware(mux))
@@ -1412,9 +1413,13 @@ func (s *Server) HandleRegenerateToken(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
+type telegramPreference struct {
+	Active     bool `json:"active"`
+	Configured bool `json:"configured"`
+}
+
 type telegramSettings struct {
-	Active     bool   `json:"active"`
-	Configured bool   `json:"configured"`
+	telegramPreference
 	AcceptedAt string `json:"accepted_at,omitempty"`
 	LastError  string `json:"last_error,omitempty"`
 }
@@ -1422,12 +1427,18 @@ type telegramSettings struct {
 func (s *Server) telegramSettings() telegramSettings {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	settings := telegramSettings{Configured: s.cfg.TelegramToken != "" && s.cfg.TelegramChatID != ""}
+	settings := telegramSettings{telegramPreference: s.telegramPreferenceLocked()}
 	if s.telegramNotifier != nil {
-		settings.Active = true
 		settings.AcceptedAt, settings.LastError = s.telegramNotifier.DeliveryStatus()
 	}
 	return settings
+}
+
+func (s *Server) telegramPreferenceLocked() telegramPreference {
+	return telegramPreference{
+		Active:     s.telegramNotifier != nil,
+		Configured: s.cfg.TelegramToken != "" && s.cfg.TelegramChatID != "",
+	}
 }
 
 func (s *Server) enableTelegramLocked() {
@@ -1475,16 +1486,50 @@ func (s *Server) HandleTelegramConfig(w http.ResponseWriter, r *http.Request) {
 		enabled = *payload.Enabled
 	}
 
+	s.updateTelegramPreference(w, token, chat, enabled)
+}
+
+// HandleTelegramPreference exposes the on/off switch to an authenticated mobile or local session.
+func (s *Server) HandleTelegramPreference(w http.ResponseWriter, r *http.Request) {
+	if !s.checkRemoteAuth(w, r) {
+		return
+	}
+	if r.Method == http.MethodGet {
+		s.mu.RLock()
+		preference := s.telegramPreferenceLocked()
+		s.mu.RUnlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(preference)
+		return
+	}
+	if !s.requirePostAndSameOrigin(w, r) {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	var payload struct {
+		Enabled *bool `json:"enabled"`
+	}
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&payload); err != nil || payload.Enabled == nil {
+		http.Error(w, "Provide an enabled setting.", http.StatusBadRequest)
+		return
+	}
+	s.updateTelegramPreference(w, "", "", *payload.Enabled)
+}
+
+func (s *Server) updateTelegramPreference(w http.ResponseWriter, token, chat string, enabled bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !hasCredentials {
+	saveToken, saveChat := token, chat
+	if token == "" && chat == "" {
 		token, chat = s.cfg.TelegramToken, s.cfg.TelegramChatID
 	}
 	if enabled && (token == "" || chat == "") {
-		http.Error(w, "Save a bot token and chat ID first.", http.StatusBadRequest)
+		http.Error(w, "Save a bot token and chat ID in the local dashboard first.", http.StatusBadRequest)
 		return
 	}
-	if err := config.UpdateTelegram(s.cfg.ConfigPath, strings.TrimSpace(payload.BotToken), strings.TrimSpace(payload.ChatID), !enabled); err != nil {
+	if err := config.UpdateTelegram(s.cfg.ConfigPath, saveToken, saveChat, !enabled); err != nil {
 		log.Printf("Failed to persist Telegram settings: %v", err)
 		http.Error(w, "Could not save Telegram settings.", http.StatusInternalServerError)
 		return
@@ -1503,7 +1548,7 @@ func (s *Server) HandleTelegramConfig(w http.ResponseWriter, r *http.Request) {
 		s.enableTelegramLocked()
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(telegramSettings{Active: enabled, Configured: token != "" && chat != ""})
+	_ = json.NewEncoder(w).Encode(s.telegramPreferenceLocked())
 }
 
 // HandleTelegramTest sends a test message when explicitly requested by the local admin.

@@ -60,6 +60,32 @@ const workspaceCSS = `
             overflow: auto;
             overscroll-behavior: contain;
         }
+        .telegram-toggle { display: flex; align-items: center; gap: 8px; min-height: 38px; font-size: 0.875rem; }
+        .telegram-toggle input {
+            appearance: none; display: grid; align-items: center; width: 36px; height: 20px; margin: 0;
+            padding: 2px; border: 1px solid var(--text-dim); border-radius: 10px;
+            background: var(--bg); cursor: pointer;
+        }
+        .telegram-toggle input::before {
+            content: ""; width: 14px; height: 14px; border-radius: 50%%; background: var(--text-dim);
+        }
+        .telegram-toggle input:checked { border-color: var(--accent); background: var(--accent-dim); }
+        .telegram-toggle input:checked::before { justify-self: end; background: var(--accent); }
+        .telegram-toggle input:disabled { opacity: 0.6; cursor: default; }
+        .telegram-toggle input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+        .session-preferences {
+            flex-shrink: 0;
+            margin-top: 8px;
+            padding: 8px 8px 0;
+            border-top: 1px solid var(--surface-border);
+        }
+        .session-preference-status {
+            margin: 0;
+            color: var(--text-dim);
+            font-size: 0.75rem;
+            line-height: 1.4;
+        }
+        .session-preference-status[data-error="true"] { color: #fca5a5; }
         .session-choice {
             display: grid;
             grid-template-columns: 8px minmax(0, 1fr);

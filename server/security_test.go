@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -692,5 +693,74 @@ func TestSecurity_LocalhostAdminToken(t *testing.T) {
 	srv.HandleRegenerateToken(recAPIWithCookie, reqAPIWithCookie)
 	if recAPIWithCookie.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK on admin API with guaita_admin cookie, got %d", recAPIWithCookie.Code)
+	}
+}
+
+func TestRemoteTelegramPreferenceIsLimitedToPairedSession(t *testing.T) {
+	path := t.TempDir() + "/config.json"
+	if err := config.Save(path, config.AppConfig{TelegramBotToken: "123:remote-test", TelegramChatID: "321"}); err != nil {
+		t.Fatal(err)
+	}
+	dispatcher := notify.NewDispatcher()
+	srv := New(Config{
+		SessionToken: "pair-secret", TelegramToken: "123:remote-test", TelegramChatID: "321",
+		ConfigPath: path, Dispatcher: dispatcher,
+	})
+	t.Cleanup(func() {
+		if srv.telegramNotifier != nil {
+			srv.telegramNotifier.Close()
+		}
+	})
+	session, ok := srv.claimPairingToken("pair-secret")
+	if !ok {
+		t.Fatal("could not pair remote session")
+	}
+	handler := srv.Routes()
+	request := func(method, endpoint, cookie, origin, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "http://localhost:8085"+endpoint, strings.NewReader(body))
+		req.RemoteAddr = "192.168.1.52:44444"
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		if cookie != "" {
+			req.AddCookie(&http.Cookie{Name: "guaita_session", Value: cookie})
+		}
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		return res
+	}
+
+	const endpoint = "/api/telegram/preference"
+	if res := request(http.MethodGet, endpoint, "", "", ""); res.Code != http.StatusUnauthorized {
+		t.Fatalf("unpaired status = %d", res.Code)
+	}
+	if res := request(http.MethodPost, endpoint, session, "https://other.example", `{"enabled":true}`); res.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin status = %d", res.Code)
+	}
+	if res := request(http.MethodPost, endpoint, session, "", `{"enabled":true,"bot_token":"replacement"}`); res.Code != http.StatusBadRequest {
+		t.Fatalf("credential mutation status = %d", res.Code)
+	}
+	for _, enabled := range []bool{true, false} {
+		body := `{"enabled":false}`
+		if enabled {
+			body = `{"enabled":true}`
+		}
+		res := request(http.MethodPost, endpoint, session, "http://localhost:8085", body)
+		var preference telegramPreference
+		if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &preference) != nil ||
+			preference.Active != enabled || !preference.Configured || strings.Contains(res.Body.String(), "123:remote-test") {
+			t.Fatalf("unexpected remote preference response %d: %s", res.Code, res.Body.String())
+		}
+	}
+	if res := request(http.MethodGet, "/api/telegram/config", session, "", ""); res.Code != http.StatusForbidden {
+		t.Fatalf("admin configuration status = %d", res.Code)
+	}
+	if res := request(http.MethodPost, "/api/telegram/test", session, "", ""); res.Code != http.StatusForbidden {
+		t.Fatalf("admin test status = %d", res.Code)
+	}
+	settings, err := config.Load(path)
+	if err != nil || !settings.TelegramDisabled || settings.TelegramBotToken != "123:remote-test" ||
+		settings.TelegramChatID != "321" || dispatcher.ChannelCount() != 0 {
+		t.Fatal("remote switch must disable delivery and preserve credentials")
 	}
 }

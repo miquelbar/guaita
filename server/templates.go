@@ -439,6 +439,13 @@ const mobileTemplate = `<!DOCTYPE html>
         <nav id="mobileSessions" class="session-sidebar" aria-label="Sessions">
             <h2>Sessions</h2>
             <div class="session-list">Loading sessions…</div>
+            <div class="session-preferences">
+                <label class="telegram-toggle">
+                    <input id="mobileTelegram" type="checkbox" role="switch" disabled aria-describedby="mobileTelegramStatus">
+                    <span>Telegram notifications</span>
+                </label>
+                <p id="mobileTelegramStatus" class="session-preference-status" role="status"></p>
+            </div>
         </nav>
         <main class="mobile-session">
     <div class="activity-view" id="mobileActivity">
@@ -609,6 +616,49 @@ const mobileTemplate = `<!DOCTYPE html>
         onSend: (text, paneID) => chatTracker.update(() => activity.sent(text, paneID)),
         onSuccess: () => { if (navigator.vibrate) navigator.vibrate(50); }
     });
+
+    const mobileTelegram = document.getElementById('mobileTelegram');
+    const mobileTelegramStatus = document.getElementById('mobileTelegramStatus');
+    let remoteTelegramPreference;
+    let remoteTelegramBusy = false;
+
+    async function syncRemoteTelegram(enabled) {
+        if (remoteTelegramBusy) return;
+        remoteTelegramBusy = true;
+        mobileTelegram.disabled = true;
+        mobileTelegramStatus.textContent = enabled === undefined ? 'Checking status…' : 'Saving…';
+        mobileTelegramStatus.dataset.error = 'false';
+        try {
+            const response = await fetch('/api/telegram/preference', enabled === undefined ? {} : {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled })
+            });
+            if (!response.ok) {
+                if (response.status === 401) {
+                    remoteTelegramPreference = undefined;
+                    throw new Error('Session expired. Scan a new pairing QR code.');
+                }
+                throw new Error(enabled === undefined ? 'Could not check Telegram status.' : 'Could not save the setting.');
+            }
+            remoteTelegramPreference = await response.json();
+            mobileTelegramStatus.textContent = !remoteTelegramPreference.configured ? 'Set up Telegram in the local dashboard.' :
+                'Applies to the shared Telegram chat.';
+        } catch (error) {
+            if (enabled === undefined) remoteTelegramPreference = undefined;
+            mobileTelegramStatus.textContent = error.message || 'Telegram status unavailable.';
+            mobileTelegramStatus.dataset.error = 'true';
+        } finally {
+            mobileTelegram.checked = Boolean(remoteTelegramPreference?.active);
+            mobileTelegram.disabled = !remoteTelegramPreference?.configured;
+            remoteTelegramBusy = false;
+        }
+    }
+
+    document.getElementById('mobileSessionsToggle').addEventListener('click', event => {
+        if (event.currentTarget.getAttribute('aria-expanded') === 'true') syncRemoteTelegram();
+    });
+    mobileTelegram.addEventListener('change', () => syncRemoteTelegram(mobileTelegram.checked));
 
     function switchView(mode) {
         document.querySelector('.mobile-session').classList.toggle('terminal-mode', mode === 'terminal');
@@ -1363,18 +1413,6 @@ const adminTemplate = `<!DOCTYPE html>
         }
         .telegram-settings { gap: 10px; margin-bottom: 0; }
         .telegram-settings .card-header { margin-bottom: 0; }
-        .telegram-toggle { display: flex; align-items: center; gap: 8px; min-height: 38px; font-size: 0.875rem; }
-        .telegram-toggle input {
-            appearance: none; display: grid; align-items: center; width: 36px; height: 20px; margin: 0;
-            padding: 2px; border: 1px solid var(--text-dim); border-radius: 10px;
-            background: var(--bg); cursor: pointer;
-        }
-        .telegram-toggle input::before {
-            content: ""; width: 14px; height: 14px; border-radius: 50%%; background: var(--text-dim);
-        }
-        .telegram-toggle input:checked { border-color: var(--accent); background: var(--accent-dim); }
-        .telegram-toggle input:checked::before { justify-self: end; background: var(--accent); }
-        .telegram-toggle input:disabled { opacity: 0.6; cursor: default; }
         .telegram-settings :is(button, input, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
         .telegram-settings .btn-small {
             align-self: flex-start; padding: 8px 12px; border-radius: 8px; cursor: pointer;
