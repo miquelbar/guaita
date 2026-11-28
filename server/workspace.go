@@ -274,6 +274,8 @@ const workspaceCSS = `
         }
         .conversation-meta strong { color: var(--accent); }
         .conversation-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+        .conversation-text a { color: var(--accent); text-decoration: underline; text-underline-offset: 0.14em; }
+        .conversation-text a:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
         .conversation-message.has-table {
             width: min(100%%, 72ch);
             max-width: 100%%;
@@ -503,6 +505,33 @@ const workspaceScript = `
         return rows.length ? { headers, rows, end } : null;
     }
 
+    function renderConversationText(container, text) {
+        const content = document.createDocumentFragment();
+        const opening = { ')': '(', ']': '[', '}': '{' };
+        let offset = 0;
+        for (const match of text.matchAll(/\bhttps?:\/\/[^\s<>"'\x60]+/gi)) {
+            let address = match[0];
+            // Leave sentence punctuation and unmatched closing delimiters outside the link.
+            while (address) {
+                const last = address.at(-1);
+                const opener = opening[last];
+                if (!/[.,;:!?]/.test(last) && (!opener || address.split(last).length <= address.split(opener).length)) break;
+                address = address.slice(0, -1);
+            }
+            let url;
+            try { url = new URL(address); } catch { continue; }
+            const link = document.createElement('a');
+            link.href = url.href;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            link.textContent = address;
+            content.append(text.slice(offset, match.index), link);
+            offset = match.index + address.length;
+        }
+        content.append(text.slice(offset));
+        container.replaceChildren(content);
+    }
+
     function renderTerminalTable({ headers, rows }) {
         const table = document.createElement('table');
         table.className = 'conversation-table';
@@ -522,7 +551,7 @@ const workspaceScript = `
                     cell.setAttribute('role', group === head ? 'columnheader' : heading ? 'rowheader' : 'cell');
                     if (heading) cell.scope = group === head ? 'col' : 'row';
                     else if (headers.length > 2) cell.dataset.column = headers[index];
-                    cell.textContent = value;
+                    renderConversationText(cell, value);
                     row.appendChild(cell);
                 });
             }
@@ -543,7 +572,7 @@ const workspaceScript = `
         }
         container.parentElement.classList.toggle('has-table', blocks.length > 0);
         if (!blocks.length) {
-            container.textContent = text;
+            renderConversationText(container, text);
             return;
         }
         blocks.push(lines.slice(textStart).join('\n'));
@@ -558,7 +587,7 @@ const workspaceScript = `
                 const heading = /^#{1,6} (.+)$/.exec(paragraph);
                 const node = document.createElement(heading ? 'h3' : 'p');
                 const structured = /(?:^|\n)(?:\s|[-*•>] |\d+\. )/.test(paragraph);
-                node.textContent = heading ? heading[1] : structured ? paragraph : paragraph.replace(/\n/g, ' ');
+                renderConversationText(node, heading ? heading[1] : structured ? paragraph : paragraph.replace(/\n/g, ' '));
                 container.appendChild(node);
             }
         }
@@ -641,7 +670,7 @@ const workspaceScript = `
             content.className = 'conversation-text';
             message.append(meta, content);
             if (observed && role === 'agent') renderObservedReply(content, text);
-            else content.textContent = text;
+            else renderConversationText(content, text);
             const question = questionID && Array.from(container.querySelectorAll('[data-question-id]')).find(
                 row => row.dataset.messagePane === pane && row.dataset.questionId === questionID
             );
@@ -694,7 +723,7 @@ const workspaceScript = `
                 if (!visible) return;
                 const text = activeQuestionText(data);
                 if (questionText.textContent !== text) {
-                    questionText.textContent = text;
+                    renderConversationText(questionText, text);
                     questionPanel.scrollTop = 0;
                 }
                 if (controls.parentElement !== questionPanel) questionPanel.appendChild(controls);
