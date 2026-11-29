@@ -273,6 +273,15 @@ const workspaceCSS = `
             font-size: 0.75rem;
         }
         .conversation-meta strong { color: var(--accent); }
+        .conversation-time {
+            display: block;
+            margin-top: 4px;
+            color: var(--text-dim);
+            font-size: 0.75rem;
+            font-variant-numeric: tabular-nums;
+            text-align: end;
+            white-space: nowrap;
+        }
         .conversation-text { white-space: pre-wrap; overflow-wrap: anywhere; }
         .conversation-text a { color: var(--accent); text-decoration: underline; text-underline-offset: 0.14em; }
         .conversation-text a:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
@@ -613,16 +622,43 @@ const workspaceScript = `
         return text;
     }
 
+    const conversationClock = new Intl.DateTimeFormat(undefined, {
+        hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+    });
+
+    function setConversationTime(time, at, sent = false) {
+        const clock = conversationClock.format(at);
+        time.dateTime = at.toISOString();
+        time.textContent = sent ? clock : 'Seen ' + clock;
+        time.title = (sent ? 'Sent ' : 'Seen ') + at.toLocaleString();
+    }
+
     function createConversation(container, controls, questionPanel) {
         const pendingByPane = new Map();
         const observedByPane = new Map();
+        const mirroredSends = new Map();
         const empty = container.querySelector('.conversation-empty');
         const emptyStatus = empty.querySelector('.conversation-status');
         const emptyHint = empty.querySelector('.conversation-hint');
         let activePane = '';
         let unseenPrompt = false;
         let liveQuestion = null;
+        let questionKey = '';
         const questionText = questionPanel.querySelector('.conversation-text');
+        const questionTime = document.createElement('time');
+        questionTime.className = 'conversation-time';
+        questionText.after(questionTime);
+
+        function echoText(text) {
+            return text.trim().replace(/\s+/g, ' ');
+        }
+
+        function recentSends(pane, at) {
+            const recent = (mirroredSends.get(pane) || []).filter(item => at - item.at <= 60000);
+            if (recent.length) mirroredSends.set(pane, recent);
+            else mirroredSends.delete(pane);
+            return recent;
+        }
 
         function markLiveQuestion(message) {
             if (liveQuestion !== message) {
@@ -649,7 +685,7 @@ const workspaceScript = `
             emptyHint.textContent = hint;
         }
 
-        function append(pane, role, label, text, observed = false, questionID = '') {
+        function append(pane, role, label, text, { at = new Date(), sent = false, observed = false, questionID = '' } = {}) {
             const message = document.createElement('article');
             message.className = 'conversation-message ' + role;
             message.dataset.messagePane = pane;
@@ -659,16 +695,12 @@ const workspaceScript = `
             const author = document.createElement('strong');
             author.textContent = label;
             meta.appendChild(author);
-            if (!observed) {
-                const time = document.createElement('time');
-                const now = new Date();
-                time.dateTime = now.toISOString();
-                time.textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-                meta.appendChild(time);
-            }
             const content = document.createElement('div');
             content.className = 'conversation-text';
-            message.append(meta, content);
+            const time = document.createElement('time');
+            time.className = 'conversation-time';
+            setConversationTime(time, at, sent);
+            message.append(meta, content, time);
             if (observed && role === 'agent') renderObservedReply(content, text);
             else renderConversationText(content, text);
             const question = questionID && Array.from(container.querySelectorAll('[data-question-id]')).find(
@@ -707,10 +739,18 @@ const workspaceScript = `
                 last.text = next[overlap - 1].text;
                 renderObservedReply(last.message.querySelector('.conversation-text'), last.text);
             }
-            const additions = next.slice(overlap).map(item => ({
-                ...item,
-                message: append(activePane, item.role, item.role === 'user' ? 'You' : 'Agent', item.text, true)
-            }));
+            const seenAt = new Date();
+            const recent = recentSends(activePane, seenAt);
+            const additions = next.slice(overlap).map(item => {
+                const sentIndex = item.role === 'user' ? recent.findIndex(send => send.text === echoText(item.text)) : -1;
+                const sentAt = sentIndex === -1 ? null : recent.splice(sentIndex, 1)[0].at;
+                const message = append(activePane, item.role, item.role === 'user' ? 'You' : 'Agent', item.text, {
+                    at: sentAt || seenAt,
+                    sent: Boolean(sentAt),
+                    observed: true
+                });
+                return { ...item, message, seenAt, sentAt };
+            });
             const merged = observed.concat(additions);
             for (const item of merged.splice(0, Math.max(0, merged.length - 150))) item.message.remove();
             observedByPane.set(activePane, merged);
@@ -720,8 +760,16 @@ const workspaceScript = `
             updateQuestion(data) {
                 const visible = hasActiveQuestion(data);
                 questionPanel.hidden = !visible;
-                if (!visible) return;
+                if (!visible) {
+                    questionKey = '';
+                    return;
+                }
                 const text = activeQuestionText(data);
+                const key = JSON.stringify([data.pane_id, data.question_id || text]);
+                if (key !== questionKey) {
+                    questionKey = key;
+                    setConversationTime(questionTime, new Date());
+                }
                 if (questionText.textContent !== text) {
                     renderConversationText(questionText, text);
                     questionPanel.scrollTop = 0;
@@ -781,8 +829,23 @@ const workspaceScript = `
                     return pending.message;
                 }
             },
-            sent(text, pane, questionID) {
-                append(pane, 'user', 'You', text, false, questionID);
+            sent(text, pane, { questionID, at, mirrored }) {
+                if (mirrored) {
+                    // A terminal echo may arrive before the action response.
+                    const normalized = echoText(text);
+                    const echo = observedByPane.get(pane)?.find(item => item.role === 'user' &&
+                        !item.sentAt && item.seenAt >= at && echoText(item.text) === normalized);
+                    if (echo) {
+                        echo.sentAt = at;
+                        setConversationTime(echo.message.querySelector('time'), at, true);
+                    } else {
+                        const recent = recentSends(pane, at);
+                        recent.push({ text: normalized, at });
+                        mirroredSends.set(pane, recent);
+                    }
+                    return;
+                }
+                append(pane, 'user', 'You', text, { questionID, at, sent: true });
                 updateEmpty();
             }
         };
@@ -1056,13 +1119,14 @@ const workspaceScript = `
             const target = active;
             const params = new URLSearchParams({ action, pane_id: target });
             if (questionID) params.set('question_id', questionID);
-            const showSent = questionID ? action !== 'open' : !composer || !terminalConversation;
+            const mirrored = composer && terminalConversation;
             if (composer && action.includes('\n')) params.set('multiline', '1');
             sending = true;
             openingQuestion = action === 'open' ? questionID : '';
             report(openingQuestion ? 'Opening question…' : 'Sending…');
             updateSendButton();
             try {
+                const at = new Date();
                 const response = await fetch('/action', { method: 'POST', body: params });
                 if (!response.ok) {
                     const messages = {
@@ -1081,7 +1145,9 @@ const workspaceScript = `
                         resizeDraft();
                     }
                 }
-                if (showSent) onSend(composer ? action : (label || action.toUpperCase()), target, questionID);
+                if (!questionID || action !== 'open') {
+                    onSend(composer ? action : (label || action.toUpperCase()), target, { questionID, at, mirrored });
+                }
                 if (active === target && pendingSelection === null) {
                     report(questionID && action === 'open' ? (activeQuestion === questionID ? 'Opening question…' : '') : 'Sent');
                 }

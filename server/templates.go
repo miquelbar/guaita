@@ -572,7 +572,7 @@ const mobileTemplate = `<!DOCTYPE html>
         feedback: 'mobileFeedback', form: mobileForm, input: userInputEl,
         activity: chatContainer,
         onSessionChange: () => chatTracker.scrollToBottom(),
-        onSend: (text, paneID, questionID) => chatTracker.update(() => activity.sent(text, paneID, questionID)),
+        onSend: (text, paneID, details) => chatTracker.update(() => activity.sent(text, paneID, details)),
         onSuccess: () => { if (navigator.vibrate) navigator.vibrate(50); }
     });
 
@@ -1700,7 +1700,7 @@ const adminTemplate = `<!DOCTYPE html>
         feedback: 'adminFeedback', form: adminInputPill, input: adminInputEl,
         activity: chatBody,
         onSessionChange: () => adminChatTracker.scrollToBottom(),
-        onSend: (text, paneID, questionID) => adminChatTracker.update(() => activity.sent(text, paneID, questionID))
+        onSend: (text, paneID, details) => adminChatTracker.update(() => activity.sent(text, paneID, details))
     });
 
     function switchAdminSection(section) {
