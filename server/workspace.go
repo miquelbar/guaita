@@ -266,13 +266,27 @@ const workspaceCSS = `
         }
         .conversation-meta {
             display: flex;
-            flex-wrap: wrap;
-            gap: 4px 12px;
-            margin-bottom: 4px;
-            color: var(--text-dim);
+            align-items: center;
+            gap: 6px;
+            margin-bottom: 6px;
+            color: var(--accent);
             font-size: 0.75rem;
         }
-        .conversation-meta strong { color: var(--accent); }
+        .conversation-message.user .conversation-meta { color: var(--text); }
+        .conversation-speaker {
+            box-sizing: border-box;
+            flex: 0 0 20px;
+            width: 20px;
+            height: 20px;
+            padding: 3px;
+            border-radius: 5px;
+            background: var(--surface);
+            fill: none;
+            stroke: currentColor;
+            stroke-width: 1.75;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+        }
         .conversation-time {
             display: block;
             margin-top: 4px;
@@ -633,6 +647,25 @@ const workspaceScript = `
         time.title = (sent ? 'Sent ' : 'Seen ') + at.toLocaleString();
     }
 
+    function createConversationMeta(role, label) {
+        const meta = document.createElement('div');
+        meta.className = 'conversation-meta';
+        const svgNamespace = 'http://www.w3.org/2000/svg';
+        const icon = document.createElementNS(svgNamespace, 'svg');
+        icon.setAttribute('class', 'conversation-speaker');
+        icon.setAttribute('viewBox', '0 0 24 24');
+        icon.setAttribute('aria-hidden', 'true');
+        const shape = document.createElementNS(svgNamespace, 'path');
+        shape.setAttribute('d', role === 'user'
+            ? 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 8a7 5 0 0 1 14 0'
+            : 'M12 4v3M4 12H2m20 0h-2M8.5 12h.01m7 0h.01M10 16h4M7 7h10a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-7a3 3 0 0 1 3-3Z');
+        icon.appendChild(shape);
+        const author = document.createElement('strong');
+        author.textContent = label;
+        meta.append(icon, author);
+        return meta;
+    }
+
     function createConversation(container, controls, questionPanel) {
         const pendingByPane = new Map();
         const observedByPane = new Map();
@@ -647,6 +680,7 @@ const workspaceScript = `
         const questionText = questionPanel.querySelector('.conversation-text');
         const questionTime = document.createElement('time');
         questionTime.className = 'conversation-time';
+        questionText.before(createConversationMeta('agent', 'Agent'));
         questionText.after(questionTime);
 
         function echoText(text) {
@@ -690,17 +724,12 @@ const workspaceScript = `
             message.className = 'conversation-message ' + role;
             message.dataset.messagePane = pane;
             message.hidden = pane !== activePane;
-            const meta = document.createElement('div');
-            meta.className = 'conversation-meta';
-            const author = document.createElement('strong');
-            author.textContent = label;
-            meta.appendChild(author);
             const content = document.createElement('div');
             content.className = 'conversation-text';
             const time = document.createElement('time');
             time.className = 'conversation-time';
             setConversationTime(time, at, sent);
-            message.append(meta, content, time);
+            message.append(createConversationMeta(role, label), content, time);
             if (observed && role === 'agent') renderObservedReply(content, text);
             else renderConversationText(content, text);
             const question = questionID && Array.from(container.querySelectorAll('[data-question-id]')).find(
@@ -774,7 +803,7 @@ const workspaceScript = `
                     renderConversationText(questionText, text);
                     questionPanel.scrollTop = 0;
                 }
-                if (controls.parentElement !== questionPanel) questionPanel.appendChild(controls);
+                if (controls.parentElement !== questionPanel) questionPanel.insertBefore(controls, questionTime);
             },
             show() {
                 if (!unseenPrompt) return;
@@ -821,7 +850,9 @@ const workspaceScript = `
                     markLiveQuestion(pending.message);
                 } else {
                     markLiveQuestion(null);
-                    if (controls.parentElement !== pending.message) pending.message.appendChild(controls);
+                    if (controls.parentElement !== pending.message) {
+                        pending.message.insertBefore(controls, pending.message.querySelector('time'));
+                    }
                 }
                 updateEmpty();
                 if (isNew && !standalone) {
