@@ -648,8 +648,9 @@ const mobileTemplate = `<!DOCTYPE html>
     function updateMobileStateUI(data, usingFallback) {
         const isWaiting = Boolean(data.waiting);
         const isPendingQuestion = isWaiting && data.prompt_type === 'pending_question';
-        const isGuardedChoice = data.prompt_type === 'codex_choice' || data.prompt_type === 'agy_choice';
-        const isQuestion = isWaiting && (data.prompt_type === 'question' || isGuardedChoice);
+        const isGuardedChoice = isGuardedQuestion(data.prompt_type);
+        const reviewOnly = data.prompt_type === 'terminal_review';
+        const isQuestion = isWaiting && (data.prompt_type === 'question' || isGuardedChoice || reviewOnly);
         const openQuestion = approvalCard.querySelector('.open-question');
         openQuestion.hidden = !isPendingQuestion || !data.question_id;
         openQuestion.dataset.questionId = data.question_id || '';
@@ -715,9 +716,10 @@ const mobileTemplate = `<!DOCTYPE html>
                 optionsPillsMobile.innerHTML = '';
                 confirmPillsMobile.style.display = 'none';
                 if (btnFocusReplyMobile) btnFocusReplyMobile.style.display = '';
-                questionPillsMobile.style.display = isPendingQuestion ? 'none' : 'grid';
-                if (mobileForm) mobileForm.classList.toggle('awaiting-reply', !isPendingQuestion);
-                if (userInputEl) userInputEl.placeholder = isPendingQuestion ? 'Open the question in Activity' : 'Write your reply';
+                questionPillsMobile.style.display = isPendingQuestion || reviewOnly ? 'none' : 'grid';
+                if (mobileForm) mobileForm.classList.toggle('awaiting-reply', !isPendingQuestion && !reviewOnly);
+                if (userInputEl) userInputEl.placeholder = reviewOnly ? 'Review in Terminal' :
+                    isPendingQuestion ? 'Open the question in Activity' : 'Write your reply';
             } else {
                 approvalCard.classList.remove('question-mode');
                 optionsPillsMobile.style.display = 'none';
@@ -858,7 +860,7 @@ const mobileTemplate = `<!DOCTYPE html>
         const actionBtn = e.target.closest('[data-action]');
         if (actionBtn) {
             workspace.send(actionBtn.dataset.action, false,
-                actionBtn.querySelector('.opt-label')?.textContent.trim() || actionBtn.textContent.trim(),
+                actionBtn.dataset.label || actionBtn.querySelector('.opt-label')?.textContent.trim() || actionBtn.textContent.trim(),
                 actionBtn.dataset.questionId);
         }
     });
@@ -1736,8 +1738,9 @@ const adminTemplate = `<!DOCTYPE html>
     function updateAdminStateUI(data) {
         const isWaiting = Boolean(data.waiting);
         const isPendingQuestion = isWaiting && data.prompt_type === 'pending_question';
-        const isGuardedChoice = data.prompt_type === 'codex_choice' || data.prompt_type === 'agy_choice';
-        const isQuestion = isWaiting && data.prompt_type === 'question';
+        const isGuardedChoice = isGuardedQuestion(data.prompt_type);
+        const reviewOnly = data.prompt_type === 'terminal_review';
+        const isQuestion = isWaiting && (data.prompt_type === 'question' || reviewOnly);
         const openQuestion = approvalBanner.querySelector('.open-question');
         openQuestion.hidden = !isPendingQuestion || !data.question_id;
         openQuestion.dataset.questionId = data.question_id || '';
@@ -1800,9 +1803,10 @@ const adminTemplate = `<!DOCTYPE html>
                 optionsActionsAdmin.innerHTML = '';
                 confirmActionsAdmin.style.display = 'none';
                 if (btnFocusReplyAdmin) btnFocusReplyAdmin.style.display = '';
-                questionActionsAdmin.style.display = isPendingQuestion ? 'none' : 'flex';
-                if (adminInputPill) adminInputPill.classList.toggle('awaiting-reply', !isPendingQuestion);
-                if (adminInputEl) adminInputEl.placeholder = isPendingQuestion ? 'Open the question in Activity' : 'Write your reply';
+                questionActionsAdmin.style.display = isPendingQuestion || reviewOnly ? 'none' : 'flex';
+                if (adminInputPill) adminInputPill.classList.toggle('awaiting-reply', !isPendingQuestion && !reviewOnly);
+                if (adminInputEl) adminInputEl.placeholder = reviewOnly ? 'Review in Terminal' :
+                    isPendingQuestion ? 'Open the question in Activity' : 'Write your reply';
             } else {
                 approvalBanner.classList.remove('question-mode');
                 optionsActionsAdmin.style.display = 'none';
@@ -2172,7 +2176,7 @@ const adminTemplate = `<!DOCTYPE html>
         const actionBtn = e.target.closest('[data-action]');
         if (actionBtn) {
             workspace.send(actionBtn.dataset.action, false,
-                actionBtn.querySelector('.opt-label')?.textContent.trim() || actionBtn.textContent.trim(),
+                actionBtn.dataset.label || actionBtn.querySelector('.opt-label')?.textContent.trim() || actionBtn.textContent.trim(),
                 actionBtn.dataset.questionId);
             return;
         }

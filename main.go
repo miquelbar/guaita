@@ -20,6 +20,7 @@ import (
 
 	"github.com/skip2/go-qrcode"
 	"guaita/config"
+	"guaita/herdr"
 	"guaita/notify"
 	"guaita/server"
 )
@@ -125,6 +126,12 @@ func generateSelfSignedCert(localIP string) (tls.Certificate, error) {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "activity-vibe" {
+		if err := herdr.ReportVibeActivity(os.Stdin); err != nil {
+			log.Printf("Vibe Activity: %v", err)
+		}
+		return
+	}
 	defaultCfgPath, _ := config.DefaultPath()
 	configFlag := flag.String("config", defaultCfgPath, "Path to persistent JSON configuration file")
 	port := flag.String("port", "8085", "Web server port")

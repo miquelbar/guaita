@@ -79,7 +79,8 @@ func parseQuestionChoices(lines, footer []string, asynchronous bool) (string, []
 
 // UsesQuestionAction reports whether a prompt is controlled through validated question actions.
 func UsesQuestionAction(kind string) bool {
-	return IsCodexQuestion(kind) || kind == PromptAgyChoice
+	return IsCodexQuestion(kind) || kind == PromptAgyChoice || kind == PromptCursorChoice || kind == PromptMultipleChoice ||
+		kind == PromptChoiceReview || kind == PromptNumberedChoice
 }
 
 // IsCodexQuestion reports whether an interactive question uses Codex's question form.
@@ -88,9 +89,31 @@ func IsCodexQuestion(kind string) bool {
 }
 
 func analyzePanePrompt(output, agent, state string, blocked bool) (bool, string, string, []PromptOption) {
+	if menu, ok := parseMultipleChoice(output, agent); ok {
+		return true, PromptMultipleChoice, menu.prompt, menu.options
+	}
+	if review := openCodeChoiceReview(output, agent); review != "" {
+		return true, PromptChoiceReview, review, []PromptOption{{Key: "submit", Label: "Submit answers"}}
+	}
+	if review, _ := claudeChoiceReview(output, agent); review != "" {
+		return true, PromptChoiceReview, review, []PromptOption{{Key: "submit", Label: "Submit answers"}}
+	}
+	if prompt, options := openCodeNumberedChoice(output, agent); len(options) != 0 {
+		return true, PromptNumberedChoice, prompt, options
+	}
 	waiting, kind, prompt, options := analyzePrompt(output, state, blocked)
-	if waiting && strings.EqualFold(agent, "agy") && len(options) > 0 && agySelectedOption(output, options) >= 0 {
-		return true, PromptAgyChoice, extractQuestionBlock(strings.Split(prompt, "\n")), options
+	if waiting && len(options) > 0 && agySelectedOption(output, options) >= 0 {
+		switch strings.ToLower(agent) {
+		case "agy":
+			return true, PromptAgyChoice, extractQuestionBlock(strings.Split(prompt, "\n")), options
+		case "claude", "vibe", "mistral-vibe", "opencode":
+			if !mentionsMultipleChoice(output) {
+				return true, PromptCursorChoice, extractQuestionBlock(strings.Split(prompt, "\n")), options
+			}
+		}
+	}
+	if waiting && (mentionsMultipleChoice(output) || openCodePermission(output, agent)) {
+		return true, PromptTerminalReview, prompt, nil
 	}
 	return waiting, kind, prompt, options
 }
@@ -133,7 +156,7 @@ func QuestionActionID(kind, prompt string, options []PromptOption) string {
 	hash := sha256.New()
 	fmt.Fprintf(hash, "%q:%q", kind, strings.Join(strings.Fields(prompt), " "))
 	for _, option := range options {
-		fmt.Fprintf(hash, ":%q:%q", option.Key, strings.Join(strings.Fields(option.Label), " "))
+		fmt.Fprintf(hash, ":%q:%q:%t", option.Key, strings.Join(strings.Fields(option.Label), " "), option.Selected)
 	}
 	return fmt.Sprintf("%x", hash.Sum(nil))
 }
@@ -152,8 +175,7 @@ func SendQuestionAction(paneID, expectedID, choice string) error {
 	activePaneMu.RLock()
 	meta := knownPanes[paneID]
 	activePaneMu.RUnlock()
-	if meta.backend != "herdr" || expectedID == "" ||
-		!(strings.EqualFold(meta.agent, "codex") || strings.EqualFold(meta.agent, "agy")) {
+	if meta.backend != "herdr" || expectedID == "" || !meta.isAgent {
 		return ErrQuestionChanged
 	}
 
@@ -162,20 +184,21 @@ func SendQuestionAction(paneID, expectedID, choice string) error {
 	bin := FindHerdrBinary()
 	output := readPane(bin, paneID)
 	_, kind, prompt, options := analyzePanePrompt(output, meta.agent, "", false)
-	if QuestionActionID(kind, prompt, options) != expectedID {
+	if QuestionActionID(kind, prompt, options) != expectedID ||
+		(IsCodexQuestion(kind) && !strings.EqualFold(meta.agent, "codex")) {
 		return ErrQuestionChanged
 	}
 	var keys []string
 	if kind == PromptPendingQuestion && choice == "open" {
 		keys = []string{"shift+left"}
-	} else if kind == PromptCodexChoice {
+	} else if kind == PromptCodexChoice || kind == PromptNumberedChoice {
 		for _, option := range options {
 			if option.Key == choice {
 				keys = []string{option.Key}
 				break
 			}
 		}
-	} else if kind == PromptAgyChoice {
+	} else if kind == PromptAgyChoice || kind == PromptCursorChoice {
 		selected := agySelectedOption(output, options)
 		for target, option := range options {
 			if option.Key != choice || selected < 0 {
@@ -190,6 +213,11 @@ func SendQuestionAction(paneID, expectedID, choice string) error {
 			keys = append(keys, "enter")
 			break
 		}
+	} else if kind == PromptMultipleChoice {
+		keys = []string{"enter"}
+	} else if kind == PromptChoiceReview && choice == "submit" {
+		_, focus := claudeChoiceReview(output, meta.agent)
+		keys = append(cursorKeys(nil, max(0, focus), 0), "enter")
 	}
 	if len(keys) == 0 {
 		return ErrQuestionChanged
@@ -205,7 +233,11 @@ func SendQuestionAction(paneID, expectedID, choice string) error {
 	if _, exists := questionActions.sent[request]; exists {
 		return ErrQuestionChanged
 	}
-	if err := execCommand(bin, append([]string{"pane", "send-keys", paneID}, keys...)...).Run(); err != nil {
+	if kind == PromptMultipleChoice {
+		if err := sendMultipleChoice(bin, paneID, meta.agent, output, choice); err != nil {
+			return err
+		}
+	} else if err := sendQuestionKeys(bin, paneID, keys); err != nil {
 		return err
 	}
 	questionActions.sent[request] = time.Now()
@@ -222,7 +254,13 @@ func SendQuestionAction(paneID, expectedID, choice string) error {
 					(currentKind == "question" && questionFormVisible(output)) {
 					return nil
 				}
-			} else if !waiting || (currentKind == "question" && questionFormVisible(output)) || (currentKind == kind &&
+			} else if kind == PromptMultipleChoice {
+				if !waiting || (UsesQuestionAction(currentKind) && currentKind != kind) ||
+					(currentKind == PromptMultipleChoice && currentPrompt != prompt) {
+					return nil
+				}
+			} else if !waiting || (UsesQuestionAction(currentKind) && currentKind != kind) ||
+				(currentKind == "question" && questionFormVisible(output)) || (currentKind == kind &&
 				QuestionActionID(currentKind, currentPrompt, currentOptions) != expectedID) {
 				return nil
 			}

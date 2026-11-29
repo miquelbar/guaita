@@ -346,6 +346,22 @@ const workspaceCSS = `
             }
         }
         .opt-label { min-width: 0; overflow-wrap: anywhere; white-space: pre-line; }
+        .multiple-choices { border: 0; padding: 0; margin: 0; min-width: 0; }
+        .multiple-choices legend { font-size: 0.75rem; color: var(--text-dim); margin-bottom: 4px; }
+        .multiple-choices label {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            min-height: 40px;
+            padding: 8px 10px;
+            border: 1px solid var(--surface-border);
+            border-radius: 8px;
+            margin-bottom: 6px;
+            cursor: pointer;
+            overflow-wrap: anywhere;
+        }
+        .multiple-choices input { flex-shrink: 0; accent-color: var(--accent); }
+        .multiple-choices label:has(input:checked) { border-color: var(--accent); background: var(--accent-dim); }
         .active-question .open-question:not([hidden]) { display: inline-flex; margin-right: 8px; }
         .review-terminal {
             padding: 6px 0;
@@ -496,6 +512,36 @@ const workspaceScript = `
         const signature = JSON.stringify([data.question_id, data.prompt_options]);
         if (container.firstChild && signature === container.dataset.options) return;
         container.dataset.options = signature;
+        if (data.prompt_type === 'multiple_choice') {
+            const fieldset = document.createElement('fieldset');
+            fieldset.className = 'multiple-choices';
+            const legend = document.createElement('legend');
+            legend.textContent = 'Select all that apply';
+            fieldset.append(legend);
+            const submit = createButton({ key: '', label: 'Continue' });
+            submit.textContent = 'Continue';
+            const choices = data.prompt_options.filter(option => !option.manual).map(option => {
+                const label = document.createElement('label');
+                const checkbox = document.createElement('input');
+                checkbox.type = 'checkbox';
+                checkbox.checked = Boolean(option.selected);
+                const text = document.createElement('span');
+                text.textContent = option.label;
+                label.append(checkbox, text);
+                fieldset.append(label);
+                return { option, checkbox };
+            });
+            const update = () => {
+                const selected = choices.filter(item => item.checkbox.checked).map(item => item.option);
+                submit.disabled = !data.question_id || !selected.length;
+                submit.dataset.action = selected.map(item => item.key).join(',');
+                submit.dataset.label = selected.map(item => item.label).join(', ');
+            };
+            fieldset.addEventListener('change', update);
+            update();
+            container.replaceChildren(fieldset, submit);
+            return;
+        }
         container.replaceChildren(...data.prompt_options.map(createButton));
     }
 
@@ -624,8 +670,17 @@ const workspaceScript = `
         container.scrollTop -= Math.max(0, inset - top);
     }
 
+    function isGuardedQuestion(kind) {
+        return ['codex_choice', 'agy_choice', 'cursor_choice', 'multiple_choice', 'choice_review', 'numbered_choice'].includes(kind);
+    }
+
+    function activityPromptKey(data) {
+        return JSON.stringify([data.prompt_type, data.prompt_text,
+            data.prompt_options?.map(option => [option.key, option.label])]);
+    }
+
     function hasActiveQuestion(data) {
-        return data.waiting && ['pending_question', 'codex_choice', 'agy_choice', 'question'].includes(data.prompt_type);
+        return data.waiting && (isGuardedQuestion(data.prompt_type) || ['pending_question', 'question', 'terminal_review'].includes(data.prompt_type));
     }
 
     function activeQuestionText(data) {
@@ -669,6 +724,7 @@ const workspaceScript = `
     function createConversation(container, controls, questionPanel) {
         const pendingByPane = new Map();
         const observedByPane = new Map();
+        const activityByPane = new Map();
         const mirroredSends = new Map();
         const empty = container.querySelector('.conversation-empty');
         const emptyStatus = empty.querySelector('.conversation-status');
@@ -744,8 +800,82 @@ const workspaceScript = `
             empty.hidden = Boolean(liveQuestion) || container.querySelector('[data-message-pane]:not([hidden])') !== null;
         }
 
+        function syncActivitySession(data) {
+            if (!data.activity) return;
+            const current = data.activity;
+            const previous = activityByPane.get(activePane);
+            if (previous && current.session !== previous.session) {
+                if (current.terminal === previous.terminal && !previous.native) {
+                    for (const item of observedByPane.get(activePane) || []) item.message.remove();
+                } else {
+                    for (const row of container.querySelectorAll('[data-message-pane]')) {
+                        if (row.dataset.messagePane === activePane) row.remove();
+                    }
+                    pendingByPane.delete(activePane);
+                    mirroredSends.delete(activePane);
+                    markLiveQuestion(null);
+                }
+                observedByPane.delete(activePane);
+            }
+            if (Array.isArray(current.messages) && !previous?.native) {
+                for (const item of observedByPane.get(activePane) || []) item.message.remove();
+                observedByPane.delete(activePane);
+            }
+            activityByPane.set(activePane, {
+                session: current.session,
+                terminal: current.terminal,
+                native: Array.isArray(current.messages) || (previous?.session === current.session && previous.native)
+            });
+        }
+
+        function receiveNativeMessages(messages) {
+            const previous = new Map((observedByPane.get(activePane) || []).map(item => [item.id, item]));
+            const seenAt = new Date();
+            const recent = recentSends(activePane, seenAt);
+            const observed = [];
+            for (const item of messages) {
+                const at = item.timestamp ? new Date(item.timestamp) : null;
+                const originalTime = at && Number.isFinite(at.getTime()) ? at : null;
+                const existing = previous.get(item.id);
+                if (existing) {
+                    previous.delete(item.id);
+                    if (existing.text !== item.text) {
+                        const content = existing.message.querySelector('.conversation-text');
+                        if (item.role === 'agent') renderObservedReply(content, item.text);
+                        else renderConversationText(content, item.text);
+                        existing.text = item.text;
+                    }
+                    if (originalTime && existing.originalTime?.getTime() !== originalTime.getTime()) {
+                        existing.originalTime = originalTime;
+                        setConversationTime(existing.message.querySelector('time'), originalTime, true);
+                    }
+                    observed.push(existing);
+                    continue;
+                }
+                const sentIndex = item.role === 'user' ? recent.findIndex(send => send.text === echoText(item.text) &&
+                    (!originalTime || originalTime >= send.at - 2000)) : -1;
+                const send = sentIndex === -1 ? null : recent.splice(sentIndex, 1)[0];
+                send?.message?.remove();
+                const stamp = originalTime || send?.at;
+                const message = append(activePane, item.role, item.role === 'user' ? 'You' : 'Agent', item.text, {
+                    at: stamp || seenAt,
+                    sent: Boolean(stamp),
+                    observed: true
+                });
+                observed.push({ ...item, message, seenAt, originalTime, sentAt: send?.at });
+            }
+            for (const item of previous.values()) item.message.remove();
+            observedByPane.set(activePane, observed);
+        }
+
         function receiveMessages(data) {
-            if (!activePane || !data.codex_activity) return;
+            if (!activePane) return;
+            syncActivitySession(data);
+            if (Array.isArray(data.activity?.messages)) {
+                receiveNativeMessages(data.activity.messages);
+                return;
+            }
+            if (!data.codex_activity || activityByPane.get(activePane)?.native) return;
             const next = codexMessages(data.output);
             if (!next.length) return;
             const observed = observedByPane.get(activePane) || [];
@@ -772,7 +902,9 @@ const workspaceScript = `
             const recent = recentSends(activePane, seenAt);
             const additions = next.slice(overlap).map(item => {
                 const sentIndex = item.role === 'user' ? recent.findIndex(send => send.text === echoText(item.text)) : -1;
-                const sentAt = sentIndex === -1 ? null : recent.splice(sentIndex, 1)[0].at;
+                const sent = sentIndex === -1 ? null : recent.splice(sentIndex, 1)[0];
+                sent?.message?.remove();
+                const sentAt = sent?.at;
                 const message = append(activePane, item.role, item.role === 'user' ? 'You' : 'Agent', item.text, {
                     at: sentAt || seenAt,
                     sent: Boolean(sentAt),
@@ -794,7 +926,8 @@ const workspaceScript = `
                     return;
                 }
                 const text = activeQuestionText(data);
-                const key = JSON.stringify([data.pane_id, data.question_id || text]);
+                const prompt = data.prompt_type === 'multiple_choice' ? activityPromptKey(data) : (data.question_id || text);
+                const key = JSON.stringify([data.pane_id, prompt]);
                 if (key !== questionKey) {
                     questionKey = key;
                     setConversationTime(questionTime, new Date());
@@ -833,19 +966,19 @@ const workspaceScript = `
                     return;
                 }
 
-                const key = JSON.stringify([data.prompt_type, data.prompt_text, data.prompt_options]);
+                const key = activityPromptKey(data);
                 let pending = pendingByPane.get(activePane);
                 const isNew = !pending || key !== pending.key;
+                const standalone = hasActiveQuestion(data);
                 if (isNew) {
                     const label = data.prompt_options?.length ? 'Agent · Choice' :
                         data.prompt_type === 'pending_question' ? 'Agent · Pending question' :
-                        data.prompt_type === 'question' ? 'Agent · Question' : 'Agent · Approval';
+                        standalone ? 'Agent · Question' : 'Agent · Approval';
                     const text = activeQuestionText(data);
                     pending = { key, message: append(activePane, 'agent', label, text) };
-                    if (data.question_id) pending.message.dataset.questionId = data.question_id;
                     pendingByPane.set(activePane, pending);
                 }
-                const standalone = hasActiveQuestion(data);
+                if (data.question_id) pending.message.dataset.questionId = data.question_id;
                 if (standalone) {
                     markLiveQuestion(pending.message);
                 } else {
@@ -860,23 +993,31 @@ const workspaceScript = `
                     return pending.message;
                 }
             },
-            sent(text, pane, { questionID, at, mirrored }) {
-                if (mirrored) {
+            sent(text, pane, { questionID, at, mirrored, composer }) {
+                if (composer) {
                     // A terminal echo may arrive before the action response.
                     const normalized = echoText(text);
                     const echo = observedByPane.get(pane)?.find(item => item.role === 'user' &&
-                        !item.sentAt && item.seenAt >= at && echoText(item.text) === normalized);
+                        !item.sentAt && item.seenAt >= at && (!item.originalTime || item.originalTime >= at - 2000) &&
+                        echoText(item.text) === normalized);
                     if (echo) {
                         echo.sentAt = at;
-                        setConversationTime(echo.message.querySelector('time'), at, true);
-                    } else {
+                        if (!echo.originalTime) setConversationTime(echo.message.querySelector('time'), at, true);
+                        return;
+                    }
+                    if (mirrored) {
                         const recent = recentSends(pane, at);
                         recent.push({ text: normalized, at });
                         mirroredSends.set(pane, recent);
+                        return;
                     }
-                    return;
                 }
-                append(pane, 'user', 'You', text, { questionID, at, sent: true });
+                const message = append(pane, 'user', 'You', text, { questionID, at, sent: true });
+                if (composer) {
+                    const recent = recentSends(pane, at);
+                    recent.push({ text: echoText(text), at, message });
+                    mirroredSends.set(pane, recent);
+                }
                 updateEmpty();
             }
         };
@@ -1177,7 +1318,7 @@ const workspaceScript = `
                     }
                 }
                 if (!questionID || action !== 'open') {
-                    onSend(composer ? action : (label || action.toUpperCase()), target, { questionID, at, mirrored });
+                    onSend(composer ? action : (label || action.toUpperCase()), target, { questionID, at, mirrored, composer });
                 }
                 if (active === target && pendingSelection === null) {
                     report(questionID && action === 'open' ? (activeQuestion === questionID ? 'Opening question…' : '') : 'Sent');
@@ -1222,8 +1363,8 @@ const workspaceScript = `
             },
             update(data) {
                 connected = true;
-                terminalConversation = Boolean(data.codex_activity);
-                const nextQuestion = data.question_id || '';
+                terminalConversation = Boolean(data.codex_activity && !Array.isArray(data.activity?.messages));
+                const nextQuestion = data.question_id || (data.waiting && data.prompt_type === 'terminal_review' ? 'terminal-review' : '');
                 if (activeQuestion !== nextQuestion && status.textContent === 'Opening question…') report('');
                 activeQuestion = nextQuestion;
                 const next = data.pane_id || '';

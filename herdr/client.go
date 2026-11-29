@@ -14,9 +14,11 @@ import (
 
 // PromptOption represents a selectable choice extracted from an interactive CLI menu or prompt.
 type PromptOption struct {
-	Key   string `json:"key"`             // Value to dispatch when clicked: e.g. "1", "2", "p", "esc"
-	Label string `json:"label"`           // Clean human-readable button text: e.g. "1. Yes, proceed (y)"
-	Style string `json:"style,omitempty"` // "approve", "always", "reject", "secondary"
+	Key      string `json:"key"`             // Value to dispatch when clicked: e.g. "1", "2", "p", "esc"
+	Label    string `json:"label"`           // Clean human-readable button text: e.g. "1. Yes, proceed (y)"
+	Style    string `json:"style,omitempty"` // "approve", "always", "reject", "secondary"
+	Selected bool   `json:"selected,omitempty"`
+	Manual   bool   `json:"manual,omitempty"`
 }
 
 // PaneSummary describes an active Herdr or tmux pane for multi-session selection.
@@ -48,6 +50,8 @@ type AgentStatus struct {
 	HerdrOnline   bool           `json:"herdr_online"`
 	Panes         []PaneSummary  `json:"panes,omitempty"`
 	CodexActivity bool           `json:"-"`
+	NativeSession NativeSession  `json:"-"`
+	TerminalID    string         `json:"-"`
 }
 
 type paneMeta struct {
@@ -134,13 +138,14 @@ type herdrStatusOutput struct {
 type agentListOutput struct {
 	Result struct {
 		Agents []struct {
-			Agent         string `json:"agent"`
-			AgentStatus   string `json:"agent_status"`
-			Focused       bool   `json:"focused"`
-			PaneID        string `json:"pane_id"`
-			TerminalID    string `json:"terminal_id"`
-			TerminalTitle string `json:"terminal_title"`
-			CompletionSeq uint64 `json:"completion_seq"`
+			Agent         string        `json:"agent"`
+			AgentStatus   string        `json:"agent_status"`
+			Focused       bool          `json:"focused"`
+			PaneID        string        `json:"pane_id"`
+			TerminalID    string        `json:"terminal_id"`
+			TerminalTitle string        `json:"terminal_title"`
+			CompletionSeq uint64        `json:"completion_seq"`
+			NativeSession NativeSession `json:"agent_session"`
 		} `json:"agents"`
 	} `json:"result"`
 }
@@ -148,29 +153,32 @@ type agentListOutput struct {
 type paneListOutput struct {
 	Result struct {
 		Panes []struct {
-			PaneID        string `json:"pane_id"`
-			AgentStatus   string `json:"agent_status"`
-			Focused       bool   `json:"focused"`
-			TerminalTitle string `json:"terminal_title"`
+			PaneID        string        `json:"pane_id"`
+			Agent         string        `json:"agent"`
+			AgentStatus   string        `json:"agent_status"`
+			Focused       bool          `json:"focused"`
+			TerminalTitle string        `json:"terminal_title"`
+			TerminalID    string        `json:"terminal_id"`
+			NativeSession NativeSession `json:"agent_session"`
 		} `json:"panes"`
 	} `json:"result"`
 }
 
 var (
-	promptRegex              = regexp.MustCompile(`(?i)(\([yY]/[nN]\)|\[[yY]/[nN]\]|\([yY]es/[nN]o\)|\[[yY]es/[nN]o\]|\[[yY]\]es|proceed\?|are you sure\??|press enter|enter to confirm|allow once|allow always|always allow|allow this|yes,\s*allow|do you want to (run|execute|allow|create|edit|delete|proceed)|approval required)`)
-	yesNoChoiceRegex         = regexp.MustCompile(`(?i)(\([yY]/[nN]\)|\[[yY]/[nN]\]|\([yY]es/[nN]o\)|\[[yY]es/[nN]o\]|\[[yY]\]es|proceed\?|are you sure\??|allow once|allow always|always allow|allow this|yes,\s*allow|do you want to (run|execute|allow|create|edit|delete|proceed)|approval required|\b[123]\.\s*(yes|no|allow|always allow|approve|reject|confirm|cancel)\b)`)
-	numberedMenuOptionRegex  = regexp.MustCompile(`^[>❯›»*]?\s*\d+\.\s+\S+`)
-	numberedOptionLineRegex  = regexp.MustCompile(`^[>❯›»*•\-]?\s*(?:\[(\d+)\]|(\d+)[\.\)\:\-])\s+(.+)$`)
-	letteredOptionLineRegex  = regexp.MustCompile(`^[>❯›»*•\-]?\s*(?:\[([a-zA-Z])\]|\(([a-zA-Z])\)|([a-zA-Z])[\.\)\:\-])\s+(.+)$`)
-	trailingHotkeyRegex      = regexp.MustCompile(`\s*[\(\[]([a-zA-Z0-9]|esc|escape|enter)[\)\]]\s*$`)
-	footerHintRegex          = regexp.MustCompile(`(?i)(press enter|enter to confirm|esc to cancel|use arrow keys|navigate with|arrow keys|\?\s+for\s+shortcuts|shift\+tab)`)
-	inlineSlashChoiceRegex   = regexp.MustCompile(`(?i)[\[\(]([a-z0-9]+(?:/[a-z0-9]+)+)[\]\)]`)
-	inputPromptRegex         = regexp.MustCompile(`(?i)(^(please\s+|por\s+favor\s+)?(enter|type|input|specify|provide|write|escribe|introduce|indica|ingresa|especifica)\b[^.!?\n]{2,90}[:?]\s*$|\b(enter|type|input|specify|provide|write|escribe|introduce|indica|ingresa|especifica)\s+(your|the|a|an|tu|el|la|los|las|un|una)\s+[^.!?\n]{2,70}[:?]\s*$)`)
-	shellPromptRegex         = regexp.MustCompile(`(?m)(\S+@\S+.*[%$#]\s*$|^[\w.-]+:\S*\s*[%$#]\s*$|^bash-[0-9.]+[$#]\s*$|^[❯➜›»>]\s*$|^[\w@~.-]+\s*[$#%❯➜›»>]\s*$)`)
-	menuCursorPrefixRegex    = regexp.MustCompile(`^[>❯›»*]\s*`)
-	tuiBorderRegex           = regexp.MustCompile(`^[\s─━═╌╍┄┅┈┉╭╮╯╰┌┐┘└├┤┬┴┼│┃║\-_=*]+$`)
-	tuiInputPlaceholderRegex = regexp.MustCompile(`(?i)^[│┃║]?\s*[>❯›»]\s*(type a message.*|reply.*|send a message.*|ask anything.*|enter a prompt.*)?\s*[│┃║]?$`)
-	tuiFooterHintRegex       = regexp.MustCompile(`(?i)^\s*(\?\s+for\s+shortcuts|shift\+tab\b|ctrl\+[cd]\s+to\b|esc\s+to\s+(interrupt|cancel)\b|context:\s*\d+%|tokens:\s*\d+)`)
+	promptRegex               = regexp.MustCompile(`(?i)(\([yY]/[nN]\)|\[[yY]/[nN]\]|\([yY]es/[nN]o\)|\[[yY]es/[nN]o\]|\[[yY]\]es|proceed\?|are you sure\??|press enter|enter to confirm|allow once|allow always|always allow|allow this|yes,\s*allow|do you want to (run|execute|allow|create|edit|delete|proceed)|approval required)`)
+	yesNoChoiceRegex          = regexp.MustCompile(`(?i)(\([yY]/[nN]\)|\[[yY]/[nN]\]|\([yY]es/[nN]o\)|\[[yY]es/[nN]o\]|\[[yY]\]es|proceed\?|are you sure\??|allow once|allow always|always allow|allow this|yes,\s*allow|do you want to (run|execute|allow|create|edit|delete|proceed)|approval required|\b[123]\.\s*(yes|no|allow|always allow|approve|reject|confirm|cancel)\b)`)
+	numberedMenuOptionRegex   = regexp.MustCompile(`^[>❯›»*]?\s*\d+\.\s+\S+`)
+	numberedOptionLineRegex   = regexp.MustCompile(`^[>❯›»*•\-]?\s*(?:\[(\d+)\]|(\d+)[\.\)\:\-])\s+(.+)$`)
+	letteredOptionLineRegex   = regexp.MustCompile(`^[>❯›»*•\-]?\s*(?:\[([a-zA-Z])\]|\(([a-zA-Z])\)|([a-zA-Z])[\.\)\:\-])\s+(.+)$`)
+	trailingHotkeyRegex       = regexp.MustCompile(`\s*[\(\[]([a-zA-Z0-9]|esc|escape|enter)[\)\]]\s*$`)
+	footerHintRegex           = regexp.MustCompile(`(?i)(press enter|enter to confirm|esc to cancel|use arrow keys|navigate with|arrow keys|\?\s+for\s+shortcuts|shift\+tab)`)
+	inlineSlashChoiceRegex    = regexp.MustCompile(`(?i)[\[\(]([a-z0-9]+(?:/[a-z0-9]+)+)[\]\)]`)
+	inputPromptRegex          = regexp.MustCompile(`(?i)(^(please\s+|por\s+favor\s+)?(enter|type|input|specify|provide|write|escribe|introduce|indica|ingresa|especifica)\b[^.!?\n]{2,90}[:?]\s*$|\b(enter|type|input|specify|provide|write|escribe|introduce|indica|ingresa|especifica)\s+(your|the|a|an|tu|el|la|los|las|un|una)\s+[^.!?\n]{2,70}[:?]\s*$)`)
+	shellPromptRegex          = regexp.MustCompile(`(?m)(\S+@\S+.*[%$#]\s*$|^[\w.-]+:\S*\s*[%$#]\s*$|^bash-[0-9.]+[$#]\s*$|^[❯➜›»>]\s*$|^[\w@~.-]+\s*[$#%❯➜›»>]\s*$)`)
+	menuCursorPrefixRegex     = regexp.MustCompile(`^[>❯›»*]\s*`)
+	tuiBorderRegex            = regexp.MustCompile(`^[\s─━═╌╍┄┅┈┉╭╮╯╰┌┐┘└├┤┬┴┼│┃║\-_=*]+$`)
+	tuiInputPlaceholderRegex  = regexp.MustCompile(`(?i)^[│┃║]?\s*[>❯›»]\s*(type a message.*|reply.*|send a message.*|ask anything.*|enter a prompt.*)?\s*[│┃║]?$`)
+	tuiFooterHintRegex        = regexp.MustCompile(`(?i)^\s*(\?\s+for\s+shortcuts|shift\+tab\b|ctrl\+[cd]\s+to\b|esc\s+to\s+(interrupt|cancel)\b|context:\s*\d+%|tokens:\s*\d+)`)
 	activeWorkingSpinnerRegex = regexp.MustCompile(`(?m)^[│┃║]?\s*[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⡿⣟⣯⣷⣾⣽⣻⢿]\s+(Working|Running|Managing|Thinking|Executing|Building|Testing|Compiling)\b`)
 )
 
@@ -188,6 +196,11 @@ var asyncQuestionNavigation = regexp.MustCompile(`(?i)\b(?:main prompt|prev ques
 const PromptPendingQuestion = "pending_question"
 const PromptCodexChoice = "codex_choice"
 const PromptAgyChoice = "agy_choice"
+const PromptCursorChoice = "cursor_choice"
+const PromptMultipleChoice = "multiple_choice"
+const PromptChoiceReview = "choice_review"
+const PromptNumberedChoice = "numbered_choice"
+const PromptTerminalReview = "terminal_review"
 
 func pendingQuestionText(lines []string) string {
 	for i := len(lines) - 1; i >= 1 && i >= len(lines)-8; i-- {
@@ -718,6 +731,7 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 	// 2. Query native `herdr agent list` for direct agent telemetry (agy, claude, etc.)
 	panes := make([]PaneSummary, 0)
 	metaMap := make(map[string]paneMeta)
+	nativeSessions := make(map[string]NativeSession)
 
 	if agentsRaw, agentErr := execCommand(bin, "agent", "list").Output(); agentErr == nil {
 		var agentsData agentListOutput
@@ -739,6 +753,7 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 					CompletionSeq: a.CompletionSeq,
 				})
 				metaMap[a.PaneID] = paneMeta{isAgent: true, backend: "herdr", agent: a.Agent}
+				nativeSessions[a.PaneID] = sessionForAgent(a.NativeSession, a.Agent)
 			}
 		}
 	}
@@ -750,18 +765,24 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 		var panesData paneListOutput
 		if json.Unmarshal(panesRaw, &panesData) == nil {
 			for _, p := range panesData.Result.Panes {
-				if _, exists := metaMap[p.PaneID]; exists {
+				if meta, exists := metaMap[p.PaneID]; exists {
+					if nativeSessions[p.PaneID].Value == "" {
+						nativeSessions[p.PaneID] = sessionForAgent(p.NativeSession, meta.agent)
+					}
 					continue
 				}
 				panes = append(panes, PaneSummary{
 					PaneID:     p.PaneID,
 					Title:      p.TerminalTitle,
+					Agent:      p.Agent,
 					AgentState: p.AgentStatus,
 					Waiting:    p.AgentStatus == "blocked",
 					Focused:    p.Focused,
 					Backend:    "herdr",
+					TerminalID: p.TerminalID,
 				})
-				metaMap[p.PaneID] = paneMeta{isAgent: false, backend: "herdr"}
+				metaMap[p.PaneID] = paneMeta{isAgent: p.Agent != "", backend: "herdr", agent: p.Agent}
+				nativeSessions[p.PaneID] = sessionForAgent(p.NativeSession, p.Agent)
 			}
 		}
 	}
@@ -839,6 +860,10 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 
 	selected := panes[selectedIdx]
 	selectedMeta := metaMap[selected.PaneID]
+	native := nativeSessions[selected.PaneID]
+	if native.Value == "" && strings.EqualFold(selected.Agent, "vibe") {
+		native = vibeSession(selected.TerminalID)
+	}
 
 	activePaneMu.Lock()
 	lastActivePane = selected.PaneID
@@ -861,6 +886,8 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 		HerdrOnline:   true,
 		Panes:         panes,
 		CodexActivity: strings.EqualFold(selected.Agent, "codex"),
+		NativeSession: native,
+		TerminalID:    selected.TerminalID,
 	}, waitingStatuses, nil
 }
 
@@ -903,6 +930,14 @@ func SendActionToPane(paneID, action string) error {
 	bin := FindHerdrBinary()
 	if paneID == "" {
 		paneID = "w1:p1"
+	}
+	if strings.EqualFold(meta.agent, "vibe") {
+		switch strings.ToLower(cleanAction) {
+		case "approve":
+			return sendQuestionKeys(bin, paneID, []string{"y"})
+		case "reject":
+			return sendQuestionKeys(bin, paneID, []string{"n"})
+		}
 	}
 
 	switch strings.ToLower(cleanAction) {

@@ -166,6 +166,7 @@ type Server struct {
 	statusProvider    func() (herdr.AgentStatus, error)
 	actionSender      func(string) error
 	actionPaneSender  func(string, string) error
+	activityReader    herdr.ActivityReader
 }
 
 // New creates and configures a new Server instance.
@@ -781,24 +782,25 @@ func (s *Server) HandleIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 type wsPayload struct {
-	Output        string               `json:"output"`
-	Waiting       bool                 `json:"waiting"`
-	PromptType    string               `json:"prompt_type,omitempty"`
-	PromptText    string               `json:"prompt_text,omitempty"`
-	PromptOptions []herdr.PromptOption `json:"prompt_options,omitempty"`
-	QuestionID    string               `json:"question_id,omitempty"`
-	CodexActivity bool                 `json:"codex_activity,omitempty"`
-	PaneID        string               `json:"pane_id,omitempty"`
-	SelectedPane  string               `json:"selected_pane,omitempty"`
-	Panes         []herdr.PaneSummary  `json:"panes,omitempty"`
-	AgentState    string               `json:"agent_state,omitempty"`
-	Title         string               `json:"title,omitempty"`
-	HerdrOnline   bool                 `json:"herdr_online"`
-	Clients       []ClientInfo         `json:"clients,omitempty"`
-	AuditLog      []AuditEntry         `json:"audit_log,omitempty"`
-	BannedIPs     []string             `json:"banned_ips,omitempty"`
-	PairingURL    string               `json:"pairing_url,omitempty"`
-	QRBase64      string               `json:"qr_base64,omitempty"`
+	Output        string                  `json:"output"`
+	Waiting       bool                    `json:"waiting"`
+	PromptType    string                  `json:"prompt_type,omitempty"`
+	PromptText    string                  `json:"prompt_text,omitempty"`
+	PromptOptions []herdr.PromptOption    `json:"prompt_options,omitempty"`
+	QuestionID    string                  `json:"question_id,omitempty"`
+	CodexActivity bool                    `json:"codex_activity,omitempty"`
+	Activity      *herdr.ActivitySnapshot `json:"activity,omitempty"`
+	PaneID        string                  `json:"pane_id,omitempty"`
+	SelectedPane  string                  `json:"selected_pane,omitempty"`
+	Panes         []herdr.PaneSummary     `json:"panes,omitempty"`
+	AgentState    string                  `json:"agent_state,omitempty"`
+	Title         string                  `json:"title,omitempty"`
+	HerdrOnline   bool                    `json:"herdr_online"`
+	Clients       []ClientInfo            `json:"clients,omitempty"`
+	AuditLog      []AuditEntry            `json:"audit_log,omitempty"`
+	BannedIPs     []string                `json:"banned_ips,omitempty"`
+	PairingURL    string                  `json:"pairing_url,omitempty"`
+	QRBase64      string                  `json:"qr_base64,omitempty"`
 }
 
 func (s *Server) pollStatus() (herdr.AgentStatus, []herdr.AgentStatus, string, error) {
@@ -1030,7 +1032,7 @@ func (s *Server) dispatchWaitingStatuses(waiting []herdr.AgentStatus) {
 
 		label := "Approval Required"
 		body := st.Output
-		reviewOnly := herdr.UsesQuestionAction(st.PromptType)
+		reviewOnly := herdr.UsesQuestionAction(st.PromptType) || st.PromptType == herdr.PromptTerminalReview
 		if reviewOnly {
 			label = "Question Pending"
 			body = st.PromptText
@@ -1085,7 +1087,7 @@ func (s *Server) HandleStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsPayload {
 	s.maskConsumedWaiting(&status)
 	var questionID string
-	if status.Waiting && (status.CodexActivity || status.PromptType == herdr.PromptAgyChoice) {
+	if status.Waiting && herdr.UsesQuestionAction(status.PromptType) {
 		questionID = herdr.QuestionActionID(status.PromptType, status.PromptText, status.PromptOptions)
 	}
 	return wsPayload{
@@ -1096,6 +1098,7 @@ func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsP
 		PromptOptions: status.PromptOptions,
 		QuestionID:    questionID,
 		CodexActivity: status.CodexActivity,
+		Activity:      s.activityReader.Snapshot(status),
 		PaneID:        status.PaneID,
 		SelectedPane:  preferred,
 		Panes:         status.Panes,

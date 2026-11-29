@@ -30,6 +30,36 @@
 
 ---
 
+## Activity transcripts
+
+Activity uses the session reference supplied by Herdr to read conversation text locally. Enable the matching Herdr integration for native session references. OpenCode history requires `sqlite3` on the Guaita host. When a source cannot be associated with a pane, use the Terminal view for its output.
+
+Vibe can register its session using local hooks. Add the blocks below to `~/.vibe/hooks.toml` and restart the Vibe session inside Herdr. Replace `guaita` with its installed path if the hook environment has a separate PATH.
+
+```toml
+[[hooks]]
+name = "guaita-activity-start"
+type = "session_start"
+command = "guaita activity-vibe"
+
+[[hooks]]
+name = "guaita-activity-prompt"
+type = "pre_agent"
+command = "guaita activity-vibe"
+
+[[hooks]]
+name = "guaita-activity-notification"
+type = "notification"
+command = "guaita activity-vibe"
+
+[[hooks]]
+name = "guaita-activity-end"
+type = "session_end"
+command = "guaita activity-vibe"
+```
+
+---
+
 ## Mobile Push Notifications (iOS & Android)
 
 Guaita supports three notification channels to alert you on **iOS**, **Android**, and smartwatches when an agent pauses for input:
