@@ -60,6 +60,14 @@ command = "guaita activity-vibe"
 
 ---
 
+## Publication checks
+
+Run `make install-hooks` in your clone to enable the privacy checks. The pre-commit hook scans staged content. The pre-push hook covers each outgoing commit, including its message and files added and removed across different commits. Run `make test-privacy` to verify the checks in disposable repositories.
+
+Keep project names, paths, or snippets specific to your machine in `.git/info/guaita-private-patterns`, one literal per line. This local list stays outside Git history. Diagnostics show the rule and location without printing the matching content. Screenshots still need a visual check, since the hook inspects PNG metadata without OCR.
+
+---
+
 ## Mobile Push Notifications (iOS & Android)
 
 Guaita supports three notification channels to alert you on **iOS**, **Android**, and smartwatches when an agent pauses for input:
