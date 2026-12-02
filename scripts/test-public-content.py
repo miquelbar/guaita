@@ -68,13 +68,16 @@ class PublicContentTest(unittest.TestCase):
         self.stage("fixture.txt", b'fmt.Print("Example\\n' + prompt + b'")\n')
         token = b"gh" + b"p_" + b"X" * 40
         self.stage("example.txt", token)
+        pairing = b"a4" * 32
+        self.stage("pairing.txt", b"https://pairing.example/?token=" + pairing)
         image = b"\x89PNG\r\n\x1a\n" + struct.pack(">I4s", 0, b"tEXt") + bytes(4)
         self.stage("fixture.png", image)
         result = self.check("--staged")
         self.assertEqual(result.returncode, 1)
-        for finding in (b"local shell prompt", b"credential token", b"PNG text or EXIF metadata"):
+        for finding in (b"local shell prompt", b"credential token", b"literal pairing token", b"PNG text or EXIF metadata"):
             self.assertIn(finding, result.stderr)
         self.assertNotIn(token, result.stderr)
+        self.assertNotIn(pairing, result.stderr)
 
     def test_pre_push_checks_private_content_removed_by_later_commit(self):
         base = self.git("rev-parse", "HEAD").strip()

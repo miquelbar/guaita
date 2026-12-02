@@ -31,6 +31,9 @@ RULES = (
         rb"xox[baprs]-[A-Za-z0-9-]{16,}|sk-(?:proj-|ant-)[A-Za-z0-9_-]{24,}|"
         rb"(?:AKIA|ASIA)[A-Z0-9]{16})\b"
     )),
+    ("literal pairing token", re.compile(
+        rb"(?i)(?:\?|&|&amp;)token=[a-f0-9]{32,64}\b"
+    )),
 )
 
 
