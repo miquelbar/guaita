@@ -167,7 +167,7 @@ func parseVibeJournal(data []byte, id string, messages []ActivityMessage) []Acti
 			if entry.CreatedAt > 0 {
 				stamp = time.UnixMilli(entry.CreatedAt).UTC().Format(time.RFC3339Nano)
 			}
-			item, ok := newActivityMessage(entry.ID, entry.Role, transcriptText(entry.Content), stamp)
+			item, ok := newActivityMessage(entry.ID, entry.Role, transcriptText(entry.Content), stamp, transcriptImages(entry.Content)...)
 			if !ok {
 				continue
 			}

@@ -29,6 +29,9 @@ assert.deepEqual(codexMessages('› Please compare the available versions of\n  
 assert.deepEqual(codexMessages('› First paragraph.\n\n  Second paragraph.\n\n• Understood.' + footer, true), [
     {role:'user', text:'First paragraph.\n\nSecond paragraph.'}, {role:'agent', text:'Understood.'}
 ]);
+assert.deepEqual(codexMessages('› 1. First example.\n  2. Second example.\n\n• 1. First reply.' + footer, true), [
+    {role:'user', text:'1. First example.\n2. Second example.'}, {role:'agent', text:'1. First reply.'}
+]);
 const report = '• The next step is the private slot.\n\n' +
     '   Area                 Pending\n' +
     '  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n' +

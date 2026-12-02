@@ -325,6 +325,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/admin/{$}", s.HandleAdmin)
 	mux.HandleFunc("/ws", s.HandleWebSocket)
 	mux.HandleFunc("/api/status", s.HandleStatus)
+	mux.HandleFunc("GET /api/activity/image/{session}/{image}", s.HandleActivityImage)
 	mux.HandleFunc("/api/terminal", s.HandleTerminal)
 	mux.HandleFunc("/action", s.HandleAction)
 	mux.HandleFunc("/manifest.json", s.HandleManifest)
@@ -1117,6 +1118,21 @@ func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsP
 		Title:         status.Title,
 		HerdrOnline:   status.HerdrOnline,
 	}
+}
+
+// HandleActivityImage serves an attachment already returned by an activity snapshot.
+func (s *Server) HandleActivityImage(w http.ResponseWriter, r *http.Request) {
+	if !s.checkRemoteAuth(w, r) {
+		return
+	}
+	data, mediaType := s.activityReader.Image(r.PathValue("session"), r.PathValue("image"))
+	if data == nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", mediaType)
+	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+	_, _ = w.Write(data)
 }
 
 // HandleTerminal retrieves scrollback for a pane already discovered by the monitor.

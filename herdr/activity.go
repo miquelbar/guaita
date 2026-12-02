@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,12 +34,14 @@ func sessionForAgent(ref NativeSession, agent string) NativeSession {
 	return ref
 }
 
-// ActivityMessage contains only visible conversation text and its original time, when available.
+// ActivityMessage contains visible conversation content and its original time, when available.
 type ActivityMessage struct {
-	ID        string `json:"id"`
-	Role      string `json:"role"`
-	Text      string `json:"text"`
-	Timestamp string `json:"timestamp,omitempty"`
+	ID          string   `json:"id"`
+	Role        string   `json:"role"`
+	Text        string   `json:"text"`
+	Timestamp   string   `json:"timestamp,omitempty"`
+	Images      []string `json:"images,omitempty"`
+	attachments []activityImage
 }
 
 // ActivitySnapshot is a bounded window for one session. A nil Messages value means
@@ -60,6 +63,7 @@ var nativeSessionID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`)
 type activityCache struct {
 	messages *[]ActivityMessage
 	checked  time.Time
+	images   map[string]activityImage
 }
 
 // ActivityReader shares bounded transcript snapshots across dashboard clients.
@@ -95,6 +99,10 @@ func (reader *ActivityReader) Snapshot(status AgentStatus) *ActivitySnapshot {
 
 	if messages, ok := readNativeActivity(ref); ok {
 		bounded := limitActivity(messages)
+		entry.images = indexActivityImages(bounded)
+		bounded = slices.DeleteFunc(bounded, func(item ActivityMessage) bool {
+			return strings.TrimSpace(item.Text) == "" && len(item.Images) == 0
+		})
 		entry.messages = &bounded
 	}
 	if reader.cache == nil {
@@ -265,19 +273,44 @@ type transcriptLine struct {
 func parseActivityLines(agent string, data []byte, offset int64) []ActivityMessage {
 	messages := make([]ActivityMessage, 0)
 	var previousLegacy, paired bool
+	var pending *ActivityMessage
 	rows := bufio.NewReader(bytes.NewReader(data))
 	for {
 		line, err := rows.ReadBytes('\n')
+		lineOffset := offset
+		offset += int64(len(line))
 		var row transcriptLine
 		if len(line) != 0 && json.Unmarshal(line, &row) == nil {
-			if item, ok := parseActivityLine(agent, row, offset); ok {
-				legacy := agent == "codex" && item.ID == strconv.FormatInt(offset, 10)
+			if item, ok := parseActivityLine(agent, row, lineOffset); ok {
+				if agent == "codex" && row.Type == "response_item" && item.Role == "user" {
+					pending = nil
+					if len(messages) > 0 && sameActivityUser(messages[len(messages)-1], item) {
+						last := &messages[len(messages)-1]
+						last.attachments = append(last.attachments, item.attachments...)
+					} else {
+						pending = &item
+					}
+					if err != nil {
+						break
+					}
+					continue
+				}
+				if pending != nil {
+					if sameActivityUser(item, *pending) {
+						item.attachments = append(item.attachments, pending.attachments...)
+					}
+					pending = nil
+				}
+				legacy := agent == "codex" && item.ID == strconv.FormatInt(lineOffset, 10)
 				duplicate := false
 				if agent == "codex" && !paired && len(messages) > 0 && legacy != previousLegacy {
 					last := &messages[len(messages)-1]
 					if last.Role == item.Role && strings.TrimSpace(last.Text) == strings.TrimSpace(item.Text) {
 						if !legacy {
+							item.attachments = append(item.attachments, last.attachments...)
 							*last = item
+						} else {
+							last.attachments = append(last.attachments, item.attachments...)
 						}
 						duplicate = true
 					}
@@ -289,15 +322,25 @@ func parseActivityLines(agent string, data []byte, offset int64) []ActivityMessa
 				paired = duplicate
 			}
 		}
-		offset += int64(len(line))
 		if err != nil {
-			return messages
+			break
 		}
 	}
+	return messages
+}
+
+func sameActivityUser(a, b ActivityMessage) bool {
+	if a.Role != "user" || b.Role != "user" || strings.TrimSpace(a.Text) != strings.TrimSpace(b.Text) {
+		return false
+	}
+	at, _ := time.Parse(time.RFC3339Nano, a.Timestamp)
+	bt, _ := time.Parse(time.RFC3339Nano, b.Timestamp)
+	return at.IsZero() || bt.IsZero() || at.Sub(bt).Abs() < 5*time.Second
 }
 
 func parseActivityLine(agent string, row transcriptLine, offset int64) (ActivityMessage, bool) {
 	var id, role, text string
+	var images []activityImage
 	stamp := row.Timestamp
 	switch agent {
 	case "claude":
@@ -312,7 +355,11 @@ func parseActivityLine(agent string, row transcriptLine, offset int64) (Activity
 			return ActivityMessage{}, false
 		}
 		id, role, text = row.ID, row.Type, transcriptText(message.Content)
+		images = transcriptImages(message.Content)
 	case "codex":
+		if row.Type == "response_item" {
+			return parseCodexImageRow(row, offset)
+		}
 		if row.Type != "event_msg" {
 			return ActivityMessage{}, false
 		}
@@ -330,9 +377,13 @@ func parseActivityLine(agent string, row transcriptLine, offset int64) (Activity
 		}
 		if event.Type == "item_completed" && event.Item.ID != "" {
 			id, text = event.Item.ID, transcriptText(event.Item.Content)
+			images = transcriptImages(event.Item.Content)
 			switch event.Item.Type {
 			case "UserMessage":
 				role = "user"
+				if strings.TrimSpace(text) == "" && len(images) == 0 && hasCodexImageReference(event.Item.Content) {
+					return ActivityMessage{ID: id, Role: role, Timestamp: activityTimestamp(stamp)}, true
+				}
 			case "AgentMessage":
 				role = "assistant"
 			}
@@ -353,16 +404,18 @@ func parseActivityLine(agent string, row transcriptLine, offset int64) (Activity
 			id = strconv.Itoa(*row.Step)
 		}
 		text, stamp = transcriptText(row.Content), row.CreatedAt
+		images = transcriptImages(row.Content)
 	default:
 		if row.Injected {
 			return ActivityMessage{}, false
 		}
 		id, role, text = row.MessageID, row.Role, transcriptText(row.Content)
+		images = transcriptImages(row.Content)
 	}
 	if id == "" {
 		id = strconv.FormatInt(offset, 10)
 	}
-	return newActivityMessage(id, role, text, stamp)
+	return newActivityMessage(id, role, text, stamp, images...)
 }
 
 func transcriptText(raw json.RawMessage) string {
@@ -387,19 +440,21 @@ func transcriptText(raw json.RawMessage) string {
 	return strings.Join(texts, "\n\n")
 }
 
-func newActivityMessage(id, role, text, stamp string) (ActivityMessage, bool) {
-	if strings.TrimSpace(text) == "" || (role != "user" && role != "assistant") {
+func newActivityMessage(id, role, text, stamp string, attachments ...activityImage) (ActivityMessage, bool) {
+	if (strings.TrimSpace(text) == "" && len(attachments) == 0) || (role != "user" && role != "assistant") {
 		return ActivityMessage{}, false
 	}
 	if role == "assistant" {
 		role = "agent"
 	}
+	return ActivityMessage{ID: id, Role: role, Text: text, Timestamp: activityTimestamp(stamp), attachments: attachments}, true
+}
+
+func activityTimestamp(stamp string) string {
 	if parsed, err := time.Parse(time.RFC3339Nano, stamp); err == nil {
-		stamp = parsed.UTC().Format(time.RFC3339Nano)
-	} else {
-		stamp = ""
+		return parsed.UTC().Format(time.RFC3339Nano)
 	}
-	return ActivityMessage{ID: id, Role: role, Text: text, Timestamp: stamp}, true
+	return ""
 }
 
 func limitActivity(messages []ActivityMessage) []ActivityMessage {

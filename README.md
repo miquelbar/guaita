@@ -34,7 +34,7 @@
 
 Open **Sessions** to start an installed agent such as OpenCode, Vibe, Codex, Claude Code, or Hermes, or close an existing Herdr pane. New sessions use the selected workspace and working directory when available. In Activity, press **Enter** to add a line and **Send** or **Ctrl/Cmd + Enter** to submit the draft. Multiline sending requires a recognized Herdr agent.
 
-Activity uses the session reference supplied by Herdr to read conversation text locally. Enable the matching Herdr integration for native session references. OpenCode history requires `sqlite3` on the Guaita host. When Codex has no native session reference, Activity shows a recent conversation reconstructed from the terminal. The Terminal view remains available for full terminal output and unsupported agents.
+Activity reads the selected agent's native transcript locally. Enable the matching Herdr integration for session references. For Codex started with an explicit `codex resume <thread-id>`, Guaita can also recover that transcript if the integration has not reported it. Codex and Claude transcripts can show embedded PNG, JPEG, or GIF attachments. Use **Terminal** for the raw output, including when a native transcript cannot be identified. OpenCode history requires `sqlite3` on the Guaita host.
 
 Vibe can register its session using local hooks. Add the blocks below to `~/.vibe/hooks.toml` and restart the Vibe session inside Herdr. Replace `guaita` with its installed path if the hook environment has a separate PATH.
 

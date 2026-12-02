@@ -1,12 +1,18 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/png"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +22,51 @@ import (
 	"guaita/herdr"
 	"guaita/notify"
 )
+
+func TestActivityImageRequiresAuthorizedSession(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CODEX_HOME", dir)
+	rollout := filepath.Join(dir, "sessions", "2026", "01", "01", "rollout-fixture-example.jsonl")
+	if err := os.MkdirAll(filepath.Dir(rollout), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 2, 1))); err != nil {
+		t.Fatal(err)
+	}
+	encoded := base64.StdEncoding.EncodeToString(picture.Bytes())
+	row := `{"type":"response_item","payload":{"type":"image_generation_call","id":"example","result":"` + encoded + `"}}`
+	if err := os.WriteFile(rollout, []byte(row), 0600); err != nil {
+		t.Fatal(err)
+	}
+	srv := New(Config{SessionToken: "fixture-pairing", LocalIP: "192.0.2.1"})
+	activity := srv.activityReader.Snapshot(herdr.AgentStatus{
+		PaneID: "example-pane", NativeSession: herdr.NativeSession{Agent: "codex", Kind: "id", Value: "example"},
+	})
+	if activity == nil || activity.Messages == nil || len(*activity.Messages) != 1 || len((*activity.Messages)[0].Images) != 1 {
+		t.Fatalf("unexpected activity: %+v", activity)
+	}
+	path := "/api/activity/image/" + activity.Session + "/" + (*activity.Messages)[0].Images[0]
+	handler := srv.Routes()
+	remote := httptest.NewRequest(http.MethodGet, "http://192.0.2.1:8085"+path, nil)
+	remote.RemoteAddr = "192.0.2.2:50000"
+	denied := httptest.NewRecorder()
+	handler.ServeHTTP(denied, remote)
+	if denied.Code != http.StatusUnauthorized || bytes.Equal(denied.Body.Bytes(), picture.Bytes()) {
+		t.Fatalf("unauthorized image request returned %d", denied.Code)
+	}
+	cookie, ok := srv.claimPairingToken("fixture-pairing")
+	if !ok {
+		t.Fatal("could not create fixture pairing")
+	}
+	remote.AddCookie(&http.Cookie{Name: "guaita_session", Value: cookie})
+	allowed := httptest.NewRecorder()
+	handler.ServeHTTP(allowed, remote)
+	if allowed.Code != http.StatusOK || allowed.Header().Get("Content-Type") != "image/png" ||
+		allowed.Header().Get("Cache-Control") != "no-store" || !bytes.Equal(allowed.Body.Bytes(), picture.Bytes()) {
+		t.Fatalf("authorized image returned %d with headers %v", allowed.Code, allowed.Header())
+	}
+}
 
 func TestSecurity_OneTimePairingAndNoTwoSessions(t *testing.T) {
 	srv := New(Config{SessionToken: "pair-token-xyz", SessionDays: 7})

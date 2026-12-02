@@ -335,6 +335,26 @@ const workspaceCSS = `
             white-space: nowrap;
         }
         .conversation-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+        .conversation-attachments {
+            display: grid;
+            gap: 6px;
+            margin-top: 6px;
+        }
+        .conversation-attachments a {
+            display: block;
+            width: fit-content;
+            max-width: 100%%;
+            color: var(--accent);
+        }
+        .conversation-attachments img {
+            display: block;
+            width: auto;
+            height: auto;
+            max-width: 100%%;
+            max-height: min(60dvh, 30rem);
+            object-fit: contain;
+            border-radius: 8px;
+        }
         .conversation-text a { color: var(--accent); text-decoration: underline; text-underline-offset: 0.14em; }
         .conversation-text a:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
         .conversation-message.has-table {
@@ -527,11 +547,11 @@ const workspaceScript = `
         for (const line of lines.slice(0, end)) {
             const body = line.trim();
             if (/^Question \d+\/\d+|^\? \d+ questions?/.test(body)) break;
-            const match = /^([›•●])\s+(.+)$/.exec(line);
+            const match = /^([›•●])[ \t](.+)$/.exec(line);
             if (match) {
                 current = null;
                 blank = false;
-                if (status.test(line) || /^(?:Ask Codex to do anything|\d+[.)]\s)/.test(match[2])) continue;
+                if (status.test(line) || (match[1] === '›' && /^Ask Codex to do anything/.test(match[2]))) continue;
                 current = {role: match[1] === '›' ? 'user' : 'agent', text: match[2].trimEnd()};
                 messages.push(current);
                 previousWidth = line.trimEnd().length;
@@ -572,6 +592,28 @@ const workspaceScript = `
             result.push({ ...item, id: ids.get(key)?.pop() || nextID() });
         }
         return result.reverse();
+    }
+
+    function renderActivityImages(message, session, images) {
+        message.querySelector('.conversation-attachments')?.remove();
+        if (!images?.length || !/^[a-f0-9]{32}$/.test(session || '')) return;
+        const gallery = document.createElement('div');
+        gallery.className = 'conversation-attachments';
+        for (const id of images) {
+            if (!/^[a-f0-9]{64}$/.test(id)) continue;
+            const link = document.createElement('a');
+            link.href = '/api/activity/image/' + session + '/' + id;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            const image = document.createElement('img');
+            image.alt = 'Conversation attachment';
+            image.loading = 'lazy';
+            image.decoding = 'async';
+            image.src = link.href;
+            link.appendChild(image);
+            gallery.appendChild(link);
+        }
+        if (gallery.childElementCount) message.querySelector('time').before(gallery);
     }
 
     function updatePromptOptions(container, data, createButton) {
@@ -983,6 +1025,10 @@ const workspaceScript = `
                         else renderConversationText(content, item.text);
                         existing.text = item.text;
                     }
+                    if ((existing.images || []).join() !== (item.images || []).join()) {
+                        renderActivityImages(existing.message, activityByPane.get(activePane)?.session, item.images);
+                        existing.images = item.images;
+                    }
                     if (originalTime && existing.originalTime?.getTime() !== originalTime.getTime()) {
                         existing.originalTime = originalTime;
                         setConversationTime(existing.message.querySelector('time'), originalTime, true);
@@ -1000,6 +1046,7 @@ const workspaceScript = `
                     sent: Boolean(stamp),
                     observed: true
                 });
+                renderActivityImages(message, activityByPane.get(activePane)?.session, item.images);
                 observed.push({ ...item, message, seenAt, originalTime, sentAt: send?.at });
             }
             for (const item of previous.values()) item.message.remove();
@@ -1544,7 +1591,8 @@ const workspaceScript = `
                     onSend(composer ? action : (label || action.toUpperCase()), target, { questionID, at, composer });
                 }
                 if (active === target && pendingSelection === null) {
-                    report(questionID && action === 'open' ? (activeQuestion === questionID ? 'Opening question…' : '') : 'Sent');
+                    report(questionID && action === 'open' ? (activeQuestion === questionID ? 'Opening question…' : '') :
+                        composer ? 'Sent to terminal' : 'Sent');
                 }
                 if (onSuccess) onSuccess();
             } catch (error) {
