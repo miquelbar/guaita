@@ -7,7 +7,7 @@ const conversationStatusHTML = `<div class="conversation-empty" data-state="conn
         <circle cx="32" cy="31" r="2.5"/>
         <circle cx="42" cy="31" r="2.5"/>
     </svg>
-    <strong class="conversation-status">Connecting to Herdr…</strong>
+    <strong class="conversation-status">Connecting to the terminal…</strong>
     <span class="conversation-hint"></span>
 </div>`
 
@@ -943,7 +943,7 @@ const workspaceScript = `
             const states = {
                 reconnecting: ['Reconnecting…', 'Waiting for session updates.'],
                 expired: ['Session expired.', 'Scan a new pairing QR code.'],
-                offline: ['Herdr is offline.', 'Session updates will resume when it reconnects.'],
+                offline: ['Terminal backend is offline.', 'Session updates will resume when it reconnects.'],
                 noPane: ['No active session.', 'An agent will appear here when it starts.'],
                 working: ['Agent is working…', 'Open Terminal to follow live output.'],
                 done: ['Agent finished its turn.', 'Open Terminal to review its output.'],
@@ -1575,7 +1575,7 @@ const workspaceScript = `
                         409: questionID ? 'This question changed. Check Activity for the current options.' :
                             composer ? 'The agent needs input. Review Activity or Terminal.' : 'This request was already handled.',
                         412: 'Read the entire option in Codex before choosing it.',
-                        422: 'Multiline input requires a Herdr agent session.',
+                        422: 'This pane is not ready for multiline input. Check the agent in Terminal.',
                         504: 'The agent did not advance. Check the active question and try again.'
                     };
                     throw new Error(messages[response.status] || 'The agent did not accept the message.');

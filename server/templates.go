@@ -1393,7 +1393,7 @@ const adminTemplate = `<!DOCTYPE html>
             <button id="navClients" class="nav-tab" data-section="clients" aria-controls="sectionClients" aria-pressed="false">Device access (<span id="clientCountTab">0</span>)</button>
             <button id="navSettings" class="nav-tab" data-section="settings" aria-controls="sectionSettings" aria-pressed="false">Settings</button>
         </nav>
-        <div id="connStatus" style="font-size: 0.8rem; color: var(--success); font-weight: 600;">● Live Herdr Link</div>
+        <div id="connStatus" style="font-size: 0.8rem; color: var(--success); font-weight: 600;">● Connecting…</div>
     </header>
 
     <section id="sectionSentinel" class="section-pane active">
@@ -1859,7 +1859,7 @@ const adminTemplate = `<!DOCTYPE html>
 
         ws.onopen = () => {
             connStatus.style.color = 'var(--success)';
-            connStatus.innerText = '● Live Herdr Link';
+            connStatus.innerText = '● Live terminal link';
             reconnectInterval = 1000;
             if (adminReconnectTimer) {
                 clearTimeout(adminReconnectTimer);

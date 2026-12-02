@@ -126,6 +126,12 @@ func generateSelfSignedCert(localIP string) (tls.Certificate, error) {
 }
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "activity-tmux" {
+		if err := herdr.ReportTmuxActivity(os.Args[2], os.Stdin); err != nil {
+			log.Printf("tmux Activity: %v", err)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "activity-vibe" {
 		if err := herdr.ReportVibeActivity(os.Stdin); err != nil {
 			log.Printf("Vibe Activity: %v", err)
@@ -135,6 +141,7 @@ func main() {
 	defaultCfgPath, _ := config.DefaultPath()
 	configFlag := flag.String("config", defaultCfgPath, "Path to persistent JSON configuration file")
 	port := flag.String("port", "8085", "Web server port")
+	backend := flag.String("backend", "auto", "Terminal backend: auto or tmux")
 	days := flag.Int("days", 7, "Persistent mobile session lifetime in days")
 	useTLS := flag.Bool("tls", true, "Enable HTTPS/WSS with an auto-generated self-signed certificate (use -tls=false for plain HTTP)")
 	tlsCert := flag.String("tls-cert", "", "Path to TLS certificate file (implies -tls)")
@@ -147,6 +154,9 @@ func main() {
 	telegramToken := flag.String("telegram-token", "", "Telegram Bot Token for iOS alerts")
 	telegramChatID := flag.String("telegram-chat-id", "", "Telegram Chat ID for iOS alerts")
 	flag.Parse()
+	if *backend != "auto" && *backend != "tmux" {
+		log.Fatal("Invalid backend: use auto or tmux")
+	}
 
 	explicitFlags := make(map[string]bool)
 	flag.Visit(func(f *flag.Flag) {
@@ -255,6 +265,7 @@ func main() {
 	}
 
 	srv := server.New(server.Config{
+		Backend:         *backend,
 		SessionToken:    sessionToken,
 		AdminToken:      adminToken,
 		SessionDays:     *days,

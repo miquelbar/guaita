@@ -32,9 +32,48 @@
 
 ## Activity and sessions
 
-Open **Sessions** to start an installed agent such as OpenCode, Vibe, Codex, Claude Code, or Hermes, or close an existing Herdr pane. New sessions use the selected workspace and working directory when available. In Activity, press **Enter** to add a line and **Send** or **Ctrl/Cmd + Enter** to submit the draft. Multiline sending requires a recognized Herdr agent.
+Open **Sessions** to start an installed agent such as OpenCode, Vibe, Codex, Claude Code, or Hermes, or close an existing Herdr pane. New sessions use the selected workspace and working directory when available. In Activity, press **Enter** to add a line and **Send** or **Ctrl/Cmd + Enter** to submit the draft. Multiline sending works with Herdr agents and recognized tmux agents that enable bracketed paste.
 
 Activity reads the selected agent's native transcript locally. Enable the matching Herdr integration for session references. For Codex started with an explicit `codex resume <thread-id>`, Guaita can also recover that transcript if the integration has not reported it. Codex and Claude transcripts can show embedded PNG, JPEG, or GIF attachments. Use **Terminal** for the raw output, including when a native transcript cannot be identified. OpenCode history requires `sqlite3` on the Guaita host.
+
+### tmux
+
+Run `guaita -backend=tmux` to select tmux when Herdr is also running. Guaita uses the tmux server visible to that process. For a named or custom socket, start Guaita inside a pane on that server. Multiline drafts are pasted as a single block when the active agent enables bracketed paste.
+
+To show the native transcript and embedded images, register the active session through agent hooks. Add these entries to your existing hook configuration and start or resume the agent in tmux. Use the installed path to `guaita` if the hook environment uses a separate PATH.
+
+For Codex, add these groups to `~/.codex/config.toml` and review the hooks in Codex if prompted.
+
+```toml
+[[hooks.SessionStart]]
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "guaita activity-tmux codex"
+
+[[hooks.SessionEnd]]
+[[hooks.SessionEnd.hooks]]
+type = "command"
+command = "guaita activity-tmux codex"
+```
+
+For Claude Code, merge these groups into the `hooks` field in `~/.claude/settings.json`.
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "guaita activity-tmux claude" }] }
+    ],
+    "SessionEnd": [
+      { "hooks": [{ "type": "command", "command": "guaita activity-tmux claude" }] }
+    ]
+  }
+}
+```
+
+For Vibe, use `guaita activity-tmux vibe` for the `session_start` and `session_end` events in its hooks file.
+
+### Vibe on Herdr
 
 Vibe can register its session using local hooks. Add the blocks below to `~/.vibe/hooks.toml` and restart the Vibe session inside Herdr. Replace `guaita` with its installed path if the hook environment has a separate PATH.
 

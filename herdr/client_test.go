@@ -70,7 +70,9 @@ func TestHelperProcess(t *testing.T) {
 		}
 		fmt.Print(`{"server":{"status":"running","running":true,"socket":"/tmp/test.sock"}}`)
 	case "list-panes":
-		fmt.Print("%0|1|1|claude-code\n")
+		fmt.Print("%0|1|1|101|99|claude|claude:fixture-session:202|example\n")
+	case "-p":
+		fmt.Print("202\n")
 	case "capture-pane":
 		fmt.Print("Deploy to staging? (y/n)")
 	case "send-keys":
@@ -324,6 +326,9 @@ func TestGetStatus_TmuxFallback(t *testing.T) {
 	}
 	if status.AgentState != "tmux" || status.PaneID != "%0" {
 		t.Errorf("expected tmux pane %%0, got state=%q pane=%q", status.AgentState, status.PaneID)
+	}
+	if status.NativeSession != (NativeSession{Agent: "claude", Kind: "id", Value: "fixture-session"}) {
+		t.Errorf("expected the native tmux session, got %+v", status.NativeSession)
 	}
 	if !status.Waiting {
 		t.Errorf("expected waiting=true for tmux (y/n) prompt")

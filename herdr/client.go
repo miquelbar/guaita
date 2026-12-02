@@ -1,7 +1,6 @@
 package herdr
 
 import (
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"os"
@@ -56,13 +55,17 @@ type AgentStatus struct {
 }
 
 type paneMeta struct {
-	isAgent bool
-	backend string
-	agent   string
+	isAgent   bool
+	backend   string
+	agent     string
+	command   string
+	panePID   string
+	serverPID string
+	blocked   bool
 }
 
-// ErrMultilineUnsupported indicates that a pane cannot submit multiline input through Herdr.
-var ErrMultilineUnsupported = errors.New("multiline input requires a Herdr agent pane")
+// ErrMultilineUnsupported indicates that a pane cannot safely submit multiline input.
+var ErrMultilineUnsupported = errors.New("pane does not support multiline input")
 
 // ErrAgentBlocked indicates that the agent is waiting for its own prompt controls.
 var ErrAgentBlocked = errors.New("agent needs input")
@@ -92,6 +95,18 @@ func ReadScrollback(paneID string) (string, error) {
 
 // ReadConversationCapture reads recent logical lines without changing the terminal viewport.
 func ReadConversationCapture(paneID string) string {
+	activePaneMu.RLock()
+	meta := knownPanes[paneID]
+	activePaneMu.RUnlock()
+	if meta.backend == "tmux" {
+		if bin, err := lookPath("tmux"); err == nil {
+			out, err := execCommand(bin, "capture-pane", "-p", "-J", "-t", paneID, "-S", "-400").Output()
+			if err == nil {
+				return string(out)
+			}
+		}
+		return ""
+	}
 	out, err := execCommand(FindHerdrBinary(), "pane", "read", paneID, "--source", "recent-unwrapped", "--lines", "400").Output()
 	if err != nil {
 		return ""
@@ -1013,25 +1028,11 @@ func SendMessageToPane(paneID, message string) error {
 		}
 		return nil
 	}
+	if meta.backend == "tmux" {
+		return sendTmuxMessage(paneID, message, meta)
+	}
 	if strings.ContainsRune(message, '\n') {
 		return ErrMultilineUnsupported
-	}
-	if meta.backend == "tmux" {
-		tmux, err := lookPath("tmux")
-		if err != nil {
-			return err
-		}
-		buffer := "guaita-" + rand.Text()
-		load := execCommand(tmux, "load-buffer", "-b", buffer, "-")
-		load.Stdin = strings.NewReader(message)
-		if err := load.Run(); err != nil {
-			return err
-		}
-		if err := execCommand(tmux, "paste-buffer", "-d", "-b", buffer, "-t", paneID).Run(); err != nil {
-			_ = execCommand(tmux, "delete-buffer", "-b", buffer).Run()
-			return err
-		}
-		return execCommand(tmux, "send-keys", "-t", paneID, "Enter").Run()
 	}
 	bin := FindHerdrBinary()
 	if err := execCommand(bin, "pane", "send-text", paneID, message).Run(); err != nil {
@@ -1084,7 +1085,9 @@ func getTmuxStatus(preferredPane string) (AgentStatus, []AgentStatus, bool) {
 		return AgentStatus{}, nil, false
 	}
 
-	out, err := execCommand(tmuxBin, "list-panes", "-a", "-F", "#{pane_id}|#{pane_active}|#{session_attached}|#{session_name}:#{window_index}.#{pane_index} #{pane_title}").Output()
+	format := "#{pane_id}|#{pane_active}|#{session_attached}|#{pane_pid}|#{pid}|#{pane_current_command}|#{" +
+		tmuxActivityOption + "}|#{session_name}:#{window_index}.#{pane_index} #{pane_title}"
+	out, err := execCommand(tmuxBin, "list-panes", "-a", "-F", format).Output()
 	if err != nil {
 		return AgentStatus{}, nil, false
 	}
@@ -1092,18 +1095,23 @@ func getTmuxStatus(preferredPane string) (AgentStatus, []AgentStatus, bool) {
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	panes := make([]PaneSummary, 0, len(lines))
 	outputs := make(map[string]string, len(lines))
+	metadata := make(map[string]paneMeta, len(lines))
+	sessionMarkers := make(map[string]string, len(lines))
 	waitingStatuses := make([]AgentStatus, 0)
 
 	for _, line := range lines {
-		parts := strings.SplitN(strings.TrimSpace(line), "|", 4)
-		if len(parts) < 3 || parts[0] == "" {
+		parts := strings.SplitN(line, "|", 8)
+		if len(parts) != 8 || !tmuxPaneID.MatchString(parts[0]) {
 			continue
 		}
 		id := parts[0]
 		focused := parts[1] == "1" && parts[2] == "1"
-		title := ""
-		if len(parts) == 4 {
-			title = strings.TrimSpace(parts[3])
+		command := parts[5]
+		agent := tmuxAgent(command)
+		title := strings.TrimSpace(parts[7])
+		var terminalID string
+		if tmuxPID.MatchString(parts[3]) && tmuxPID.MatchString(parts[4]) {
+			terminalID = "tmux:" + parts[4] + ":" + parts[3]
 		}
 
 		readRaw, capErr := execCommand(tmuxBin, "capture-pane", "-p", "-t", id, "-S", "-80").Output()
@@ -1120,6 +1128,7 @@ func getTmuxStatus(preferredPane string) (AgentStatus, []AgentStatus, bool) {
 		panes = append(panes, PaneSummary{
 			PaneID:        id,
 			Title:         title,
+			Agent:         agent,
 			AgentState:    state,
 			Waiting:       isWaiting,
 			PromptType:    promptType,
@@ -1127,8 +1136,15 @@ func getTmuxStatus(preferredPane string) (AgentStatus, []AgentStatus, bool) {
 			PromptOptions: promptOpts,
 			Focused:       focused,
 			Backend:       "tmux",
+			TerminalID:    terminalID,
 		})
 		outputs[id] = outputText
+		metadata[id] = paneMeta{
+			isAgent: agent != "", backend: "tmux", agent: agent, command: command,
+			panePID: parts[3], serverPID: parts[4],
+			blocked: isWaiting && (promptType != "question" || len(promptOpts) != 0 || !IsExplicitInputPrompt(promptText)),
+		}
+		sessionMarkers[id] = parts[6]
 
 		if isWaiting {
 			waitingStatuses = append(waitingStatuses, AgentStatus{
@@ -1179,9 +1195,10 @@ func getTmuxStatus(preferredPane string) (AgentStatus, []AgentStatus, bool) {
 
 	activePaneMu.Lock()
 	lastActivePane = selected.PaneID
+	lastActiveIsAgent = metadata[selected.PaneID].isAgent
 	activeBackend = "tmux"
-	for _, p := range panes {
-		knownPanes[p.PaneID] = paneMeta{isAgent: false, backend: "tmux"}
+	for id, meta := range metadata {
+		knownPanes[id] = meta
 	}
 	activePaneMu.Unlock()
 
@@ -1196,6 +1213,9 @@ func getTmuxStatus(preferredPane string) (AgentStatus, []AgentStatus, bool) {
 		Title:         selected.Title,
 		HerdrOnline:   true,
 		Panes:         panes,
+		CodexActivity: selected.Agent == "codex",
+		NativeSession: tmuxNativeSession(selected.Agent, sessionMarkers[selected.PaneID], metadata[selected.PaneID].panePID),
+		TerminalID:    selected.TerminalID,
 	}, waitingStatuses, true
 }
 

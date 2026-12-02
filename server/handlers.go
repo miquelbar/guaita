@@ -33,6 +33,7 @@ const (
 
 // Config specifies runtime parameters for the server.
 type Config struct {
+	Backend         string
 	SessionToken    string
 	AdminToken      string
 	SessionDays     int
@@ -813,6 +814,7 @@ func (s *Server) pollStatus() (herdr.AgentStatus, []herdr.AgentStatus, string, e
 	s.mu.RLock()
 	preferred := s.selectedPane
 	customProvider := s.statusProvider
+	backend := s.cfg.Backend
 	s.mu.RUnlock()
 
 	if customProvider != nil {
@@ -821,6 +823,10 @@ func (s *Server) pollStatus() (herdr.AgentStatus, []herdr.AgentStatus, string, e
 		if st.Waiting {
 			waiting = []herdr.AgentStatus{st}
 		}
+		return st, waiting, preferred, err
+	}
+	if backend == "tmux" {
+		st, waiting, err := herdr.GetTmuxStatus(preferred)
 		return st, waiting, preferred, err
 	}
 	st, waiting, err := herdr.GetStatusWithPanes(preferred)
@@ -1360,7 +1366,7 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			if errors.Is(err, herdr.ErrMultilineUnsupported) {
-				http.Error(w, "Multiline input requires a Herdr agent pane", http.StatusUnprocessableEntity)
+				http.Error(w, "This pane does not support multiline input", http.StatusUnprocessableEntity)
 				return
 			}
 			if errors.Is(err, errApprovalConsumed) {
