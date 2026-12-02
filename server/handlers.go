@@ -1377,6 +1377,14 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "The agent is waiting for input", http.StatusConflict)
 				return
 			}
+			if errors.Is(err, herdr.ErrSubmissionInProgress) {
+				http.Error(w, "A message is already being sent", http.StatusTooManyRequests)
+				return
+			}
+			if errors.Is(err, herdr.ErrSubmissionUnconfirmed) {
+				http.Error(w, "Codex did not confirm the submission", http.StatusGatewayTimeout)
+				return
+			}
 			http.Error(w, "Bad Gateway: failed to dispatch action", http.StatusBadGateway)
 			return
 		}

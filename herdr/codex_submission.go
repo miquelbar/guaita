@@ -1,0 +1,217 @@
+package herdr
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+// ErrSubmissionUnconfirmed indicates that the draft must be retained for review.
+var ErrSubmissionUnconfirmed = errors.New("Codex did not confirm the submission")
+
+// ErrSubmissionInProgress prevents overlapping browser submissions to the same pane.
+var ErrSubmissionInProgress = errors.New("a message is already being sent to this pane")
+
+const (
+	codexPasteSettle         = 220 * time.Millisecond
+	codexConfirmationTimeout = 3 * time.Second
+)
+
+var codexSubmissions sync.Map
+
+type codexSubmissionFrame struct {
+	hasComposer bool
+	draft       string
+	accepted    int
+}
+
+func codexSubmissionFooter(line string) bool {
+	if !strings.HasPrefix(line, "  ") {
+		return false
+	}
+	model, context, ok := strings.Cut(strings.TrimSpace(line), " · ")
+	model = strings.ToLower(model)
+	return ok && model != "" && (strings.HasPrefix(model, "gpt-") || strings.HasPrefix(model, "codex") ||
+		strings.HasPrefix(context, "/") || strings.HasPrefix(context, "~/"))
+}
+
+func codexSubmissionText(lines []string, start, end int, first, indent string) string {
+	var body strings.Builder
+	body.WriteString(strings.TrimPrefix(lines[start], first))
+	for _, line := range lines[start+1 : end] {
+		if strings.TrimSpace(line) == "" {
+			body.WriteByte('\n')
+			continue
+		}
+		if !strings.HasPrefix(line, indent) || strings.HasPrefix(strings.TrimSpace(line), "↳ ") ||
+			strings.HasPrefix(strings.TrimSpace(line), "⇧← ") {
+			break
+		}
+		body.WriteByte('\n')
+		body.WriteString(strings.TrimPrefix(line, indent))
+	}
+	return strings.Trim(body.String(), "\n")
+}
+
+func normalizedSubmission(value string) string {
+	return strings.Join(strings.Fields(value), " ")
+}
+
+func observeCodexSubmission(output, message string) codexSubmissionFrame {
+	lines := strings.Split(strings.ReplaceAll(output, "\r\n", "\n"), "\n")
+	footer := -1
+	for i := len(lines) - 1; i >= max(0, len(lines)-12); i-- {
+		if codexSubmissionFooter(lines[i]) {
+			footer = i
+			break
+		}
+	}
+	if footer < 0 {
+		return codexSubmissionFrame{}
+	}
+	composer := -1
+	for i := footer - 1; i >= 0; i-- {
+		if strings.HasPrefix(lines[i], "› ") || strings.TrimSpace(lines[i]) == "›" {
+			composer = i
+			break
+		}
+		if line := lines[i]; strings.TrimSpace(line) != "" && !strings.HasPrefix(line, "  ") {
+			break
+		}
+	}
+	if composer < 0 {
+		return codexSubmissionFrame{}
+	}
+	frame := codexSubmissionFrame{
+		hasComposer: true,
+		draft:       codexSubmissionText(lines, composer, footer, "› ", "  "),
+	}
+	expected := normalizedSubmission(message)
+	queued := false
+	for i, line := range lines[:composer] {
+		switch {
+		case strings.TrimLeft(line, "•● ") == "Queued follow-up inputs":
+			queued = true
+		case strings.HasPrefix(line, "› "):
+			queued = false
+			if normalizedSubmission(codexSubmissionText(lines, i, composer, "› ", "  ")) == expected {
+				frame.accepted++
+			}
+		case queued && strings.HasPrefix(line, "  ↳ "):
+			if normalizedSubmission(codexSubmissionText(lines, i, composer, "  ↳ ", "    ")) == expected {
+				frame.accepted++
+			}
+		case strings.HasPrefix(line, "• "), strings.HasPrefix(line, "● "), strings.HasPrefix(strings.TrimSpace(line), "⇧← "):
+			queued = false
+		}
+	}
+	return frame
+}
+
+func codexSubmittedItems(ref NativeSession, message string) map[string]bool {
+	if ref.Value == "" {
+		return nil
+	}
+	items, ok := readNativeActivity(ref)
+	if !ok {
+		return nil
+	}
+	matching := make(map[string]bool)
+	for _, item := range items {
+		if item.Role == "user" && strings.TrimSpace(item.Text) == strings.TrimSpace(message) {
+			matching[item.ID] = true
+		}
+	}
+	return matching
+}
+
+func enterCodexDraft(bin, paneID string) error {
+	out, err := execCommand(bin, "agent", "get", paneID).Output()
+	if err != nil {
+		return ErrSubmissionUnconfirmed
+	}
+	var reply agentStatusReply
+	if json.Unmarshal(out, &reply) != nil || !strings.EqualFold(reply.Result.Agent.Name, "codex") {
+		return ErrSubmissionUnconfirmed
+	}
+	switch reply.Result.Agent.Status {
+	case "idle", "done", "working", "unknown":
+		return execCommand(bin, "agent", "send-keys", paneID, "enter").Run()
+	case "blocked":
+		return ErrAgentBlocked
+	default:
+		return ErrSubmissionUnconfirmed
+	}
+}
+
+type agentStatusReply struct {
+	Result struct {
+		Agent struct {
+			Name   string `json:"agent"`
+			Status string `json:"agent_status"`
+		} `json:"agent"`
+	} `json:"result"`
+}
+
+func sendCodexMessage(bin, paneID, message string, ref NativeSession) error {
+	if _, occupied := codexSubmissions.LoadOrStore(paneID, struct{}{}); occupied {
+		return ErrSubmissionInProgress
+	}
+	defer codexSubmissions.Delete(paneID)
+
+	read := func() codexSubmissionFrame {
+		// Read a passive pane snapshot. The agent read operation can refuse scrollback while Codex is busy.
+		out, err := execCommand(bin, "pane", "read", paneID, "--source", "recent-unwrapped", "--format", "ansi", "--lines", "120").Output()
+		if err != nil {
+			return codexSubmissionFrame{}
+		}
+		return observeCodexSubmission(string(terminalEscapes.ReplaceAll(out, nil)), message)
+	}
+	before := read()
+	originalItems := codexSubmittedItems(ref, message)
+	exact := strings.Trim(message, "\n")
+	pastePlaceholder := fmt.Sprintf("[Pasted Content %d chars]", utf8.RuneCountInString(message))
+	if before.hasComposer && before.draft == pastePlaceholder {
+		return ErrSubmissionUnconfirmed
+	}
+
+	retried := false
+	if before.hasComposer && before.draft == exact && before.draft != "Ask Codex to do anything" {
+		if err := enterCodexDraft(bin, paneID); err != nil {
+			return err
+		}
+		retried = true
+	} else if err := sendHerdrAgentMessage(bin, paneID, message, "codex"); err != nil {
+		return err
+	}
+
+	start := time.Now()
+	nextNative := start
+	for time.Since(start) < codexConfirmationTimeout {
+		time.Sleep(110 * time.Millisecond)
+		frame := read()
+		if before.hasComposer && frame.hasComposer && frame.accepted > before.accepted {
+			return nil
+		}
+		if originalItems != nil && time.Now().After(nextNative) {
+			for id := range codexSubmittedItems(ref, message) {
+				if !originalItems[id] {
+					return nil
+				}
+			}
+			nextNative = time.Now().Add(400 * time.Millisecond)
+		}
+		if !retried && time.Since(start) >= codexPasteSettle && before.hasComposer && frame.hasComposer &&
+			(frame.draft == exact || frame.draft == pastePlaceholder) {
+			if err := enterCodexDraft(bin, paneID); err != nil {
+				return err
+			}
+			retried = true
+		}
+	}
+	return ErrSubmissionUnconfirmed
+}

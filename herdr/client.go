@@ -55,13 +55,14 @@ type AgentStatus struct {
 }
 
 type paneMeta struct {
-	isAgent   bool
-	backend   string
-	agent     string
-	command   string
-	panePID   string
-	serverPID string
-	blocked   bool
+	isAgent       bool
+	backend       string
+	agent         string
+	command       string
+	panePID       string
+	serverPID     string
+	blocked       bool
+	nativeSession NativeSession
 }
 
 // ErrMultilineUnsupported indicates that a pane cannot safely submit multiline input.
@@ -905,6 +906,10 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 	lastActiveIsAgent = selectedMeta.isAgent
 	activeBackend = "herdr"
 	for k, v := range metaMap {
+		v.nativeSession = nativeSessions[k]
+		if k == selected.PaneID {
+			v.nativeSession = native
+		}
 		knownPanes[k] = v
 	}
 	activePaneMu.Unlock()
@@ -1010,23 +1015,10 @@ func SendMessageToPane(paneID, message string) error {
 	}
 	if meta.backend == "herdr" && meta.isAgent {
 		bin := FindHerdrBinary()
-		// Herdr writes a bracketed paste and Enter as one submission.
-		if _, err := execCommand(bin, "agent", "prompt", paneID, message).Output(); err != nil {
-			var exit *exec.ExitError
-			var reply struct {
-				Error struct{ Code string } `json:"error"`
-			}
-			if !errors.As(err, &exit) || json.Unmarshal(exit.Stderr, &reply) != nil || reply.Error.Code != "agent_blocked" {
-				return err
-			}
-			// A plain write-in prompt still accepts direct text. Leave structured choices to their own controls.
-			waiting, kind, prompt, options := analyzePanePrompt(readPane(bin, paneID), meta.agent, "blocked", true)
-			if !waiting || kind != "question" || len(options) != 0 || !IsExplicitInputPrompt(prompt) {
-				return ErrAgentBlocked
-			}
-			return execCommand(bin, "pane", "run", paneID, message).Run()
+		if strings.EqualFold(meta.agent, "codex") {
+			return sendCodexMessage(bin, paneID, message, meta.nativeSession)
 		}
-		return nil
+		return sendHerdrAgentMessage(bin, paneID, message, meta.agent)
 	}
 	if meta.backend == "tmux" {
 		return sendTmuxMessage(paneID, message, meta)
@@ -1039,6 +1031,26 @@ func SendMessageToPane(paneID, message string) error {
 		return err
 	}
 	return execCommand(bin, "pane", "send-keys", paneID, "enter").Run()
+}
+
+func sendHerdrAgentMessage(bin, paneID, message, agent string) error {
+	// Herdr writes a bracketed paste and Enter as one submission.
+	if _, err := execCommand(bin, "agent", "prompt", paneID, message).Output(); err != nil {
+		var exit *exec.ExitError
+		var reply struct {
+			Error struct{ Code string } `json:"error"`
+		}
+		if !errors.As(err, &exit) || json.Unmarshal(exit.Stderr, &reply) != nil || reply.Error.Code != "agent_blocked" {
+			return err
+		}
+		// A plain write-in prompt accepts direct text. Structured choices use their own reviewed actions.
+		waiting, kind, prompt, options := analyzePanePrompt(readPane(bin, paneID), agent, "blocked", true)
+		if !waiting || kind != "question" || len(options) != 0 || !IsExplicitInputPrompt(prompt) {
+			return ErrAgentBlocked
+		}
+		return execCommand(bin, "pane", "run", paneID, message).Run()
+	}
+	return nil
 }
 
 // WatchAgentBlocked listens on `herdr agent wait <pane> --until blocked` for instant event-driven notifications.

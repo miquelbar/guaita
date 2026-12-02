@@ -1289,6 +1289,8 @@ const workspaceScript = `
         const status = document.getElementById(feedback);
         const sendButton = form.querySelector('button[type="submit"]');
         const drafts = new Map();
+        const draftsToReview = new Map();
+        const reviewSubmission = 'Codex did not confirm the send. Check Terminal before resending. Your draft is still here.';
         const createForm = panel.querySelector('.session-create');
         const agent = createForm.elements.namedItem('agent');
         const createButton = createForm.querySelector('button');
@@ -1307,6 +1309,7 @@ const workspaceScript = `
         let listSignature = '';
         let connected = false;
         let activeQuestion = '';
+        let confirmsSubmission = false;
 
         function report(message, error = false) {
             status.textContent = message;
@@ -1315,7 +1318,7 @@ const workspaceScript = `
 
         function updateSendButton() {
             sendButton.disabled = !connected || !active || Boolean(activeQuestion) || pendingSelection !== null ||
-                sending || changingSessions || !input.value.trim();
+                sending || changingSessions || !input.value.trim() || draftsToReview.get(active)?.text === input.value;
             agent.disabled = createButton.disabled = !connected || !herdrAvailable || !agent.value ||
                 loadingAgents || changingSessions || pendingSelection !== null;
             for (const close of list.querySelectorAll('.session-close')) {
@@ -1488,6 +1491,7 @@ const workspaceScript = `
                     }
                 } else {
                     drafts.delete(params.pane_id);
+                    draftsToReview.delete(params.pane_id);
                     if (sourcePane === params.pane_id) sourcePane = '';
                     reportOperation('Session closed');
                     list.querySelector('[aria-current="true"], button')?.focus();
@@ -1541,6 +1545,10 @@ const workspaceScript = `
 
         async function send(action, composer = false, label = '', questionID = '') {
             if (!action.trim()) return;
+            if (composer && draftsToReview.get(active)?.text === action) {
+                report(reviewSubmission, true);
+                return;
+            }
             if (sending) {
                 if (openingQuestion && questionID && questionID === activeQuestion &&
                     questionID !== openingQuestion && action !== 'open') {
@@ -1558,6 +1566,7 @@ const workspaceScript = `
                 return;
             }
             const target = active;
+            const confirm = confirmsSubmission;
             const params = new URLSearchParams({ action, pane_id: target });
             if (questionID) params.set('question_id', questionID);
             if (composer) params.set('message', '1');
@@ -1570,17 +1579,20 @@ const workspaceScript = `
                 const at = new Date();
                 const response = await fetch('/action', { method: 'POST', body: params });
                 if (!response.ok) {
+                    if (composer && response.status === 504) draftsToReview.set(target, { text: action, at });
                     const messages = {
                         400: 'Message is invalid or too long.',
                         409: questionID ? 'This question changed. Check Activity for the current options.' :
                             composer ? 'The agent needs input. Review Activity or Terminal.' : 'This request was already handled.',
                         412: 'Read the entire option in Codex before choosing it.',
                         422: 'This pane is not ready for multiline input. Check the agent in Terminal.',
-                        504: 'The agent did not advance. Check the active question and try again.'
+                        429: 'A message is already being sent to this session.',
+                        504: composer ? reviewSubmission : 'The agent did not advance. Check the active question and try again.'
                     };
                     throw new Error(messages[response.status] || 'The agent did not accept the message.');
                 }
                 if (composer && drafts.get(target) === action) {
+                    draftsToReview.delete(target);
                     drafts.delete(target);
                     if (active === target) {
                         input.value = '';
@@ -1592,7 +1604,7 @@ const workspaceScript = `
                 }
                 if (active === target && pendingSelection === null) {
                     report(questionID && action === 'open' ? (activeQuestion === questionID ? 'Opening question…' : '') :
-                        composer ? 'Sent to terminal' : 'Sent');
+                        composer && confirm ? 'Accepted by Codex' : composer ? 'Sent to terminal' : 'Sent');
                 }
                 if (onSuccess) onSuccess();
             } catch (error) {
@@ -1646,7 +1658,10 @@ const workspaceScript = `
                     for (const row of activity.querySelectorAll('[data-message-pane]')) {
                         row.hidden = row.dataset.messagePane !== active;
                     }
-                    if (pendingSelection === null) report('');
+                    if (pendingSelection === null) {
+                        const review = draftsToReview.get(active)?.text === input.value;
+                        report(review ? reviewSubmission : '', review);
+                    }
                     onSessionChange();
                 }
                 if (pendingSelection !== null && selected === pendingSelection && (selected === '' || active === selected)) {
@@ -1659,6 +1674,18 @@ const workspaceScript = `
                 }
                 const panes = data.panes || [];
                 const activeSession = panes.find(pane => pane.pane_id === active);
+                confirmsSubmission = Boolean(data.codex_activity && activeSession?.backend === 'herdr');
+                const review = draftsToReview.get(active);
+                if (review && data.activity?.messages?.some(item => item.role === 'user' &&
+                    item.text.trim() === review.text.trim() && Date.parse(item.timestamp) >= review.at.getTime())) {
+                    draftsToReview.delete(active);
+                    if (input.value === review.text) {
+                        drafts.delete(active);
+                        input.value = '';
+                        resizeDraft();
+                        report('Accepted by Codex');
+                    }
+                }
                 sourcePane = activeSession?.backend === 'herdr' ? active : '';
                 herdrAvailable = panes.some(pane => pane.backend === 'herdr') || (data.herdr_online && !panes.length);
                 renderList(panes);
