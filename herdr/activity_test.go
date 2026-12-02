@@ -102,11 +102,16 @@ func TestVibeActivityUpdatesAStableMessage(t *testing.T) {
 }
 
 func TestCurrentCodexActivityUsesPublicConversationItems(t *testing.T) {
-	items := parseActivityLines("codex", []byte(`{"type":"event_msg","payload":{"type":"user_message","message":"Legacy duplicate."}}
+	items := parseActivityLines("codex", []byte(`{"type":"event_msg","payload":{"type":"agent_message","message":"An older reply."}}
+{"type":"event_msg","payload":{"type":"user_message","message":"Check the example."}}
 {"type":"event_msg","timestamp":"2026-01-02T13:14:00Z","payload":{"type":"item_completed","item":{"id":"u","type":"UserMessage","content":[{"type":"text","text":"Check the example."},{"type":"local_image","path":"/fixture/attachment.png"}]}}}
 {"type":"event_msg","payload":{"type":"item_completed","item":{"id":"hidden","type":"HookPrompt","content":[{"type":"text","text":"Hook output."}]}}}
-{"type":"event_msg","timestamp":"2026-01-02T13:15:00Z","payload":{"type":"item_completed","item":{"id":"a","type":"AgentMessage","content":[{"type":"Text","text":"The example passed."}]}}}`), 0)
-	if len(items) != 2 || items[0].ID != "u" || items[0].Text != "Check the example." || items[1].ID != "a" {
+{"type":"event_msg","timestamp":"2026-01-02T13:15:00Z","payload":{"type":"item_completed","item":{"id":"a","type":"AgentMessage","content":[{"type":"Text","text":"The example passed.\n\n    details\n"}]}}}
+{"type":"event_msg","payload":{"type":"agent_message","message":"The example passed.\n\n    details"}}
+{"type":"event_msg","payload":{"type":"agent_message","message":"The example passed.\n\n    details"}}`), 0)
+	if len(items) != 4 || items[0].Text != "An older reply." || items[1].ID != "u" ||
+		items[2].ID != "a" || items[2].Text != "The example passed.\n\n    details\n" ||
+		items[3].Text != "The example passed.\n\n    details" {
 		t.Fatalf("unexpected public messages: %+v", items)
 	}
 }

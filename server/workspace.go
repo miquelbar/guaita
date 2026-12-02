@@ -14,6 +14,15 @@ const conversationStatusHTML = `<div class="conversation-empty" data-state="conn
 const sessionsIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 4v16M13 9h4m-4 6h4"/></svg>`
 const activityIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l1.2-3.2a7.5 7.5 0 1 1 13.8-4.3Z"/><path d="M9 10h7m-7 4h4"/></svg>`
 const terminalIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="3"/><path d="m7.5 9 3 3-3 3m5.5 0h3.5"/></svg>`
+const sessionControls = `
+<form class="session-create">
+    <select name="agent" aria-label="Agent for new session" disabled>
+        <option value="">Loading agents…</option>
+    </select>
+    <button type="submit" disabled>New session</button>
+</form>
+<p class="session-operation-status" role="status"></p>`
+
 const sessionStateIcon = `<svg viewBox="0 0 10 10" aria-hidden="true"><circle cx="5" cy="5" r="3.5"/></svg>`
 
 const workspaceCSS = `
@@ -105,6 +114,35 @@ const workspaceCSS = `
         .telegram-toggle input:checked::before { justify-self: end; background: var(--accent); }
         .telegram-toggle input:disabled { opacity: 0.6; cursor: default; }
         .telegram-toggle input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+        .session-create, .session-row {
+            display: flex;
+            gap: 6px;
+            align-items: center;
+        }
+        .session-create { padding-inline: 8px; }
+        .session-create select, .session-create button {
+            min-height: 38px;
+            min-width: 0;
+            border: 1px solid var(--surface-border);
+            border-radius: 8px;
+            padding: 5px 8px;
+            color: var(--text);
+            background: var(--surface);
+            font: inherit;
+            font-size: 0.81rem;
+        }
+        .session-create select { flex: 1; }
+        .session-create button { color: var(--accent); cursor: pointer; }
+        .session-create :disabled, .session-close:disabled { opacity: 0.55; cursor: default; }
+        .session-operation-status {
+            margin: 0 8px;
+            color: var(--text-dim);
+            font-size: 0.81rem;
+        }
+        .session-operation-status:empty { display: none; }
+        .session-operation-status[data-error="true"] { color: #fca5a5; }
+        .session-row .session-choice { flex: 1; min-width: 0; }
+        .session-row .session-close { flex: 0 0 36px; width: 36px; height: 38px; }
         .session-preferences {
             flex-shrink: 0;
             margin-top: 8px;
@@ -304,9 +342,19 @@ const workspaceCSS = `
             max-width: 100%%;
         }
         .has-table .conversation-text { container-type: inline-size; }
-        .conversation-text > :is(p, h3) { margin: 0; }
-        .conversation-text > h3 { font-size: 1em; font-weight: 650; }
-        .has-table .conversation-text > * + * { margin-top: 0.8rem; }
+        .conversation-text > * { margin: 0; }
+        .conversation-text > * + * { margin-top: 0.65rem; }
+        .conversation-text > :is(h1, h2, h3, h4, h5, h6) { font-size: 1em; font-weight: 700; }
+        .conversation-text > :is(ul, ol) { padding-inline-start: 1.4em; }
+        .conversation-text code { font: 0.9em var(--mono, monospace); background: var(--surface); }
+        .conversation-text > pre {
+            padding: 8px 10px;
+            overflow-x: auto;
+            white-space: pre;
+            border: 1px solid var(--surface-border);
+            border-radius: 6px;
+            background: var(--surface);
+        }
         .conversation-table {
             width: 100%%;
             table-layout: fixed;
@@ -408,6 +456,8 @@ const workspaceCSS = `
             max-height: min(8rem, 23dvh);
             overflow-y: auto;
             resize: none;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
             font: inherit;
             line-height: 1.35;
             caret-color: var(--accent);
@@ -453,7 +503,7 @@ const workspaceScript = `
         element.dataset.state = state;
     }
 
-    function codexMessages(output) {
+    function codexMessages(output, logicalLines = false) {
         const lines = terminalLines(output);
         const draftFooter = /^(?:(?:gpt-|codex)\S*[^·]*·|←\s+for agents\b)/i;
         const status = /^(?:[•●]\s+)?(?:Queued follow-up inputs|Working \(|Worked for |Searched |Ran |Edited |Explored |Planning |Called |Reconnecting|Conversation compacted)/;
@@ -492,12 +542,12 @@ const workspaceScript = `
                 messages.pop();
                 current = null;
             } else if (!body) {
-                if (current?.role === 'user') current = null;
+                if (!logicalLines && current?.role === 'user') current = null;
                 blank = true;
             } else if (/^\+\s+(?:show details|\d+ lines?\b)/i.test(body)) {
                 current = null;
             } else if (current && /^ {2,}\S/.test(line) && !draftFooter.test(body) &&
-                (current.role === 'agent' || (/^ {2}\S/.test(line) && previousWidth >= Math.max(24, width - 16)))) {
+                (current.role === 'agent' || logicalLines || (/^ {2}\S/.test(line) && previousWidth >= Math.max(24, width - 16)))) {
                 current.text += (blank ? '\n\n' : '\n') + line.slice(2).trimEnd();
                 previousWidth = line.trimEnd().length;
                 blank = false;
@@ -506,6 +556,22 @@ const workspaceScript = `
             }
         }
         return messages;
+    }
+
+    function reconcileCapture(previous, captured, nextID) {
+        const ids = new Map();
+        for (const item of previous) {
+            const key = JSON.stringify([item.role, item.text]);
+            if (!ids.has(key)) ids.set(key, []);
+            ids.get(key).push(item.id);
+        }
+        const result = [];
+        for (let i = captured.length - 1; i >= 0; i--) {
+            const item = captured[i];
+            const key = JSON.stringify([item.role, item.text]);
+            result.push({ ...item, id: ids.get(key)?.pop() || nextID() });
+        }
+        return result.reverse();
     }
 
     function updatePromptOptions(container, data, createButton) {
@@ -628,38 +694,104 @@ const workspaceScript = `
         return table;
     }
 
+    function renderInlineMarkdown(node, text) {
+        const part = /\x60([^\x60\n]+)\x60|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\*([^*\n]+)\*|\[([^\]\n]+)\]\((https?:\/\/[^\s]+?)\)/gi;
+        let offset = 0;
+        const appendText = value => {
+            const span = document.createElement('span');
+            renderConversationText(span, value);
+            node.append(...span.childNodes);
+        };
+        for (const match of text.matchAll(part)) {
+            appendText(text.slice(offset, match.index));
+            let element;
+            if (match[6]) {
+                element = document.createElement('a');
+                element.href = match[6];
+                element.target = '_blank';
+                element.rel = 'noopener noreferrer';
+                element.textContent = match[5];
+            } else {
+                element = document.createElement(match[1] ? 'code' : match[4] ? 'em' : 'strong');
+                element.textContent = match[1] || match[2] || match[3] || match[4];
+            }
+            node.appendChild(element);
+            offset = match.index + match[0].length;
+        }
+        appendText(text.slice(offset));
+    }
+
     function renderObservedReply(container, text) {
         const lines = terminalLines(text);
-        const blocks = [];
-        let textStart = 0;
+        const fragment = document.createDocumentFragment();
+        const listItem = /^ {0,3}(?:([-+*])|(\d+)[.)])\s+(.+)$/;
+        const fence = /^ {0,3}(\x60{3,}|~{3,})\s*([^\s\x60~]*)\s*$/;
+        let hasTable = false;
+        let paragraph = [];
+        const flush = () => {
+            if (!paragraph.length) return;
+            const node = document.createElement('p');
+            renderInlineMarkdown(node, paragraph.join('\n'));
+            fragment.appendChild(node);
+            paragraph = [];
+        };
         for (let index = 0; index < lines.length; index++) {
+            const line = lines[index];
+            const opening = fence.exec(line);
+            const heading = /^ {0,3}(#{1,6}) (.+)$/.exec(line);
             const table = readTerminalTable(lines, index);
-            if (!table) continue;
-            blocks.push(lines.slice(textStart, index).join('\n'), table);
-            textStart = table.end;
-            index = table.end - 1;
-        }
-        container.parentElement.classList.toggle('has-table', blocks.length > 0);
-        if (!blocks.length) {
-            renderConversationText(container, text);
-            return;
-        }
-        blocks.push(lines.slice(textStart).join('\n'));
-        container.replaceChildren();
-        for (const block of blocks) {
-            if (typeof block !== 'string') {
-                container.appendChild(renderTerminalTable(block));
-                continue;
+            const first = listItem.exec(line);
+            if (!line.trim()) {
+                flush();
+            } else if (opening) {
+                flush();
+                const body = [];
+                const marker = opening[1];
+                while (index + 1 < lines.length) {
+                    const next = lines[++index];
+                    const closing = fence.exec(next);
+                    if (closing && !closing[2] && closing[1][0] === marker[0] && closing[1].length >= marker.length) break;
+                    body.push(next);
+                }
+                const pre = document.createElement('pre');
+                const code = document.createElement('code');
+                code.textContent = body.join('\n');
+                pre.appendChild(code);
+                fragment.appendChild(pre);
+            } else if (table) {
+                flush();
+                fragment.appendChild(renderTerminalTable(table));
+                hasTable = true;
+                index = table.end - 1;
+            } else if (heading) {
+                flush();
+                const node = document.createElement('h' + heading[1].length);
+                renderInlineMarkdown(node, heading[2]);
+                fragment.appendChild(node);
+            } else if (first) {
+                flush();
+                const list = document.createElement(first[2] ? 'ol' : 'ul');
+                if (first[2]) list.start = Number(first[2]);
+                for (; index < lines.length; index++) {
+                    const item = listItem.exec(lines[index]);
+                    if (!item || Boolean(item[2]) !== Boolean(first[2])) break;
+                    const entry = document.createElement('li');
+                    const body = [item[3]];
+                    while (index + 1 < lines.length && /^ {2,}\S/.test(lines[index + 1]) && !listItem.test(lines[index + 1])) {
+                        body.push(lines[++index].slice(2));
+                    }
+                    renderInlineMarkdown(entry, body.join('\n'));
+                    list.appendChild(entry);
+                }
+                fragment.appendChild(list);
+                index--;
+            } else {
+                paragraph.push(line);
             }
-            for (const paragraph of block.trim().split(/\n\s*\n/)) {
-                if (!paragraph) continue;
-                const heading = /^#{1,6} (.+)$/.exec(paragraph);
-                const node = document.createElement(heading ? 'h3' : 'p');
-                const structured = /(?:^|\n)(?:\s|[-*•>] |\d+\. )/.test(paragraph);
-                renderConversationText(node, heading ? heading[1] : structured ? paragraph : paragraph.replace(/\n/g, ' '));
-                container.appendChild(node);
-            }
         }
+        flush();
+        container.parentElement.classList.toggle('has-table', hasTable);
+        container.replaceChildren(fragment);
     }
 
     function scrollToLatestMessage(container, message) {
@@ -725,7 +857,8 @@ const workspaceScript = `
         const pendingByPane = new Map();
         const observedByPane = new Map();
         const activityByPane = new Map();
-        const mirroredSends = new Map();
+        const recentByPane = new Map();
+        let captureID = 0;
         const empty = container.querySelector('.conversation-empty');
         const emptyStatus = empty.querySelector('.conversation-status');
         const emptyHint = empty.querySelector('.conversation-hint');
@@ -743,10 +876,15 @@ const workspaceScript = `
             return text.trim().replace(/\s+/g, ' ');
         }
 
+        function matchesEcho(observed, sent, captured) {
+            if (echoText(observed) === echoText(sent)) return true;
+            return captured && observed.trim() === '[Pasted Content ' + Array.from(sent).length + ' chars]';
+        }
+
         function recentSends(pane, at) {
-            const recent = (mirroredSends.get(pane) || []).filter(item => at - item.at <= 60000);
-            if (recent.length) mirroredSends.set(pane, recent);
-            else mirroredSends.delete(pane);
+            const recent = (recentByPane.get(pane) || []).filter(item => at - item.at <= 60000);
+            if (recent.length) recentByPane.set(pane, recent);
+            else recentByPane.delete(pane);
             return recent;
         }
 
@@ -812,7 +950,7 @@ const workspaceScript = `
                         if (row.dataset.messagePane === activePane) row.remove();
                     }
                     pendingByPane.delete(activePane);
-                    mirroredSends.delete(activePane);
+                    recentByPane.delete(activePane);
                     markLiveQuestion(null);
                 }
                 observedByPane.delete(activePane);
@@ -828,7 +966,7 @@ const workspaceScript = `
             });
         }
 
-        function receiveNativeMessages(messages) {
+        function receiveConversationMessages(messages, captured = false) {
             const previous = new Map((observedByPane.get(activePane) || []).map(item => [item.id, item]));
             const seenAt = new Date();
             const recent = recentSends(activePane, seenAt);
@@ -852,12 +990,12 @@ const workspaceScript = `
                     observed.push(existing);
                     continue;
                 }
-                const sentIndex = item.role === 'user' ? recent.findIndex(send => send.text === echoText(item.text) &&
+                const sentIndex = item.role === 'user' ? recent.findIndex(send => matchesEcho(item.text, send.text, captured) &&
                     (!originalTime || originalTime >= send.at - 2000)) : -1;
                 const send = sentIndex === -1 ? null : recent.splice(sentIndex, 1)[0];
                 send?.message?.remove();
                 const stamp = originalTime || send?.at;
-                const message = append(activePane, item.role, item.role === 'user' ? 'You' : 'Agent', item.text, {
+                const message = append(activePane, item.role, item.role === 'user' ? 'You' : 'Agent', captured && send ? send.text : item.text, {
                     at: stamp || seenAt,
                     sent: Boolean(stamp),
                     observed: true
@@ -865,6 +1003,15 @@ const workspaceScript = `
                 observed.push({ ...item, message, seenAt, originalTime, sentAt: send?.at });
             }
             for (const item of previous.values()) item.message.remove();
+            const pending = pendingByPane.get(activePane)?.message;
+            let before = pending || null;
+            for (let i = observed.length - 1; i >= 0; i--) {
+                const message = observed[i].message;
+                if (before && (message.compareDocumentPosition(before) & Node.DOCUMENT_POSITION_PRECEDING)) {
+                    container.insertBefore(message, before);
+                }
+                before = message;
+            }
             observedByPane.set(activePane, observed);
         }
 
@@ -872,49 +1019,14 @@ const workspaceScript = `
             if (!activePane) return;
             syncActivitySession(data);
             if (Array.isArray(data.activity?.messages)) {
-                receiveNativeMessages(data.activity.messages);
+                receiveConversationMessages(data.activity.messages);
                 return;
             }
             if (!data.codex_activity || activityByPane.get(activePane)?.native) return;
-            const next = codexMessages(data.output);
-            if (!next.length) return;
-            const observed = observedByPane.get(activePane) || [];
-            const same = (a, b) => a.role === b.role && a.text === b.text;
-            let overlap = Math.min(observed.length, next.length);
-            while (overlap && !next.slice(0, overlap).every((item, i) => {
-                const previous = observed[observed.length - overlap + i];
-                return same(item, previous) || (i === overlap - 1 && item.role === 'agent' &&
-                    previous.role === item.role && item.text.startsWith(previous.text));
-            })) overlap--;
-            if (!overlap) {
-                // A shorter snapshot may expose an earlier part of the same conversation.
-                const anchor = next.findLastIndex(item => observed.some(previous => same(item, previous)));
-                if (anchor >= 0) overlap = anchor + 1;
-            }
-            if (overlap && observed.length && observed.at(-1).role === 'agent' &&
-                !same(next[overlap - 1], observed.at(-1)) &&
-                next[overlap - 1].role === 'agent' && next[overlap - 1].text.startsWith(observed.at(-1).text)) {
-                const last = observed.at(-1);
-                last.text = next[overlap - 1].text;
-                renderObservedReply(last.message.querySelector('.conversation-text'), last.text);
-            }
-            const seenAt = new Date();
-            const recent = recentSends(activePane, seenAt);
-            const additions = next.slice(overlap).map(item => {
-                const sentIndex = item.role === 'user' ? recent.findIndex(send => send.text === echoText(item.text)) : -1;
-                const sent = sentIndex === -1 ? null : recent.splice(sentIndex, 1)[0];
-                sent?.message?.remove();
-                const sentAt = sent?.at;
-                const message = append(activePane, item.role, item.role === 'user' ? 'You' : 'Agent', item.text, {
-                    at: sentAt || seenAt,
-                    sent: Boolean(sentAt),
-                    observed: true
-                });
-                return { ...item, message, seenAt, sentAt };
-            });
-            const merged = observed.concat(additions);
-            for (const item of merged.splice(0, Math.max(0, merged.length - 150))) item.message.remove();
-            observedByPane.set(activePane, merged);
+            const next = codexMessages(data.conversation_capture || data.output, Boolean(data.conversation_capture)).slice(-150);
+            const previous = observedByPane.get(activePane) || [];
+            if (!next.length && previous.length) return;
+            receiveConversationMessages(reconcileCapture(previous, next, () => 'capture-' + ++captureID), true);
         }
 
         return {
@@ -993,30 +1105,25 @@ const workspaceScript = `
                     return pending.message;
                 }
             },
-            sent(text, pane, { questionID, at, mirrored, composer }) {
+            sent(text, pane, { questionID, at, composer }) {
                 if (composer) {
                     // A terminal echo may arrive before the action response.
-                    const normalized = echoText(text);
                     const echo = observedByPane.get(pane)?.find(item => item.role === 'user' &&
                         !item.sentAt && item.seenAt >= at && (!item.originalTime || item.originalTime >= at - 2000) &&
-                        echoText(item.text) === normalized);
+                        matchesEcho(item.text, text, !activityByPane.get(pane)?.native));
                     if (echo) {
                         echo.sentAt = at;
+                        if (!activityByPane.get(pane)?.native) renderConversationText(echo.message.querySelector('.conversation-text'), text);
                         if (!echo.originalTime) setConversationTime(echo.message.querySelector('time'), at, true);
                         return;
                     }
-                    if (mirrored) {
-                        const recent = recentSends(pane, at);
-                        recent.push({ text: normalized, at });
-                        mirroredSends.set(pane, recent);
-                        return;
-                    }
+
                 }
                 const message = append(pane, 'user', 'You', text, { questionID, at, sent: true });
                 if (composer) {
                     const recent = recentSends(pane, at);
-                    recent.push({ text: echoText(text), at, message });
-                    mirroredSends.set(pane, recent);
+                    recent.push({ text, at, message });
+                    recentByPane.set(pane, recent);
                 }
                 updateEmpty();
             }
@@ -1135,6 +1242,14 @@ const workspaceScript = `
         const status = document.getElementById(feedback);
         const sendButton = form.querySelector('button[type="submit"]');
         const drafts = new Map();
+        const createForm = panel.querySelector('.session-create');
+        const agent = createForm.elements.namedItem('agent');
+        const createButton = createForm.querySelector('button');
+        const operationFeedback = panel.querySelector('.session-operation-status');
+        let changingSessions = false;
+        let loadingAgents = false;
+        let herdrAvailable = false;
+        let sourcePane = '';
         let active = '';
         let selected = '';
         let pendingSelection = null;
@@ -1144,7 +1259,6 @@ const workspaceScript = `
         let queuedChoice = null;
         let listSignature = '';
         let connected = false;
-        let terminalConversation = false;
         let activeQuestion = '';
 
         function report(message, error = false) {
@@ -1153,7 +1267,13 @@ const workspaceScript = `
         }
 
         function updateSendButton() {
-            sendButton.disabled = !connected || !active || Boolean(activeQuestion) || pendingSelection !== null || sending || !input.value.trim();
+            sendButton.disabled = !connected || !active || Boolean(activeQuestion) || pendingSelection !== null ||
+                sending || changingSessions || !input.value.trim();
+            agent.disabled = createButton.disabled = !connected || !herdrAvailable || !agent.value ||
+                loadingAgents || changingSessions || pendingSelection !== null;
+            for (const close of list.querySelectorAll('.session-close')) {
+                close.disabled = !connected || changingSessions || pendingSelection !== null;
+            }
         }
 
         function setOpen(open) {
@@ -1164,7 +1284,10 @@ const workspaceScript = `
         toggleButton.addEventListener('click', () => {
             const open = !panel.classList.contains('is-open');
             setOpen(open);
-            if (open) list.querySelector('[aria-current="true"], button')?.focus();
+            if (open) {
+                loadAgentTools();
+                list.querySelector('[aria-current="true"], button')?.focus();
+            }
         });
         document.addEventListener('click', event => {
             if (!panel.contains(event.target) && !toggleButton.contains(event.target)) setOpen(false);
@@ -1199,6 +1322,7 @@ const workspaceScript = `
                     id: pane.pane_id,
                     name: pane.title || pane.agent || pane.pane_id,
                     state,
+                    closeable: pane.backend === 'herdr',
                     details: [label, pane.pane_id].join(' · ')
                 };
             });
@@ -1208,6 +1332,7 @@ const workspaceScript = `
             if (listSignature === signature) return;
             listSignature = signature;
             const focused = document.activeElement?.dataset.sessionId;
+            const focusedClose = document.activeElement?.dataset.closePane;
             const fragment = document.createDocumentFragment();
             let focusTarget;
             for (const row of rows) {
@@ -1225,7 +1350,21 @@ const workspaceScript = `
                     button.appendChild(span);
                 }
                 if (focused === row.id) focusTarget = button;
-                fragment.appendChild(button);
+                const line = document.createElement('div');
+                line.className = 'session-row';
+                line.appendChild(button);
+                if (row.closeable) {
+                    const close = document.createElement('button');
+                    close.type = 'button';
+                    close.className = 'session-icon-button session-close';
+                    close.dataset.closePane = row.id;
+                    close.title = 'Close session';
+                    close.setAttribute('aria-label', 'Close ' + row.name);
+                    close.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>';
+                    if (focusedClose === row.id) focusTarget = close;
+                    line.appendChild(close);
+                }
+                fragment.appendChild(line);
             }
             if (!sessions.length) {
                 const empty = document.createElement('div');
@@ -1234,7 +1373,9 @@ const workspaceScript = `
                 fragment.appendChild(empty);
             }
             list.replaceChildren(fragment);
-            if (focused !== undefined) (focusTarget || list.firstElementChild).focus({ preventScroll: true });
+            if (focused !== undefined || focusedClose !== undefined) {
+                (focusTarget || list.querySelector('button'))?.focus({ preventScroll: true });
+            }
         }
 
         function finishSelection(message = '', error = false) {
@@ -1245,9 +1386,90 @@ const workspaceScript = `
             updateSendButton();
         }
 
+        function reportOperation(message, error = false) {
+            operationFeedback.textContent = message;
+            operationFeedback.dataset.error = String(error);
+        }
+
+        async function loadAgentTools() {
+            if (loadingAgents || changingSessions) return;
+            loadingAgents = true;
+            updateSendButton();
+            try {
+                const response = await fetch('/api/agents');
+                if (!response.ok) throw new Error('Agent discovery failed');
+                const tools = await response.json();
+                const previous = agent.value;
+                agent.replaceChildren(...tools.map(tool => new Option(tool.name, tool.id)));
+                if (!tools.length) agent.appendChild(new Option('No supported agents installed', ''));
+                if (tools.some(tool => tool.id === previous)) agent.value = previous;
+            } catch {
+                if (!agent.value) agent.replaceChildren(new Option('Could not load agents', ''));
+            } finally {
+                loadingAgents = false;
+                updateSendButton();
+            }
+        }
+
+        async function changeSessions(action, params) {
+            if (changingSessions || !connected || pendingSelection !== null) return;
+            changingSessions = true;
+            const creating = action === 'create';
+            reportOperation(creating ? 'Starting session…' : 'Closing session…');
+            updateSendButton();
+            try {
+                const response = await fetch('/api/panes/' + action, {
+                    method: 'POST',
+                    body: new URLSearchParams(params)
+                });
+                if (creating && response.status === 422) {
+                    reportOperation('That agent is no longer installed.', true);
+                    agent.selectedOptions[0]?.remove();
+                    if (!agent.options.length) agent.appendChild(new Option('No supported agents installed', ''));
+                    return;
+                }
+                if (!response.ok) throw new Error('Session operation failed');
+                if (creating) {
+                    const result = await response.json();
+                    if (result.ready) {
+                        reportOperation('');
+                        setOpen(false);
+                        toggleButton.focus();
+                    } else {
+                        reportOperation('Session opened. Check Terminal to finish starting the agent.', true);
+                        list.querySelector('[aria-current="true"], button')?.focus();
+                    }
+                } else {
+                    drafts.delete(params.pane_id);
+                    if (sourcePane === params.pane_id) sourcePane = '';
+                    reportOperation('Session closed');
+                    list.querySelector('[aria-current="true"], button')?.focus();
+                }
+            } catch {
+                reportOperation(creating ? 'Could not start the session.' : 'Could not close the session.', true);
+            } finally {
+                changingSessions = false;
+                updateSendButton();
+            }
+        }
+
+        createForm.addEventListener('submit', event => {
+            event.preventDefault();
+            if (herdrAvailable && agent.value && !loadingAgents) {
+                changeSessions('create', { agent: agent.value, pane_id: sourcePane });
+            }
+        });
         list.addEventListener('click', async event => {
+            const close = event.target.closest('.session-close');
+            if (close) {
+                const name = close.parentElement.querySelector('.session-name').textContent;
+                if (window.confirm('Close ' + name + '? This ends the terminal session.')) {
+                    changeSessions('close', { pane_id: close.dataset.closePane });
+                }
+                return;
+            }
             const button = event.target.closest('.session-choice');
-            if (!button || pendingSelection !== null) return;
+            if (!button || pendingSelection !== null || changingSessions) return;
             const id = button.dataset.sessionId;
             if (panel.classList.contains('is-open')) {
                 setOpen(false);
@@ -1284,14 +1506,14 @@ const workspaceScript = `
                 report('Use the question controls in Activity.');
                 return;
             }
-            if (!connected || !active || pendingSelection !== null) {
+            if (!connected || !active || pendingSelection !== null || changingSessions) {
                 report(pendingSelection !== null ? 'Switching sessions…' : 'Waiting for an active session.');
                 return;
             }
             const target = active;
             const params = new URLSearchParams({ action, pane_id: target });
             if (questionID) params.set('question_id', questionID);
-            const mirrored = composer && terminalConversation;
+            if (composer) params.set('message', '1');
             if (composer && action.includes('\n')) params.set('multiline', '1');
             sending = true;
             openingQuestion = action === 'open' ? questionID : '';
@@ -1303,7 +1525,8 @@ const workspaceScript = `
                 if (!response.ok) {
                     const messages = {
                         400: 'Message is invalid or too long.',
-                        409: questionID ? 'This question changed. Check Activity for the current options.' : 'This request was already handled.',
+                        409: questionID ? 'This question changed. Check Activity for the current options.' :
+                            composer ? 'The agent needs input. Review Activity or Terminal.' : 'This request was already handled.',
                         412: 'Read the entire option in Codex before choosing it.',
                         422: 'Multiline input requires a Herdr agent session.',
                         504: 'The agent did not advance. Check the active question and try again.'
@@ -1317,8 +1540,8 @@ const workspaceScript = `
                         resizeDraft();
                     }
                 }
-                if (!questionID || action !== 'open') {
-                    onSend(composer ? action : (label || action.toUpperCase()), target, { questionID, at, mirrored, composer });
+                if ((!questionID || action !== 'open') && (composer || !['left', 'right', 'up', 'down'].includes(action))) {
+                    onSend(composer ? action : (label || action.toUpperCase()), target, { questionID, at, composer });
                 }
                 if (active === target && pendingSelection === null) {
                     report(questionID && action === 'open' ? (activeQuestion === questionID ? 'Opening question…' : '') : 'Sent');
@@ -1363,7 +1586,6 @@ const workspaceScript = `
             },
             update(data) {
                 connected = true;
-                terminalConversation = Boolean(data.codex_activity && !Array.isArray(data.activity?.messages));
                 const nextQuestion = data.question_id || (data.waiting && data.prompt_type === 'terminal_review' ? 'terminal-review' : '');
                 if (activeQuestion !== nextQuestion && status.textContent === 'Opening question…') report('');
                 activeQuestion = nextQuestion;
@@ -1387,7 +1609,11 @@ const workspaceScript = `
                     paneTitle.textContent = sessionName;
                     paneTitle.title = sessionName;
                 }
-                renderList(data.panes || []);
+                const panes = data.panes || [];
+                const activeSession = panes.find(pane => pane.pane_id === active);
+                sourcePane = activeSession?.backend === 'herdr' ? active : '';
+                herdrAvailable = panes.some(pane => pane.backend === 'herdr') || (data.herdr_online && !panes.length);
+                renderList(panes);
                 updateSendButton();
             }
         };

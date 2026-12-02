@@ -1,6 +1,7 @@
 package herdr
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"os"
@@ -63,6 +64,9 @@ type paneMeta struct {
 // ErrMultilineUnsupported indicates that a pane cannot submit multiline input through Herdr.
 var ErrMultilineUnsupported = errors.New("multiline input requires a Herdr agent pane")
 
+// ErrAgentBlocked indicates that the agent is waiting for its own prompt controls.
+var ErrAgentBlocked = errors.New("agent needs input")
+
 var terminalEscapes = regexp.MustCompile("\x1b(?:\\[[0-?]*[ -/]*[@-~]|\\][^\x07\x1b]*(?:\x07|\x1b\\\\)|[@-_])")
 
 // ReadScrollback reads the terminal buffer without moving the agent viewport.
@@ -84,6 +88,15 @@ func ReadScrollback(paneID string) (string, error) {
 	// ANSI reads are passive even when the requested history exceeds the screen height.
 	out, err := execCommand(FindHerdrBinary(), "pane", "read", paneID, "--source", "recent", "--format", "ansi", "--lines", "100000").Output()
 	return string(terminalEscapes.ReplaceAll(out, nil)), err
+}
+
+// ReadConversationCapture reads recent logical lines without changing the terminal viewport.
+func ReadConversationCapture(paneID string) string {
+	out, err := execCommand(FindHerdrBinary(), "pane", "read", paneID, "--source", "recent-unwrapped", "--lines", "400").Output()
+	if err != nil {
+		return ""
+	}
+	return string(out)
 }
 
 var (
@@ -159,6 +172,8 @@ type paneListOutput struct {
 			Focused       bool          `json:"focused"`
 			TerminalTitle string        `json:"terminal_title"`
 			TerminalID    string        `json:"terminal_id"`
+			WorkspaceID   string        `json:"workspace_id"`
+			Directory     string        `json:"cwd"`
 			NativeSession NativeSession `json:"agent_session"`
 		} `json:"panes"`
 	} `json:"result"`
@@ -915,11 +930,7 @@ func SendActionToPane(paneID, action string) error {
 	activePaneMu.RUnlock()
 
 	if strings.ContainsRune(action, '\n') {
-		if !ok || !isAgent || backend != "herdr" {
-			return ErrMultilineUnsupported
-		}
-		// Submit the text as one paste followed by Enter, including on a blocked agent.
-		return execCommand(FindHerdrBinary(), "pane", "run", paneID, "--", action).Run()
+		return SendMessageToPane(paneID, action)
 	}
 
 	cleanAction := strings.TrimSpace(action)
@@ -949,6 +960,8 @@ func SendActionToPane(paneID, action string) error {
 		return execCommand(bin, "pane", "send-keys", paneID, "enter").Run()
 	case "esc", "escape":
 		return execCommand(bin, "pane", "send-keys", paneID, "esc").Run()
+	case "left", "right", "up", "down":
+		return execCommand(bin, "pane", "send-keys", paneID, strings.ToLower(cleanAction)).Run()
 	default:
 		// Prefer native `herdr agent prompt` for AI agent panes so TUI apps submit instead of inserting a newline.
 		if isAgent {
@@ -962,6 +975,64 @@ func SendActionToPane(paneID, action string) error {
 		}
 		return execCommand(bin, "pane", "send-keys", paneID, "enter").Run()
 	}
+}
+
+// SendMessageToPane submits a literal message without interpreting it as an approval or key.
+func SendMessageToPane(paneID, message string) error {
+	activePaneMu.RLock()
+	meta, ok := knownPanes[paneID]
+	activePaneMu.RUnlock()
+	if !ok {
+		if strings.ContainsRune(message, '\n') {
+			return ErrMultilineUnsupported
+		}
+		return errors.New("unknown pane")
+	}
+	if meta.backend == "herdr" && meta.isAgent {
+		bin := FindHerdrBinary()
+		// Herdr writes a bracketed paste and Enter as one submission.
+		if _, err := execCommand(bin, "agent", "prompt", paneID, message).Output(); err != nil {
+			var exit *exec.ExitError
+			var reply struct {
+				Error struct{ Code string } `json:"error"`
+			}
+			if !errors.As(err, &exit) || json.Unmarshal(exit.Stderr, &reply) != nil || reply.Error.Code != "agent_blocked" {
+				return err
+			}
+			// A plain write-in prompt still accepts direct text. Leave structured choices to their own controls.
+			waiting, kind, prompt, options := analyzePanePrompt(readPane(bin, paneID), meta.agent, "blocked", true)
+			if !waiting || kind != "question" || len(options) != 0 || !IsExplicitInputPrompt(prompt) {
+				return ErrAgentBlocked
+			}
+			return execCommand(bin, "pane", "run", paneID, message).Run()
+		}
+		return nil
+	}
+	if strings.ContainsRune(message, '\n') {
+		return ErrMultilineUnsupported
+	}
+	if meta.backend == "tmux" {
+		tmux, err := lookPath("tmux")
+		if err != nil {
+			return err
+		}
+		buffer := "guaita-" + rand.Text()
+		load := execCommand(tmux, "load-buffer", "-b", buffer, "-")
+		load.Stdin = strings.NewReader(message)
+		if err := load.Run(); err != nil {
+			return err
+		}
+		if err := execCommand(tmux, "paste-buffer", "-d", "-b", buffer, "-t", paneID).Run(); err != nil {
+			_ = execCommand(tmux, "delete-buffer", "-b", buffer).Run()
+			return err
+		}
+		return execCommand(tmux, "send-keys", "-t", paneID, "Enter").Run()
+	}
+	bin := FindHerdrBinary()
+	if err := execCommand(bin, "pane", "send-text", paneID, message).Run(); err != nil {
+		return err
+	}
+	return execCommand(bin, "pane", "send-keys", paneID, "enter").Run()
 }
 
 // WatchAgentBlocked listens on `herdr agent wait <pane> --until blocked` for instant event-driven notifications.
@@ -1141,6 +1212,9 @@ func sendTmuxAction(paneID, cleanAction string) error {
 		return execCommand(tmuxBin, "send-keys", "-t", paneID, "Enter").Run()
 	case "esc", "escape":
 		return execCommand(tmuxBin, "send-keys", "-t", paneID, "Escape").Run()
+	case "left", "right", "up", "down":
+		direction := strings.ToLower(cleanAction)
+		return execCommand(tmuxBin, "send-keys", "-t", paneID, strings.ToUpper(direction[:1])+direction[1:]).Run()
 	default:
 		if err := execCommand(tmuxBin, "send-keys", "-t", paneID, "-l", cleanAction).Run(); err != nil {
 			return err

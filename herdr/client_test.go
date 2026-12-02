@@ -50,6 +50,18 @@ func TestHelperProcess(t *testing.T) {
 		fmt.Print("\x1b[32mOld line\x1b[0m\n\n  Current line\n")
 		return
 	}
+	if mode == "session_lifecycle" {
+		switch strings.Join(args[1:3], " ") {
+		case "pane list":
+			fmt.Print(`{"result":{"panes":[{"pane_id":"wA:p1","workspace_id":"wA","cwd":"/fixture/project"},{"pane_id":"wA:pB","workspace_id":"wA"}]}}`)
+		case "tab create":
+			fmt.Print(`{"result":{"root_pane":{"pane_id":"wA:pB"}}}`)
+		case "agent start", "pane close":
+		default:
+			os.Exit(2)
+		}
+		return
+	}
 
 	switch subCmd {
 	case "status":
@@ -393,7 +405,13 @@ func TestSendActionMultiline(t *testing.T) {
 			t.Errorf("%s: expected unsupported multiline input, got %v", pane, err)
 		}
 	}
-	if want := [][]string{{"pane", "run", "w1:p2", "--", message}}; !reflect.DeepEqual(calls, want) {
+	if err := SendMessageToPane("w1:p2", "approve"); err != nil {
+		t.Fatal(err)
+	}
+	if want := [][]string{
+		{"agent", "prompt", "w1:p2", message},
+		{"agent", "prompt", "w1:p2", "approve"},
+	}; !reflect.DeepEqual(calls, want) {
 		t.Errorf("expected one intact paste, got %q", calls)
 	}
 }

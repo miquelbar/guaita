@@ -584,6 +584,33 @@ func TestActionMultilineComposition(t *testing.T) {
 	}
 }
 
+func TestSessionMutationsRequireAuthorizedSameOriginPOST(t *testing.T) {
+	srv := New(Config{SessionToken: "pairing-test", LocalIP: "192.0.2.1"})
+	handler := srv.Routes()
+	for _, path := range []string{"/api/panes/create", "/api/panes/close"} {
+		for _, tc := range []struct {
+			method, remote, origin string
+			want                   int
+		}{
+			{http.MethodGet, "127.0.0.1:50000", "", http.StatusMethodNotAllowed},
+			{http.MethodPost, "192.0.2.2:50000", "", http.StatusUnauthorized},
+			{http.MethodPost, "127.0.0.1:50000", "http://outside.test", http.StatusForbidden},
+		} {
+			req := httptest.NewRequest(tc.method, "http://localhost:8085"+path, nil)
+			if !IsLoopback(tc.remote) {
+				req.Host = "192.0.2.1:8085"
+			}
+			req.RemoteAddr = tc.remote
+			req.Header.Set("Origin", tc.origin)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Errorf("%s %s from %s with origin %q: got %d, want %d", tc.method, path, tc.remote, tc.origin, rec.Code, tc.want)
+			}
+		}
+	}
+}
+
 func TestSecurity_ActionSanitizationAndCSPNonce(t *testing.T) {
 	var sentAction string
 	srv := New(Config{SessionToken: "csp-secret"})

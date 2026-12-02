@@ -26,6 +26,9 @@ for (const variant of variants) {
 assert.deepEqual(codexMessages('› Please compare the available versions of\n  staging and production.\n\n• I will check.' + footer), [
     {role:'user', text:'Please compare the available versions of\nstaging and production.'}, {role:'agent', text:'I will check.'}
 ]);
+assert.deepEqual(codexMessages('› First paragraph.\n\n  Second paragraph.\n\n• Understood.' + footer, true), [
+    {role:'user', text:'First paragraph.\n\nSecond paragraph.'}, {role:'agent', text:'Understood.'}
+]);
 const report = '• The next step is the private slot.\n\n' +
     '   Area                 Pending\n' +
     '  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n' +
@@ -67,6 +70,14 @@ assert.deepEqual(readTerminalTable(cells, 2), {
     end: 8
 });
 assert.equal(readTerminalTable(['Heading', '━━━━━━━━', 'ordinary text'], 0), null);
+let sequence = 0;
+const nextID = () => String(++sequence);
+const first = reconcileCapture([], codexMessages('• Previously seen.\n\n• An incomplete reply'), nextID);
+const updated = reconcileCapture(first, codexMessages('• Previously seen.\n\n• A complete reply\n  with a second line.'), nextID);
+assert.equal(updated[0].id, first[0].id);
+assert.deepEqual(updated.map(item => item.text), ['Previously seen.', 'A complete reply\nwith a second line.']);
+const repeated = reconcileCapture(updated, codexMessages('• Previously seen.\n\n• Previously seen.'), nextID);
+assert.equal(new Set(repeated.map(item => item.id)).size, 2);
 `
 	command := exec.Command(node, "-")
 	command.Stdin = strings.NewReader(script)

@@ -25,6 +25,7 @@ import (
 const (
 	maxBodyBytes      = 64 * 1024
 	maxActionBytes    = 4096
+	maxMessageBytes   = 16 * 1024
 	maxAuthFailures   = 10
 	authFailureWindow = 1 * time.Minute
 	authBlockDuration = 5 * time.Minute
@@ -337,6 +338,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/telegram/preference", s.HandleTelegramPreference)
 	mux.HandleFunc("/api/telegram/test", s.HandleTelegramTest)
 	mux.HandleFunc("/api/panes/select", s.HandleSelectPane)
+	mux.HandleFunc("/api/panes/create", s.HandleCreatePane)
+	mux.HandleFunc("/api/panes/close", s.HandleClosePane)
+	mux.HandleFunc("/api/agents", s.HandleAgentTools)
 	return securityHeadersMiddleware(s.hostValidationMiddleware(mux))
 }
 
@@ -789,6 +793,7 @@ type wsPayload struct {
 	PromptOptions []herdr.PromptOption    `json:"prompt_options,omitempty"`
 	QuestionID    string                  `json:"question_id,omitempty"`
 	CodexActivity bool                    `json:"codex_activity,omitempty"`
+	Conversation  string                  `json:"conversation_capture,omitempty"`
 	Activity      *herdr.ActivitySnapshot `json:"activity,omitempty"`
 	PaneID        string                  `json:"pane_id,omitempty"`
 	SelectedPane  string                  `json:"selected_pane,omitempty"`
@@ -1086,6 +1091,11 @@ func (s *Server) HandleStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsPayload {
 	s.maskConsumedWaiting(&status)
+	activity := s.activityReader.Snapshot(status)
+	var capture string
+	if status.CodexActivity && status.PaneID != "" && (activity == nil || activity.Messages == nil) {
+		capture = herdr.ReadConversationCapture(status.PaneID)
+	}
 	var questionID string
 	if status.Waiting && herdr.UsesQuestionAction(status.PromptType) {
 		questionID = herdr.QuestionActionID(status.PromptType, status.PromptText, status.PromptOptions)
@@ -1098,7 +1108,8 @@ func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsP
 		PromptOptions: status.PromptOptions,
 		QuestionID:    questionID,
 		CodexActivity: status.CodexActivity,
-		Activity:      s.activityReader.Snapshot(status),
+		Conversation:  capture,
+		Activity:      activity,
 		PaneID:        status.PaneID,
 		SelectedPane:  preferred,
 		Panes:         status.Panes,
@@ -1220,8 +1231,12 @@ func (s *Server) requirePostAndSameOrigin(w http.ResponseWriter, r *http.Request
 
 // sanitizeActionInput bounds action length and strips dangerous ASCII control characters
 // and preserves line breaks only for explicit multiline composition.
-func sanitizeActionInput(raw string, multiline bool) (string, bool) {
-	if len(raw) > maxActionBytes {
+func sanitizeActionInput(raw string, multiline, composer bool) (string, bool) {
+	limit := maxActionBytes
+	if composer {
+		limit = maxMessageBytes
+	}
+	if len(raw) > limit {
 		return "", false
 	}
 	if multiline {
@@ -1238,10 +1253,10 @@ func sanitizeActionInput(raw string, multiline bool) (string, bool) {
 		}
 	}
 	clean := strings.TrimSpace(b.String())
-	if clean == "" || len(clean) > maxActionBytes {
+	if clean == "" || b.Len() > limit {
 		return "", false
 	}
-	if multiline {
+	if multiline || composer {
 		return b.String(), true
 	}
 	return clean, true
@@ -1257,9 +1272,13 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
-	_ = r.ParseForm()
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Bad Request: invalid or oversized form", http.StatusBadRequest)
+		return
+	}
 	action := r.FormValue("action")
 	multiline := r.PostForm.Get("multiline") == "1"
+	composer := r.PostForm.Get("message") == "1"
 	paneID := strings.TrimSpace(r.FormValue("pane_id"))
 	if questionID := r.PostForm.Get("question_id"); questionID != "" {
 		err := herdr.SendQuestionAction(paneID, questionID, action)
@@ -1297,7 +1316,7 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if action != "" {
-		clean, ok := sanitizeActionInput(action, multiline)
+		clean, ok := sanitizeActionInput(action, multiline, composer)
 		if !ok {
 			http.Error(w, "Bad Request: invalid or oversized action", http.StatusBadRequest)
 			return
@@ -1308,16 +1327,32 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 			s.mu.RUnlock()
 		}
 		detail := clean
-		if paneID != "" {
-			detail = fmt.Sprintf("[%s] %s", paneID, clean)
+		if composer {
+			detail = "Message sent"
 		}
-		if err := s.sendCoordinatedAction(paneID, clean, false); err != nil {
+		if paneID != "" {
+			detail = fmt.Sprintf("[%s] %s", paneID, detail)
+		}
+		var err error
+		switch {
+		case composer:
+			err = herdr.SendMessageToPane(paneID, clean)
+		case clean == "left" || clean == "right" || clean == "up" || clean == "down":
+			err = s.sendPaneAction(paneID, clean)
+		default:
+			err = s.sendCoordinatedAction(paneID, clean, false)
+		}
+		if err != nil {
 			if errors.Is(err, herdr.ErrMultilineUnsupported) {
 				http.Error(w, "Multiline input requires a Herdr agent pane", http.StatusUnprocessableEntity)
 				return
 			}
 			if errors.Is(err, errApprovalConsumed) {
 				http.Error(w, "Conflict: approval request already handled", http.StatusConflict)
+				return
+			}
+			if errors.Is(err, herdr.ErrAgentBlocked) {
+				http.Error(w, "The agent is waiting for input", http.StatusConflict)
 				return
 			}
 			http.Error(w, "Bad Gateway: failed to dispatch action", http.StatusBadGateway)
@@ -1359,6 +1394,85 @@ func (s *Server) HandleSelectPane(w http.ResponseWriter, r *http.Request) {
 	s.RecordAudit(s.effectiveRemoteIP(r), "PANE_SELECT", label)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]string{"selected_pane": paneID})
+}
+
+// HandleAgentTools lists installed agent tools available for new sessions.
+func (s *Server) HandleAgentTools(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.checkRemoteAuth(w, r) {
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(herdr.AvailableAgentTools())
+}
+
+// HandleCreatePane starts a new agent session and selects its pane.
+func (s *Server) HandleCreatePane(w http.ResponseWriter, r *http.Request) {
+	if !s.readSessionForm(w, r) {
+		return
+	}
+	paneID, err := herdr.CreateSession(r.PostForm.Get("agent"), r.PostForm.Get("pane_id"))
+	switch {
+	case errors.Is(err, herdr.ErrAgentKind):
+		http.Error(w, "Unsupported agent", http.StatusBadRequest)
+		return
+	case errors.Is(err, herdr.ErrAgentMissing):
+		http.Error(w, "Agent is no longer installed", http.StatusUnprocessableEntity)
+		return
+	case errors.Is(err, herdr.ErrUnknownSession):
+		http.Error(w, "Workspace is no longer available", http.StatusNotFound)
+		return
+	case paneID == "":
+		http.Error(w, "Herdr could not create the session", http.StatusBadGateway)
+		return
+	}
+
+	s.mu.Lock()
+	s.selectedPane = paneID
+	s.mu.Unlock()
+	s.RecordAudit(s.effectiveRemoteIP(r), "PANE_CREATE", paneID)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(map[string]any{"pane_id": paneID, "ready": err == nil})
+}
+
+// HandleClosePane closes the requested Herdr pane and returns its selection to Automatic.
+func (s *Server) HandleClosePane(w http.ResponseWriter, r *http.Request) {
+	if !s.readSessionForm(w, r) {
+		return
+	}
+	paneID := r.PostForm.Get("pane_id")
+	if err := herdr.CloseSession(paneID); err != nil {
+		if errors.Is(err, herdr.ErrUnknownSession) {
+			http.Error(w, "Session is no longer available", http.StatusNotFound)
+		} else {
+			http.Error(w, "Herdr could not close the session", http.StatusBadGateway)
+		}
+		return
+	}
+	s.mu.Lock()
+	if s.selectedPane == paneID {
+		s.selectedPane = ""
+	}
+	s.mu.Unlock()
+	s.RecordAudit(s.effectiveRemoteIP(r), "PANE_CLOSE", paneID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) readSessionForm(w http.ResponseWriter, r *http.Request) bool {
+	if !s.requirePostAndSameOrigin(w, r) || !s.checkRemoteAuth(w, r) {
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Bad Request: invalid or oversized form", http.StatusBadRequest)
+		return false
+	}
+	return true
 }
 
 // HandleManifest serves the PWA manifest.

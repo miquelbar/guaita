@@ -392,6 +392,7 @@ const mobileTemplate = `<!DOCTYPE html>
     <div class="mobile-workspace">
         <nav id="mobileSessions" class="session-sidebar" aria-label="Sessions">
             <h2>Sessions</h2>
+            ` + sessionControls + `
             <div class="session-list">Loading sessions…</div>
             <div class="session-preferences">
                 <label class="telegram-toggle">
@@ -435,13 +436,17 @@ const mobileTemplate = `<!DOCTYPE html>
     <!-- Session composer -->
     <div class="bottom-bar">
         <div class="quick-chips">
-            <button type="button" class="chip" data-action="approve">✓ Approve (Y)</button>
-            <button type="button" class="chip" data-action="reject">✕ Reject (N)</button>
             <button type="button" class="chip" data-action="enter">↵ Enter</button>
             <button type="button" class="chip" data-action="esc">⎋ Esc</button>
+            <button type="button" class="chip" data-action="left">Left</button>
+            <button type="button" class="chip" data-action="right">Right</button>
+            <button type="button" class="chip" data-action="up">Up</button>
+            <button type="button" class="chip" data-action="down">Down</button>
+            <button type="button" class="chip" data-action="approve">✓ Approve (Y)</button>
+            <button type="button" class="chip" data-action="reject">✕ Reject (N)</button>
         </div>
         <form id="mobileInputForm" class="input-pill-box">
-            <textarea id="userInput" class="chat-input session-draft" rows="1" aria-label="Message to agent" placeholder="Message to agent" enterkeyhint="enter" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+            <textarea id="userInput" class="chat-input session-draft" rows="1" aria-label="Message to agent" placeholder="Message to agent" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
             <button type="submit" class="btn-send-round session-send">Send</button>
         </form>
         <div class="composer-meta">
@@ -1408,6 +1413,7 @@ const adminTemplate = `<!DOCTYPE html>
                 <div class="session-overlays">
                 <nav id="adminSessions" class="session-sidebar" aria-label="Sessions">
                     <h2>Sessions</h2>
+                    ` + sessionControls + `
                     <div class="session-list">Loading sessions…</div>
                 </nav>
                 </div>
@@ -1447,12 +1453,16 @@ const adminTemplate = `<!DOCTYPE html>
                     <button class="btn-quick btn-quick-reject" data-action="reject">✕ Reject (N)</button>
                     <button class="btn-quick" data-action="enter">↵ Enter</button>
                     <button class="btn-quick" data-action="esc">⎋ Esc</button>
+                    <button class="btn-quick" data-action="left">Left</button>
+                    <button class="btn-quick" data-action="right">Right</button>
+                    <button class="btn-quick" data-action="up">Up</button>
+                    <button class="btn-quick" data-action="down">Down</button>
                 </div>
                 <form id="adminInputPill" class="chat-input-pill">
-                    <textarea id="adminInput" class="txt-chat session-draft" rows="1" aria-label="Message to agent" placeholder="Message to agent" enterkeyhint="enter" autocomplete="off" spellcheck="false"></textarea>
+                    <textarea id="adminInput" class="txt-chat session-draft" rows="1" aria-label="Message to agent" placeholder="Message to agent" autocomplete="off" spellcheck="false"></textarea>
                     <button type="submit" class="btn-arrow-send session-send">Send</button>
                 </form>
-                <div class="composer-meta"><span id="adminFeedback" role="status"></span><span>Ctrl / ⌘ + Enter to send</span></div>
+                <div class="composer-meta"><span id="adminFeedback" role="status"></span><span>Enter adds a line · Ctrl / ⌘ + Enter sends</span></div>
             </div>
         </div>
     </section>

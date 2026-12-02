@@ -264,25 +264,33 @@ type transcriptLine struct {
 
 func parseActivityLines(agent string, data []byte, offset int64) []ActivityMessage {
 	messages := make([]ActivityMessage, 0)
-	legacyCodex := make([]ActivityMessage, 0)
+	var previousLegacy, paired bool
 	rows := bufio.NewReader(bytes.NewReader(data))
 	for {
 		line, err := rows.ReadBytes('\n')
 		var row transcriptLine
 		if len(line) != 0 && json.Unmarshal(line, &row) == nil {
 			if item, ok := parseActivityLine(agent, row, offset); ok {
-				if agent == "codex" && item.ID == strconv.FormatInt(offset, 10) {
-					legacyCodex = append(legacyCodex, item)
-				} else {
-					messages = append(messages, item)
+				legacy := agent == "codex" && item.ID == strconv.FormatInt(offset, 10)
+				duplicate := false
+				if agent == "codex" && !paired && len(messages) > 0 && legacy != previousLegacy {
+					last := &messages[len(messages)-1]
+					if last.Role == item.Role && strings.TrimSpace(last.Text) == strings.TrimSpace(item.Text) {
+						if !legacy {
+							*last = item
+						}
+						duplicate = true
+					}
 				}
+				if !duplicate {
+					messages = append(messages, item)
+					previousLegacy = legacy
+				}
+				paired = duplicate
 			}
 		}
 		offset += int64(len(line))
 		if err != nil {
-			if agent == "codex" && len(messages) == 0 {
-				return legacyCodex
-			}
 			return messages
 		}
 	}
@@ -380,8 +388,7 @@ func transcriptText(raw json.RawMessage) string {
 }
 
 func newActivityMessage(id, role, text, stamp string) (ActivityMessage, bool) {
-	text = strings.TrimSpace(text)
-	if text == "" || (role != "user" && role != "assistant") {
+	if strings.TrimSpace(text) == "" || (role != "user" && role != "assistant") {
 		return ActivityMessage{}, false
 	}
 	if role == "assistant" {
