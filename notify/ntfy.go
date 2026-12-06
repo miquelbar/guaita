@@ -10,9 +10,10 @@ import (
 
 // NtfyNotifier implements push notifications via ntfy.sh or self-hosted ntfy servers.
 type NtfyNotifier struct {
-	ServerURL string
-	Topic     string
-	Client    *http.Client
+	ServerURL     string
+	Topic         string
+	Client        *http.Client
+	IncludeOutput bool
 }
 
 // NewNtfy creates a configured NtfyNotifier.
@@ -25,7 +26,10 @@ func NewNtfy(serverURL, topic string) *NtfyNotifier {
 	return &NtfyNotifier{
 		ServerURL: serverURL,
 		Topic:     topic,
-		Client:    &http.Client{Timeout: 5 * time.Second},
+		Client: &http.Client{
+			Timeout:       5 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 	}
 }
 
@@ -57,22 +61,27 @@ func (n *NtfyNotifier) Notify(event NotificationEvent) error {
 		return nil
 	}
 
-	// Never leak raw terminal output, code, or potential secrets to the public ntfy.sh relay.
-	body := event.Body
-	if strings.EqualFold(n.ServerURL, "https://ntfy.sh") || strings.EqualFold(n.ServerURL, "http://ntfy.sh") {
-		if event.ReviewOnly {
-			body = "Agent has a pending question. Open Guaita to review it."
-		} else if event.PaneID != "" {
-			body = fmt.Sprintf("Agent paused in pane %s waiting for human approval. Open Guaita to inspect and respond.", event.PaneID)
-		} else {
-			body = "Agent paused waiting for human approval. Open Guaita to inspect and respond."
-		}
+	relay, err := url.Parse(n.ServerURL)
+	if err != nil || relay.Hostname() == "" {
+		return fmt.Errorf("invalid ntfy server URL")
+	}
+	host := strings.TrimRight(relay.Hostname(), ".")
+	privateOutput := n.IncludeOutput && !strings.EqualFold(host, "ntfy.sh") &&
+		!strings.ContainsFunc(host, func(r rune) bool { return r > 127 })
+	body := "Agent paused waiting for human approval. Open Guaita to inspect and respond."
+	switch {
+	case privateOutput:
+		body = event.Body
+	case event.ReviewOnly:
+		body = "Agent has a pending question. Open Guaita to review it."
+	case event.PaneID != "":
+		body = fmt.Sprintf("Agent paused in pane %s waiting for human approval. Open Guaita to inspect and respond.", event.PaneID)
 	}
 
 	endpoint := fmt.Sprintf("%s/%s", n.ServerURL, n.Topic)
 	req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(body))
 	if err != nil {
-		return err
+		return fmt.Errorf("invalid ntfy notification URL")
 	}
 
 	req.Header.Set("Title", event.Title)
@@ -97,7 +106,7 @@ func (n *NtfyNotifier) Notify(event NotificationEvent) error {
 
 	resp, err := n.Client.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("could not reach the ntfy server")
 	}
 	defer resp.Body.Close()
 

@@ -55,7 +55,7 @@ func TestActivityImageRequiresAuthorizedSession(t *testing.T) {
 	if denied.Code != http.StatusUnauthorized || bytes.Equal(denied.Body.Bytes(), picture.Bytes()) {
 		t.Fatalf("unauthorized image request returned %d", denied.Code)
 	}
-	cookie, ok := srv.claimPairingToken("fixture-pairing")
+	cookie, _, ok := srv.claimPairingToken("fixture-pairing")
 	if !ok {
 		t.Fatal("could not create fixture pairing")
 	}
@@ -253,6 +253,68 @@ func TestSecurity_ConcurrentRemoteWebSockets_NoFlapping(t *testing.T) {
 	time.Sleep(30 * time.Millisecond)
 	if srv.hub.RemoteCount() != 0 {
 		t.Fatalf("expected 0 remote WS clients after token regenerate, got %d", srv.hub.RemoteCount())
+	}
+
+	cookie = pairRemoteClient(t, srv, srv.Token())
+	expiring := dialRemote("192.168.1.50", 54323)
+	defer expiring.Close()
+	if err := expiring.ReadJSON(&p2); err != nil {
+		t.Fatalf("expected initial status on the newly paired connection: %v", err)
+	}
+	srv.mu.Lock()
+	srv.activeSessionEnd = time.Now().Add(-time.Second)
+	srv.mu.Unlock()
+	if err := expiring.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, _, err := expiring.ReadMessage(); err != nil {
+			if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
+				t.Fatal("an expired session left its WebSocket open")
+			}
+			break
+		}
+	}
+}
+
+func TestRemoteSessionDeadlineAndRegistration(t *testing.T) {
+	srv := New(Config{SessionToken: "fixture-pairing", SessionDays: 2})
+	cookie := pairRemoteClient(t, srv, "fixture-pairing")
+	if !cookie.Expires.Equal(srv.activeSessionEnd) {
+		t.Fatal("browser and server deadlines differ")
+	}
+	requests := []*http.Request{
+		httptest.NewRequest(http.MethodGet, "/api/status", nil),
+		httptest.NewRequest(http.MethodGet, "/api/status", nil),
+		httptest.NewRequest(http.MethodGet, "/api/status", nil),
+	}
+	requests[0].AddCookie(cookie)
+	requests[1].Header.Set("Authorization", "Bearer "+cookie.Value)
+	requests[2].Header.Set("X-Guaita-Token", cookie.Value)
+	for _, req := range requests {
+		req.RemoteAddr = "192.0.2.10:12345"
+		if !srv.IsAuthorized(req) {
+			t.Fatal("current paired credential was rejected")
+		}
+	}
+	srv.activeSessionEnd = time.Now().Add(-time.Second)
+	for _, req := range requests {
+		if srv.IsAuthorized(req) {
+			t.Fatal("expired credential remained valid")
+		}
+	}
+
+	// Registration checks authorization again after the handshake.
+	srv.SetToken("next-pairing")
+	next := pairRemoteClient(t, srv, "next-pairing")
+	req := httptest.NewRequest(http.MethodGet, "/ws", nil)
+	req.AddCookie(next)
+	if !srv.IsAuthorized(req) {
+		t.Fatal("fresh credential was rejected before upgrade")
+	}
+	srv.SetToken("replacement-pairing")
+	if srv.registerWebSocket(nil, req, "192.0.2.10", "192.0.2.10", false) || srv.hub.Count() != 0 {
+		t.Fatal("registration accepted a revoked credential")
 	}
 }
 
@@ -789,7 +851,7 @@ func TestRemoteTelegramPreferenceIsLimitedToPairedSession(t *testing.T) {
 			srv.telegramNotifier.Close()
 		}
 	})
-	session, ok := srv.claimPairingToken("pair-secret")
+	session, _, ok := srv.claimPairingToken("pair-secret")
 	if !ok {
 		t.Fatal("could not pair remote session")
 	}

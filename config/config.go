@@ -10,17 +10,19 @@ import (
 
 // AppConfig holds persistent local configuration for Guaita.
 type AppConfig struct {
-	Port             string `json:"port,omitempty"`
-	SessionDays      int    `json:"session_days,omitempty"`
-	TLS              *bool  `json:"tls,omitempty"`
-	AdminAuth        *bool  `json:"admin_auth,omitempty"`
-	TLSCert          string `json:"tls_cert,omitempty"`
-	TLSKey           string `json:"tls_key,omitempty"`
-	NtfyTopic        string `json:"ntfy_topic,omitempty"`
-	NtfyServer       string `json:"ntfy_server,omitempty"`
-	TelegramBotToken string `json:"telegram_bot_token,omitempty"`
-	TelegramChatID   string `json:"telegram_chat_id,omitempty"`
-	TelegramDisabled bool   `json:"telegram_disabled,omitempty"`
+	Port              string `json:"port,omitempty"`
+	Bind              string `json:"bind,omitempty"`
+	SessionDays       int    `json:"session_days,omitempty"`
+	TLS               *bool  `json:"tls,omitempty"`
+	AdminAuth         *bool  `json:"admin_auth,omitempty"`
+	TLSCert           string `json:"tls_cert,omitempty"`
+	TLSKey            string `json:"tls_key,omitempty"`
+	NtfyTopic         string `json:"ntfy_topic,omitempty"`
+	NtfyServer        string `json:"ntfy_server,omitempty"`
+	NtfyIncludeOutput bool   `json:"ntfy_include_output,omitempty"`
+	TelegramBotToken  string `json:"telegram_bot_token,omitempty"`
+	TelegramChatID    string `json:"telegram_chat_id,omitempty"`
+	TelegramDisabled  bool   `json:"telegram_disabled,omitempty"`
 }
 
 // DefaultPath returns ~/.config/guaita/config.json.

@@ -2,6 +2,9 @@ package notify
 
 import (
 	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -18,33 +21,43 @@ type TelegramNotifier struct {
 	Token      string
 	ChatID     string
 	Client     *http.Client
-	onAction   func(string) error
-	stopOnce   sync.Once
-	stopChan   chan struct{}
+	onAction   func(*TelegramNotifier, TelegramAction) error
+	ctx        context.Context
+	cancel     context.CancelFunc
 	mu         sync.Mutex
 	messages   map[string]telegramMessage
-	resolved   map[string]string
 	acceptedAt string
 	lastError  string
 }
 
 type telegramMessage struct {
-	ID   int64
-	Text string
+	ID        int64
+	Text      string
+	PromptKey string
+	Actions   map[string]string
+	Resolved  string
+}
+
+// TelegramAction is a server-issued choice from a pending notification.
+type TelegramAction struct {
+	PaneID    string
+	PromptKey string
+	Action    string
 }
 
 const telegramAlertHeading = "🛡️ <b>Guaita Sentinel Alert</b>\n\n"
 
 // NewTelegram creates a TelegramNotifier and starts the callback query listener if enabled.
-func NewTelegram(token, chatID string, onAction func(string) error) *TelegramNotifier {
+func NewTelegram(token, chatID string, onAction func(*TelegramNotifier, TelegramAction) error) *TelegramNotifier {
+	ctx, cancel := context.WithCancel(context.Background())
 	t := &TelegramNotifier{
 		Token:    token,
 		ChatID:   chatID,
 		Client:   &http.Client{Timeout: 10 * time.Second},
 		onAction: onAction,
-		stopChan: make(chan struct{}),
+		ctx:      ctx,
+		cancel:   cancel,
 		messages: make(map[string]telegramMessage),
-		resolved: make(map[string]string),
 	}
 
 	if token != "" && chatID != "" && onAction != nil {
@@ -59,48 +72,29 @@ func (t *TelegramNotifier) Name() string {
 	return "telegram"
 }
 
-// ParseTelegramAction parses "approve", "reject", "enter", "esc", "approve:<paneID>", "reject:<paneID>", or "act:<action>:<paneID>".
-func ParseTelegramAction(raw string) (paneID, action string, ok bool) {
-	if raw == "approve" || raw == "reject" || raw == "enter" || raw == "esc" {
-		return "", raw, true
+// Close cancels pending Telegram HTTP requests and stops callback delivery.
+func (t *TelegramNotifier) Close() {
+	if t.cancel != nil {
+		t.cancel()
 	}
-	if strings.HasPrefix(raw, "approve:") {
-		return strings.TrimPrefix(raw, "approve:"), "approve", true
-	}
-	if strings.HasPrefix(raw, "reject:") {
-		return strings.TrimPrefix(raw, "reject:"), "reject", true
-	}
-	if strings.HasPrefix(raw, "act:") {
-		trimmed := strings.TrimPrefix(raw, "act:")
-		parts := strings.SplitN(trimmed, ":", 2)
-		if len(parts) == 2 {
-			return parts[1], parts[0], true
-		}
-		return "", parts[0], true
-	}
-	return "", "", false
 }
 
-// Close stops the background update poller.
-func (t *TelegramNotifier) Close() {
-	t.stopOnce.Do(func() {
-		close(t.stopChan)
-	})
+func (t *TelegramNotifier) context() context.Context {
+	if t.ctx != nil {
+		return t.ctx
+	}
+	return context.Background()
 }
 
 // BeginPending clears state from the preceding request before async delivery begins.
-func (t *TelegramNotifier) BeginPending(paneID string) {
+func (t *TelegramNotifier) BeginPending(paneID, promptKey string) {
 	key := paneKey(paneID)
 	t.mu.Lock()
 	if t.messages == nil {
 		t.messages = make(map[string]telegramMessage)
 	}
-	if t.resolved == nil {
-		t.resolved = make(map[string]string)
-	}
 	oldMsg := t.messages[key]
-	delete(t.messages, key)
-	delete(t.resolved, key)
+	t.messages[key] = telegramMessage{PromptKey: promptKey}
 	t.mu.Unlock()
 
 	if oldMsg.ID != 0 {
@@ -124,7 +118,7 @@ func (t *TelegramNotifier) removeKeyboard(messageID int64) {
 		return
 	}
 	url := fmt.Sprintf("https://api.telegram.org/bot%s/editMessageReplyMarkup", t.Token)
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(t.context(), http.MethodPost, url, bytes.NewReader(b))
 	if err != nil {
 		return
 	}
@@ -163,78 +157,57 @@ func (t *TelegramNotifier) Notify(event NotificationEvent) error {
 		html.EscapeString(body),
 	)
 
+	key := paneKey(event.PaneID)
+	t.mu.Lock()
+	if t.messages == nil {
+		t.messages = make(map[string]telegramMessage)
+	}
+	pending, exists := t.messages[key]
+	if !exists {
+		pending.PromptKey = event.PromptKey
+		t.messages[key] = pending
+	}
+	t.mu.Unlock()
+	if pending.PromptKey != event.PromptKey {
+		return nil
+	}
+
+	issued := make(map[string]string)
+	button := func(label, action string) map[string]string {
+		var entropy [16]byte
+		_, _ = rand.Read(entropy[:])
+		id := hex.EncodeToString(entropy[:])
+		issued[id] = action
+		return map[string]string{"text": label, "callback_data": id}
+	}
 	var keyboard [][]map[string]string
 	hasURL := false
-	if event.ReviewOnly {
-		keyboard = [][]map[string]string{}
+	switch {
+	case event.ReviewOnly || strings.Contains(strings.ToLower(event.Title), "question") && event.PairingURL != "":
 		if event.PairingURL != "" {
 			hasURL = true
 			keyboard = [][]map[string]string{{{"text": "Open Guaita", "url": event.PairingURL}}}
 		}
-	} else if len(event.Options) > 0 {
-		keyboard = make([][]map[string]string, 0, len(event.Options)+1)
+	case len(event.Options) > 0:
 		for _, opt := range event.Options {
-			cbData := "act:" + opt.Key
-			if event.PaneID != "" && len("act:"+opt.Key+":"+event.PaneID) <= 64 {
-				cbData = fmt.Sprintf("act:%s:%s", opt.Key, event.PaneID)
-			}
-			icon := "• "
-			switch opt.Style {
-			case "approve":
-				icon = "✓ "
-			case "always":
-				icon = "⚡ "
-			case "reject":
-				icon = "✕ "
+			icon := map[string]string{"approve": "✓ ", "always": "⚡ ", "reject": "✕ "}[opt.Style]
+			if icon == "" {
+				icon = "• "
 			}
 			label := icon + opt.Label
 			if len([]rune(label)) > 36 {
 				label = string([]rune(label)[:33]) + "..."
 			}
-			keyboard = append(keyboard, []map[string]string{
-				{"text": label, "callback_data": cbData},
-			})
+			keyboard = append(keyboard, []map[string]string{button(label, opt.Key)})
 		}
-		enterData := "act:enter"
-		escData := "act:esc"
-		if event.PaneID != "" && len("act:enter:"+event.PaneID) <= 64 {
-			enterData = "act:enter:" + event.PaneID
-			escData = "act:esc:" + event.PaneID
-		}
-		keyboard = append(keyboard, []map[string]string{
-			{"text": "↵ Send Enter", "callback_data": enterData},
-			{"text": "⎋ Cancel (Esc)", "callback_data": escData},
-		})
-	} else if strings.Contains(strings.ToLower(event.Title), "question") {
-		if event.PairingURL != "" {
-			hasURL = true
-			keyboard = [][]map[string]string{
-				{
-					{"text": "📱 Open Guaita to Reply", "url": event.PairingURL},
-				},
-			}
-		} else {
-			keyboard = [][]map[string]string{
-				{
-					{"text": "↵ Send Enter", "callback_data": "enter"},
-					{"text": "⎋ Cancel (Esc)", "callback_data": "esc"},
-				},
-			}
-		}
-	} else {
-		approveData := "approve"
-		rejectData := "reject"
-		if event.PaneID != "" && len("approve:"+event.PaneID) <= 64 {
-			approveData = "approve:" + event.PaneID
-			rejectData = "reject:" + event.PaneID
-		}
-
-		keyboard = [][]map[string]string{
-			{
-				{"text": "✓ APPROVE (Y)", "callback_data": approveData},
-				{"text": "✕ REJECT (N)", "callback_data": rejectData},
-			},
-		}
+		keyboard = append(keyboard, []map[string]string{button("↵ Send Enter", "enter"), button("⎋ Cancel (Esc)", "esc")})
+	case strings.Contains(strings.ToLower(event.Title), "question"):
+		keyboard = [][]map[string]string{{button("↵ Send Enter", "enter"), button("⎋ Cancel (Esc)", "esc")}}
+	default:
+		keyboard = [][]map[string]string{{button("✓ APPROVE (Y)", "approve"), button("✕ REJECT (N)", "reject")}}
+	}
+	if keyboard == nil {
+		keyboard = [][]map[string]string{}
 	}
 
 	payload := map[string]interface{}{
@@ -255,17 +228,23 @@ func (t *TelegramNotifier) Notify(event NotificationEvent) error {
 		return err
 	}
 
-	key := paneKey(event.PaneID)
 	t.mu.Lock()
-	if t.messages == nil {
-		t.messages = make(map[string]telegramMessage)
+	current := t.messages[key]
+	if current.PromptKey != event.PromptKey || t.context().Err() != nil {
+		t.mu.Unlock()
+		t.removeKeyboard(messageID)
+		return nil
 	}
-	t.messages[key] = telegramMessage{ID: messageID, Text: messageText}
-	resolvedAction := t.resolved[key]
+	current.ID, current.Text = messageID, messageText
+	if current.Resolved == "" {
+		current.Actions = issued
+	}
+	t.messages[key] = current
 	t.mu.Unlock()
-	if resolvedAction != "" {
-		_ = t.Resolve(event.PaneID, resolvedAction)
+	if current.Resolved != "" {
+		_ = t.Resolve(event.PaneID, event.PromptKey, current.Resolved)
 	}
+
 	return nil
 }
 
@@ -309,7 +288,7 @@ func (t *TelegramNotifier) sendMessage(payload map[string]interface{}) (id int64
 	}()
 
 	select {
-	case <-t.stopChan:
+	case <-t.context().Done():
 		return 0, fmt.Errorf("Telegram notifications are off")
 	default:
 	}
@@ -318,7 +297,7 @@ func (t *TelegramNotifier) sendMessage(payload map[string]interface{}) (id int64
 		return 0, err
 	}
 	endpoint := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", t.Token)
-	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(jsonBytes))
+	req, err := http.NewRequestWithContext(t.context(), http.MethodPost, endpoint, bytes.NewReader(jsonBytes))
 	if err != nil {
 		return 0, fmt.Errorf("invalid Telegram bot configuration")
 	}
@@ -348,20 +327,23 @@ func (t *TelegramNotifier) sendMessage(payload map[string]interface{}) (id int64
 }
 
 // Resolve replaces an active Telegram keyboard with a permanent action result.
-func (t *TelegramNotifier) Resolve(paneID, action string) error {
+func (t *TelegramNotifier) Resolve(paneID, promptKey, action string) error {
 	if t.Token == "" || t.ChatID == "" {
 		return nil
 	}
 
 	key := paneKey(paneID)
 	t.mu.Lock()
-	if t.resolved == nil {
-		t.resolved = make(map[string]string)
-	}
-	t.resolved[key] = action
 	message, ok := t.messages[key]
+	if !ok || message.PromptKey != promptKey {
+		t.mu.Unlock()
+		return nil
+	}
+	message.Actions = nil
+	message.Resolved = action
+	t.messages[key] = message
 	t.mu.Unlock()
-	if !ok || message.ID == 0 {
+	if message.ID == 0 {
 		return nil
 	}
 
@@ -373,6 +355,8 @@ func (t *TelegramNotifier) Resolve(paneID, action string) error {
 		label = "❌ REJECTED"
 	case "completed", "resolved", "done":
 		label = "✅ RESOLVED IN TERMINAL"
+	case "unconfirmed":
+		label = "⚠️ RESPONSE DELIVERY UNCONFIRMED"
 	default:
 		label = fmt.Sprintf("✅ OPTION SELECTED (%s)", html.EscapeString(action))
 	}
@@ -389,22 +373,44 @@ func (t *TelegramNotifier) Resolve(paneID, action string) error {
 	if err != nil {
 		return err
 	}
-	url := fmt.Sprintf("https://api.telegram.org/bot%s/editMessageText", t.Token)
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(b))
+	endpoint := fmt.Sprintf("https://api.telegram.org/bot%s/editMessageText", t.Token)
+	req, err := http.NewRequestWithContext(t.context(), http.MethodPost, endpoint, bytes.NewReader(b))
 	if err != nil {
-		return err
+		return fmt.Errorf("invalid Telegram bot configuration")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := t.Client.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("could not reach the Telegram API")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return fmt.Errorf("telegram resolution update returned HTTP %d: %s", resp.StatusCode, string(errBody))
+		return fmt.Errorf("Telegram resolution update returned HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+type telegramMessageRef struct {
+	ID   int64 `json:"message_id"`
+	Chat struct {
+		ID int64 `json:"id"`
+	} `json:"chat"`
+}
+
+// callbackAction maps an opaque button ID back to the exact message and issued choice.
+func (t *TelegramNotifier) callbackAction(msg *telegramMessageRef, data string) (TelegramAction, bool) {
+	if msg == nil || msg.ID == 0 || strconv.FormatInt(msg.Chat.ID, 10) != t.ChatID || t.context().Err() != nil {
+		return TelegramAction{}, false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for pane, pending := range t.messages {
+		if pending.ID == msg.ID && pending.PromptKey != "" && pane != "_default" {
+			action, ok := pending.Actions[data]
+			return TelegramAction{PaneID: pane, PromptKey: pending.PromptKey, Action: action}, ok
+		}
+	}
+	return TelegramAction{}, false
 }
 
 type telegramUpdate struct {
@@ -416,11 +422,7 @@ type telegramUpdate struct {
 			ID        int64  `json:"id"`
 			FirstName string `json:"first_name"`
 		} `json:"from"`
-		Message *struct {
-			Chat struct {
-				ID int64 `json:"id"`
-			} `json:"chat"`
-		} `json:"message"`
+		Message *telegramMessageRef `json:"message"`
 	} `json:"callback_query"`
 }
 
@@ -434,22 +436,30 @@ func (t *TelegramNotifier) pollUpdates() {
 
 	for {
 		select {
-		case <-t.stopChan:
+		case <-t.context().Done():
 			return
 		default:
 		}
 
 		url := fmt.Sprintf("https://api.telegram.org/bot%s/getUpdates?offset=%d&timeout=5", t.Token, offset)
-		req, err := http.NewRequest(http.MethodGet, url, nil)
+		req, err := http.NewRequestWithContext(t.context(), http.MethodGet, url, nil)
 		if err != nil {
-			time.Sleep(3 * time.Second)
-			continue
+			select {
+			case <-t.context().Done():
+				return
+			case <-time.After(3 * time.Second):
+				continue
+			}
 		}
 
 		resp, err := t.Client.Do(req)
 		if err != nil {
-			time.Sleep(3 * time.Second)
-			continue
+			select {
+			case <-t.context().Done():
+				return
+			case <-time.After(3 * time.Second):
+				continue
+			}
 		}
 
 		var data telegramUpdatesResponse
@@ -464,17 +474,15 @@ func (t *TelegramNotifier) pollUpdates() {
 						t.answerCallbackQuery(u.CallbackQuery.ID, "Unauthorized")
 						continue
 					}
-					paneID, action, ok := ParseTelegramAction(u.CallbackQuery.Data)
+					action, ok := t.callbackAction(u.CallbackQuery.Message, u.CallbackQuery.Data)
 					if !ok {
-						t.answerCallbackQuery(u.CallbackQuery.ID, "Unsupported action")
+						t.answerCallbackQuery(u.CallbackQuery.ID, "This approval request is no longer available")
 						continue
 					}
-					if err := t.onAction(u.CallbackQuery.Data); err != nil {
+					if err := t.onAction(t, action); err != nil {
 						t.answerCallbackQuery(u.CallbackQuery.ID, err.Error())
-					} else if paneID != "" {
-						t.answerCallbackQuery(u.CallbackQuery.ID, fmt.Sprintf("Action '%s' sent to %s!", action, paneID))
 					} else {
-						t.answerCallbackQuery(u.CallbackQuery.ID, fmt.Sprintf("Action '%s' dispatched!", action))
+						t.answerCallbackQuery(u.CallbackQuery.ID, "Response sent")
 					}
 				}
 			}
@@ -483,11 +491,7 @@ func (t *TelegramNotifier) pollUpdates() {
 	}
 }
 
-func (t *TelegramNotifier) isAuthorizedCallback(fromID int64, msg *struct {
-	Chat struct {
-		ID int64 `json:"id"`
-	} `json:"chat"`
-}) bool {
+func (t *TelegramNotifier) isAuthorizedCallback(fromID int64, msg *telegramMessageRef) bool {
 	if msg != nil && strconv.FormatInt(msg.Chat.ID, 10) == t.ChatID {
 		return true
 	}
@@ -501,5 +505,12 @@ func (t *TelegramNotifier) answerCallbackQuery(queryID, text string) {
 		"text":              text,
 	}
 	b, _ := json.Marshal(payload)
-	_, _ = t.Client.Post(url, "application/json", bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(t.context(), http.MethodPost, url, bytes.NewReader(b))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if resp, err := t.Client.Do(req); err == nil {
+		resp.Body.Close()
+	}
 }

@@ -2,7 +2,9 @@ package notify
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -22,7 +24,7 @@ type mockResolutionNotifier struct {
 	resolved chan string
 }
 
-func (m *mockResolutionNotifier) Resolve(paneID, action string) error {
+func (m *mockResolutionNotifier) Resolve(paneID, _ string, action string) error {
 	m.resolved <- paneID + ":" + action
 	return nil
 }
@@ -133,6 +135,80 @@ func TestNtfyNotifier_Delivery(t *testing.T) {
 	}
 }
 
+func TestNtfyDefaultAndPublicRelayKeepTerminalOutputPrivate(t *testing.T) {
+	const output = "Private fixture text"
+	for _, tc := range []struct {
+		relay   string
+		optIn   bool
+		include bool
+	}{
+		{"https://relay.example.test", false, false},
+		{"https://relay.example.test", true, true},
+		{"https://NTFY.SH.:443/", true, false},
+		{"https://ｎｔｆｙ.sh", true, false},
+	} {
+		n := NewNtfy(tc.relay, "fixture")
+		n.IncludeOutput = tc.optIn
+		n.Client.Transport = mockTransport(func(r *http.Request) (*http.Response, error) {
+			body, err := io.ReadAll(r.Body)
+			if err != nil || strings.Contains(string(body), output) != tc.include {
+				t.Errorf("unexpected notification body for %q: %v", tc.relay, err)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+		})
+		if err := n.Notify(NotificationEvent{Body: output}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestTelegramResolutionErrorsAreCredentialFree(t *testing.T) {
+	const token = "fixture-credential"
+	tg := NewTelegram(token, "123", nil)
+	t.Cleanup(tg.Close)
+	tg.messages["fixture-pane"] = telegramMessage{ID: 1, PromptKey: "fixture-request"}
+	for _, transport := range []mockTransport{
+		func(*http.Request) (*http.Response, error) { return nil, errors.New("fixture transport failure") },
+		func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusBadGateway, Body: io.NopCloser(strings.NewReader(token))}, nil
+		},
+	} {
+		tg.Client.Transport = transport
+		err := tg.Resolve("fixture-pane", "fixture-request", "approve")
+		if err == nil || strings.Contains(err.Error(), token) {
+			t.Fatal("expected a credential-free delivery error")
+		}
+	}
+}
+
+func TestTelegramCloseCancelsPendingPoll(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	tg := &TelegramNotifier{Token: "fixture-token", ChatID: "123", ctx: ctx, cancel: cancel}
+	started := make(chan struct{})
+	tg.Client = &http.Client{Transport: mockTransport(func(r *http.Request) (*http.Response, error) {
+		close(started)
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tg.pollUpdates()
+	}()
+	t.Cleanup(tg.Close)
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("poll did not reach the in-memory transport")
+	}
+	tg.Close()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("poll was not cancelled")
+	}
+}
+
 func TestTelegramNotifier_Authorization(t *testing.T) {
 	tg := &TelegramNotifier{
 		Token:  "test-token",
@@ -140,22 +216,14 @@ func TestTelegramNotifier_Authorization(t *testing.T) {
 	}
 
 	// Authorized chat ID
-	msgAuth := &struct {
-		Chat struct {
-			ID int64 `json:"id"`
-		} `json:"chat"`
-	}{}
+	msgAuth := &telegramMessageRef{}
 	msgAuth.Chat.ID = 999999
 	if !tg.isAuthorizedCallback(111111, msgAuth) {
 		t.Errorf("expected authorized chat ID to pass")
 	}
 
 	// Unauthorized chat ID and user ID
-	msgEvil := &struct {
-		Chat struct {
-			ID int64 `json:"id"`
-		} `json:"chat"`
-	}{}
+	msgEvil := &telegramMessageRef{}
 	msgEvil.Chat.ID = 888888
 	if tg.isAuthorizedCallback(777777, msgEvil) {
 		t.Errorf("expected unauthorized chat/user ID to be rejected")
@@ -377,12 +445,12 @@ func TestTelegramNotifier_ResolveEditsMessageAndRemovesButtons(t *testing.T) {
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
-	tg := &TelegramNotifier{Token: "token", ChatID: "123", Client: client, messages: make(map[string]telegramMessage), resolved: make(map[string]string)}
+	tg := &TelegramNotifier{Token: "token", ChatID: "123", Client: client, messages: make(map[string]telegramMessage)}
 
 	if err := tg.Notify(NotificationEvent{PaneID: "%3", Body: "Approve changes?"}); err != nil {
 		t.Fatalf("notify failed: %v", err)
 	}
-	if err := tg.Resolve("%3", "approve"); err != nil {
+	if err := tg.Resolve("%3", "", "approve"); err != nil {
 		t.Fatalf("resolve failed: %v", err)
 	}
 	if len(requests) != 2 || !strings.HasSuffix(requests[1].path, "/editMessageText") {
@@ -407,9 +475,9 @@ func TestTelegramNotifier_ResolutionBeforeMessageRegistration(t *testing.T) {
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
-	tg := &TelegramNotifier{Token: "token", ChatID: "123", Client: client, messages: make(map[string]telegramMessage), resolved: make(map[string]string)}
-	tg.BeginPending("%5")
-	if err := tg.Resolve("%5", "reject"); err != nil {
+	tg := &TelegramNotifier{Token: "token", ChatID: "123", Client: client, messages: make(map[string]telegramMessage)}
+	tg.BeginPending("%5", "")
+	if err := tg.Resolve("%5", "", "reject"); err != nil {
 		t.Fatalf("early resolution failed: %v", err)
 	}
 	if err := tg.Notify(NotificationEvent{PaneID: "%5", Body: "Reject changes?"}); err != nil {
@@ -417,31 +485,6 @@ func TestTelegramNotifier_ResolutionBeforeMessageRegistration(t *testing.T) {
 	}
 	if len(paths) != 2 || !strings.HasSuffix(paths[0], "/sendMessage") || !strings.HasSuffix(paths[1], "/editMessageText") {
 		t.Fatalf("expected late message registration to trigger resolution edit, got %v", paths)
-	}
-}
-
-func TestParseTelegramAction(t *testing.T) {
-	cases := []struct {
-		raw      string
-		wantPane string
-		wantAct  string
-		wantOK   bool
-	}{
-		{"approve", "", "approve", true},
-		{"reject", "", "reject", true},
-		{"approve:w1:p2", "w1:p2", "approve", true},
-		{"reject:%3", "%3", "reject", true},
-		{"act:1:%4", "%4", "1", true},
-		{"act:p:w1:p2", "w1:p2", "p", true},
-		{"act:esc", "", "esc", true},
-		{"act:approve:%1", "%1", "approve", true},
-		{"drop-database", "", "", false},
-	}
-	for _, tc := range cases {
-		p, a, ok := ParseTelegramAction(tc.raw)
-		if p != tc.wantPane || a != tc.wantAct || ok != tc.wantOK {
-			t.Errorf("ParseTelegramAction(%q) = (%q, %q, %v), want (%q, %q, %v)", tc.raw, p, a, ok, tc.wantPane, tc.wantAct, tc.wantOK)
-		}
 	}
 }
 
@@ -494,11 +537,12 @@ func TestTelegramNotifier_CustomOptionsKeyboard(t *testing.T) {
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
-	tg := &TelegramNotifier{Token: "token", ChatID: "123", Client: client, messages: make(map[string]telegramMessage), resolved: make(map[string]string)}
+	tg := &TelegramNotifier{Token: "token", ChatID: "123", Client: client, messages: make(map[string]telegramMessage)}
 
 	event := NotificationEvent{
-		PaneID: "%4",
-		Body:   "Select action:",
+		PaneID:    "%4",
+		PromptKey: "fixture-request",
+		Body:      "Select action:",
 		Options: []NotificationOption{
 			{Key: "1", Label: "Yes, proceed", Style: "approve"},
 			{Key: "2", Label: "Always allow", Style: "always"},
@@ -519,20 +563,34 @@ func TestTelegramNotifier_CustomOptionsKeyboard(t *testing.T) {
 		t.Fatalf("expected 4 keyboard rows, got %d: %+v", len(keyboard), keyboard)
 	}
 
-	firstRow := keyboard[0].([]interface{})
-	firstBtn := firstRow[0].(map[string]interface{})
-	if firstBtn["callback_data"] != "act:1:%4" {
-		t.Errorf("expected callback_data 'act:1:%%4', got %v", firstBtn["callback_data"])
+	ref := &telegramMessageRef{ID: 99}
+	ref.Chat.ID = 123
+	var firstToken string
+	for index, want := range []string{"1", "2"} {
+		row := keyboard[index].([]interface{})
+		token := row[0].(map[string]interface{})["callback_data"].(string)
+		action, ok := tg.callbackAction(ref, token)
+		if !ok || action != (TelegramAction{PaneID: "%4", PromptKey: event.PromptKey, Action: want}) {
+			t.Fatalf("issued choice %q was not bound to the message: %+v", want, action)
+		}
+		if index == 0 {
+			firstToken = token
+		}
+	}
+	otherMessage := *ref
+	otherMessage.ID++
+	if _, ok := tg.callbackAction(&otherMessage, firstToken); ok {
+		t.Fatal("a button cannot be transferred to a different message")
+	}
+	if _, ok := tg.callbackAction(ref, "unissued-choice"); ok {
+		t.Fatal("an unissued callback was accepted")
 	}
 
-	secondRow := keyboard[1].([]interface{})
-	secondBtn := secondRow[0].(map[string]interface{})
-	if secondBtn["callback_data"] != "act:2:%4" {
-		t.Errorf("expected callback_data 'act:2:%%4', got %v", secondBtn["callback_data"])
-	}
-
-	if err := tg.Resolve("%4", "2"); err != nil {
+	if err := tg.Resolve("%4", event.PromptKey, "2"); err != nil {
 		t.Fatalf("resolve failed: %v", err)
+	}
+	if _, ok := tg.callbackAction(ref, firstToken); ok {
+		t.Fatal("a resolved message still accepted callbacks")
 	}
 	if len(requests) != 2 || !strings.HasSuffix(requests[1].path, "/editMessageText") {
 		t.Fatalf("expected 2nd request to be editMessageText, got %+v", requests)

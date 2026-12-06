@@ -234,10 +234,7 @@ var ErrQuestionChanged = errors.New("the question is no longer available")
 var ErrQuestionUnchanged = errors.New("the agent did not advance the question")
 var ErrQuestionOptionClipped = errors.New("Codex requires the entire option to be visible")
 
-var questionActions = struct {
-	sync.Mutex
-	sent map[string]time.Time
-}{sent: make(map[string]time.Time)}
+var questionActions sync.Mutex
 
 // SendQuestionAction opens a collapsed form or applies a choice to the observed form.
 func SendQuestionAction(paneID, expectedID, choice string) error {
@@ -318,16 +315,6 @@ func sendQuestionAction(paneID, expectedID, choice string, reply bool) error {
 		return ErrQuestionChanged
 	}
 
-	now := time.Now()
-	for id, sent := range questionActions.sent {
-		if now.Sub(sent) >= 2*time.Second {
-			delete(questionActions.sent, id)
-		}
-	}
-	request := paneID + ":" + expectedID
-	if _, exists := questionActions.sent[request]; exists {
-		return ErrQuestionChanged
-	}
 	if reply {
 		// Herdr delivers a bracketed paste followed by Enter to this editor in one operation.
 		if err := execCommand(bin, "pane", "run", paneID, choice).Run(); err != nil {
@@ -340,7 +327,6 @@ func sendQuestionAction(paneID, expectedID, choice string, reply bool) error {
 	} else if err := sendQuestionKeys(bin, paneID, keys); err != nil {
 		return err
 	}
-	questionActions.sent[request] = time.Now()
 	deadline := time.Now().Add(1500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		output := readPane(bin, paneID)

@@ -140,7 +140,7 @@ func TestStatusSnapshotRequiresRemoteSession(t *testing.T) {
 	if denied.Code != http.StatusUnauthorized || polls != 0 || strings.Contains(denied.Body.String(), "Agent output") {
 		t.Fatalf("unexpected unauthorized status response: code %d, polls %d", denied.Code, polls)
 	}
-	session, ok := srv.claimPairingToken("pair-secret")
+	session, _, ok := srv.claimPairingToken("pair-secret")
 	if !ok {
 		t.Fatal("status request consumed the pairing token")
 	}
@@ -290,7 +290,11 @@ func TestActionsSharePendingStateAcrossWebAndTelegram(t *testing.T) {
 		}
 		return nil
 	}
-	dispatcher.SyncWaitingPanes([]notify.NotificationEvent{{PaneID: "%4", Body: "Approve?"}})
+	srv.telegramNotifier = notify.NewTelegram("", "", nil)
+	srv.statusProvider = func() (herdr.AgentStatus, error) {
+		return herdr.AgentStatus{Waiting: true, PaneID: "%4", PromptType: "confirm", PromptText: "Approve?"}, nil
+	}
+	waiting, _, _, _ := srv.pollStatus()
 
 	form := url.Values{"action": {"approve"}, "pane_id": {"%4"}}
 	req := httptest.NewRequest(http.MethodPost, "/action", strings.NewReader(form.Encode()))
@@ -301,7 +305,7 @@ func TestActionsSharePendingStateAcrossWebAndTelegram(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected web action to succeed, got %d", rec.Code)
 	}
-	if err := srv.HandleTelegramAction("approve:%4"); !errors.Is(err, errApprovalConsumed) {
+	if err := srv.HandleTelegramAction(srv.telegramNotifier, notify.TelegramAction{PaneID: "%4", PromptKey: waiting.PromptID, Action: "approve"}); !errors.Is(err, errApprovalConsumed) {
 		t.Fatalf("expected stale Telegram action to be rejected, got %v", err)
 	}
 	if calls != 1 {
@@ -327,8 +331,12 @@ func TestTelegramActionPreventsRepeatedWebApproval(t *testing.T) {
 		calls++
 		return nil
 	}
-	dispatcher.SyncWaitingPanes([]notify.NotificationEvent{{PaneID: "%8"}})
-	if err := srv.HandleTelegramAction("reject:%8"); err != nil {
+	srv.telegramNotifier = notify.NewTelegram("", "", nil)
+	srv.statusProvider = func() (herdr.AgentStatus, error) {
+		return herdr.AgentStatus{Waiting: true, PaneID: "%8", PromptType: "confirm"}, nil
+	}
+	waiting, _, _, _ := srv.pollStatus()
+	if err := srv.HandleTelegramAction(srv.telegramNotifier, notify.TelegramAction{PaneID: "%8", PromptKey: waiting.PromptID, Action: "reject"}); err != nil {
 		t.Fatalf("expected Telegram action to succeed: %v", err)
 	}
 
@@ -343,6 +351,65 @@ func TestTelegramActionPreventsRepeatedWebApproval(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("expected one dispatch, got %d", calls)
+	}
+}
+
+func TestObservedPromptIdentityFollowsTheRequestLifecycle(t *testing.T) {
+	const pane = "fixture-pane"
+	srv := New(Config{Dispatcher: notify.NewDispatcher()})
+	source := notify.NewTelegram("", "", nil)
+	srv.telegramNotifier = source
+	status := herdr.AgentStatus{
+		PaneID: pane, TerminalID: "fixture-terminal", Waiting: true,
+		PromptType: "confirm", PromptText: "Continue?",
+		Panes: []herdr.PaneSummary{{PaneID: pane, CompletionSeq: 1}},
+	}
+	srv.statusProvider = func() (herdr.AgentStatus, error) { return status, nil }
+	calls := 0
+	srv.actionPaneSender = func(_, _ string) error { calls++; return nil }
+	first, _, _, _ := srv.pollStatus()
+	unchanged, _, _, _ := srv.pollStatus()
+	if first.PromptID == "" || first.PromptID != unchanged.PromptID {
+		t.Fatal("an uninterrupted request must keep its identity")
+	}
+	status.Waiting = false
+	srv.pollStatus()
+	status.Waiting = true
+	second, _, _, _ := srv.pollStatus()
+	if first.PromptID == second.PromptID {
+		t.Fatal("a later request must receive a new identity even with identical text")
+	}
+	stale := notify.TelegramAction{PaneID: pane, PromptKey: first.PromptID, Action: "approve"}
+	if err := srv.HandleTelegramAction(source, stale); !errors.Is(err, errApprovalConsumed) || calls != 0 {
+		t.Fatalf("stale notification dispatched input: %v", err)
+	}
+	status.Panes[0].CompletionSeq++
+	third, _, _, _ := srv.pollStatus()
+	if second.PromptID == third.PromptID {
+		t.Fatal("an observed turn boundary must change the prompt identity")
+	}
+	status.TerminalID = "replacement-terminal"
+	fourth, _, _, _ := srv.pollStatus()
+	if third.PromptID == fourth.PromptID {
+		t.Fatal("a replaced terminal must receive a new prompt identity")
+	}
+	current := notify.TelegramAction{PaneID: pane, PromptKey: fourth.PromptID, Action: "approve"}
+	srv.telegramNotifier = nil
+	if err := srv.HandleTelegramAction(source, current); !errors.Is(err, errApprovalConsumed) || calls != 0 {
+		t.Fatalf("inactive notifier dispatched input: %v", err)
+	}
+
+	status.PromptType = herdr.PromptCodexApproval
+	status.PromptOptions = []herdr.PromptOption{{Key: "1", Label: "Approve"}, {Key: "2", Label: "Reject"}}
+	structured, _, _, _ := srv.pollStatus()
+	if payload := srv.sessionSnapshot(structured, pane); payload.QuestionID != structured.PromptID {
+		t.Fatal("web status did not use the observed request identity")
+	}
+	status.Waiting = false
+	srv.pollStatus()
+	status.Waiting = true
+	if err := srv.sendObservedQuestion(pane, structured.PromptID, "1", false); !errors.Is(err, herdr.ErrQuestionChanged) {
+		t.Fatalf("previous web approval was accepted for an identical later prompt: %v", err)
 	}
 }
 
@@ -800,17 +867,21 @@ func TestHandleWebSocket_StreamsPromptOptionsAndDispatchesOptionActions(t *testi
 	}
 }
 
-func TestNormalizePromptKey_StableAcrossTimerAndSpinnerUpdates(t *testing.T) {
-	opts := []notify.NotificationOption{
+func TestObservedPromptIsStableAcrossTimerAndCursorUpdates(t *testing.T) {
+	opts := []herdr.PromptOption{
 		{Key: "1", Label: "Yes"},
 		{Key: "2", Label: "No"},
 	}
 
-	key1 := normalizePromptKey("confirm", "Allow file edit? [0:12] · 128tokens\n❯ 1. Yes\n  2. No", opts)
-	key2 := normalizePromptKey("confirm", "Allow file edit? [0:15] · 140tokens\n› 1. Yes\n  2. No", opts)
-
-	if key1 != key2 {
-		t.Fatalf("expected keys to be identical despite timer/spinner differences:\nkey1=%q\nkey2=%q", key1, key2)
+	status := herdr.AgentStatus{Waiting: true, PaneID: "fixture-pane", PromptType: "confirm", PromptOptions: opts}
+	srv := New(Config{})
+	srv.statusProvider = func() (herdr.AgentStatus, error) { return status, nil }
+	status.PromptText = "Allow file edit? [0:12] · 128tokens\n❯ 1. Yes\n  2. No"
+	first, _, _, _ := srv.pollStatus()
+	status.PromptText = "Allow file edit? [0:15] · 140tokens\n  1. Yes\n› 2. No"
+	second, _, _, _ := srv.pollStatus()
+	if first.PromptID != second.PromptID {
+		t.Fatal("terminal decoration changed the request identity")
 	}
 }
 

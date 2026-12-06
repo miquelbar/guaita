@@ -52,6 +52,7 @@ type AgentStatus struct {
 	CodexActivity bool           `json:"-"`
 	NativeSession NativeSession  `json:"-"`
 	TerminalID    string         `json:"-"`
+	PromptID      string         `json:"-"`
 }
 
 type paneMeta struct {
@@ -863,6 +864,7 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 				AgentState:    panes[i].AgentState,
 				Title:         panes[i].Title,
 				HerdrOnline:   true,
+				TerminalID:    panes[i].TerminalID,
 			})
 		}
 	}
@@ -1174,6 +1176,7 @@ func getTmuxStatus(preferredPane string) (AgentStatus, []AgentStatus, bool) {
 				AgentState:    state,
 				Title:         title,
 				HerdrOnline:   true,
+				TerminalID:    terminalID,
 			})
 		}
 	}

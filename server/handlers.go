@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -157,6 +156,7 @@ type Server struct {
 	cfg               Config
 	pairingClaimed    bool
 	activeSessionID   string
+	activeSessionEnd  time.Time
 	activeAdminCookie string
 	selectedPane      string
 	telegramNotifier  *notify.TelegramNotifier
@@ -169,6 +169,9 @@ type Server struct {
 	actionSender      func(string) error
 	actionPaneSender  func(string, string) error
 	activityReader    herdr.ActivityReader
+	promptMu          sync.Mutex
+	prompts           map[string]observedPrompt
+	telegramActionMu  sync.Mutex
 }
 
 // New creates and configures a new Server instance.
@@ -359,7 +362,13 @@ func (s *Server) SetToken(token string) {
 	defer s.mu.Unlock()
 	s.cfg.SessionToken = token
 	s.pairingClaimed = false
+	s.revokeRemoteSessionLocked()
+}
+
+func (s *Server) revokeRemoteSessionLocked() {
 	s.activeSessionID = ""
+	s.activeSessionEnd = time.Time{}
+	s.hub.DisconnectRemote()
 }
 
 func (s *Server) scheme() string {
@@ -390,7 +399,7 @@ func (s *Server) PairingURL() string {
 	if s.cfg.PublicURL != "" {
 		return fmt.Sprintf("%s/?token=%s", s.cfg.PublicURL, s.cfg.SessionToken)
 	}
-	return fmt.Sprintf("%s://%s:%s/?token=%s", s.scheme(), s.cfg.LocalIP, s.cfg.Port, s.cfg.SessionToken)
+	return fmt.Sprintf("%s://%s/?token=%s", s.scheme(), net.JoinHostPort(s.cfg.LocalIP, s.cfg.Port), s.cfg.SessionToken)
 }
 
 // BaseURL constructs the base URL without any authentication token.
@@ -400,7 +409,7 @@ func (s *Server) BaseURL() string {
 	if s.cfg.PublicURL != "" {
 		return s.cfg.PublicURL + "/"
 	}
-	return fmt.Sprintf("%s://%s:%s/", s.scheme(), s.cfg.LocalIP, s.cfg.Port)
+	return fmt.Sprintf("%s://%s/", s.scheme(), net.JoinHostPort(s.cfg.LocalIP, s.cfg.Port))
 }
 
 // isLoopbackDirect returns true only for direct loopback connections without reverse-proxy headers
@@ -526,14 +535,11 @@ func (s *Server) BanIP(ip string) {
 	}
 	s.mu.Lock()
 	s.bannedIPs[ip] = time.Now()
-	s.mu.Unlock()
-
 	s.hub.DisconnectByIP(ip)
 	if s.hub.RemoteCount() == 0 {
-		s.mu.Lock()
-		s.activeSessionID = ""
-		s.mu.Unlock()
+		s.revokeRemoteSessionLocked()
 	}
+	s.mu.Unlock()
 	s.RecordAudit(ip, "CLIENT_BAN", "IP banned by localhost admin")
 }
 
@@ -589,10 +595,13 @@ func (s *Server) IsAuthorized(r *http.Request) bool {
 	}
 
 	s.mu.RLock()
-	activeID := s.activeSessionID
-	s.mu.RUnlock()
+	defer s.mu.RUnlock()
+	return s.remoteSessionValidLocked(r)
+}
 
-	if activeID == "" {
+func (s *Server) remoteSessionValidLocked(r *http.Request) bool {
+	activeID := s.activeSessionID
+	if activeID == "" || !time.Now().Before(s.activeSessionEnd) {
 		return false
 	}
 
@@ -611,23 +620,24 @@ func (s *Server) IsAuthorized(r *http.Request) bool {
 }
 
 // claimPairingToken atomically exchanges the one-time pairing token for a unique session ID.
-func (s *Server) claimPairingToken(provided string) (string, bool) {
+func (s *Server) claimPairingToken(provided string) (string, time.Time, bool) {
 	if provided == "" {
-		return "", false
+		return "", time.Time{}, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.pairingClaimed || s.cfg.SessionToken == "" {
-		return "", false
+		return "", time.Time{}, false
 	}
 	if !constantTimeEqual(provided, s.cfg.SessionToken) {
-		return "", false
+		return "", time.Time{}, false
 	}
 
 	s.pairingClaimed = true
 	s.activeSessionID = generateRandomHex(32)
-	return s.activeSessionID, true
+	s.activeSessionEnd = time.Now().UTC().AddDate(0, 0, s.cfg.SessionDays).Truncate(time.Second)
+	return s.activeSessionID, s.activeSessionEnd, true
 }
 
 func (s *Server) checkRemoteAuth(w http.ResponseWriter, r *http.Request) bool {
@@ -754,7 +764,7 @@ func (s *Server) HandleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if queryToken := r.URL.Query().Get("token"); queryToken != "" {
-		if sessionID, ok := s.claimPairingToken(queryToken); ok {
+		if sessionID, expires, ok := s.claimPairingToken(queryToken); ok {
 			s.limiter.reset(ip)
 			s.RecordAudit(ip, "PAIR_SUCCESS", r.UserAgent())
 			isSecure := s.cfg.TLSEnabled ||
@@ -764,7 +774,7 @@ func (s *Server) HandleIndex(w http.ResponseWriter, r *http.Request) {
 			http.SetCookie(w, &http.Cookie{
 				Name:     "guaita_session",
 				Value:    sessionID,
-				Expires:  time.Now().Add(time.Duration(s.cfg.SessionDays) * 24 * time.Hour),
+				Expires:  expires,
 				HttpOnly: true,
 				SameSite: http.SameSiteLaxMode,
 				Secure:   isSecure,
@@ -810,7 +820,7 @@ type wsPayload struct {
 	QRBase64      string                  `json:"qr_base64,omitempty"`
 }
 
-func (s *Server) pollStatus() (herdr.AgentStatus, []herdr.AgentStatus, string, error) {
+func (s *Server) readStatus() (herdr.AgentStatus, []herdr.AgentStatus, string, error) {
 	s.mu.RLock()
 	preferred := s.selectedPane
 	customProvider := s.statusProvider
@@ -852,7 +862,9 @@ func (s *Server) sendPaneAction(paneID, action string) error {
 	return herdr.SendActionToPane(paneID, action)
 }
 
-func (s *Server) sendCoordinatedAction(paneID, action string, requirePending bool) error {
+func (s *Server) sendCoordinatedAction(paneID, action string) error {
+	s.promptMu.Lock()
+	defer s.promptMu.Unlock()
 	s.mu.RLock()
 	dispatcher := s.cfg.Dispatcher
 	s.mu.RUnlock()
@@ -864,10 +876,6 @@ func (s *Server) sendCoordinatedAction(paneID, action string, requirePending boo
 	if claim == notify.ClaimConsumed {
 		return errApprovalConsumed
 	}
-	if requirePending && claim == notify.ClaimMissing {
-		return errApprovalConsumed
-	}
-
 	err := s.sendPaneAction(paneID, action)
 	if claim == notify.ClaimAcquired {
 		dispatcher.FinishWaiting(paneID, action, err == nil)
@@ -876,17 +884,34 @@ func (s *Server) sendCoordinatedAction(paneID, action string, requirePending boo
 }
 
 // HandleTelegramAction routes a Telegram callback through the shared approval state.
-func (s *Server) HandleTelegramAction(rawAction string) error {
-	paneID, action, ok := notify.ParseTelegramAction(rawAction)
-	if !ok {
-		return errors.New("unsupported action")
+func (s *Server) HandleTelegramAction(source *notify.TelegramNotifier, action notify.TelegramAction) error {
+	s.telegramActionMu.Lock()
+	defer s.telegramActionMu.Unlock()
+	s.mu.RLock()
+	active := source != nil && s.telegramNotifier == source
+	dispatcher := s.cfg.Dispatcher
+	s.mu.RUnlock()
+	if !active || dispatcher == nil {
+		return errApprovalConsumed
 	}
-	if paneID == "" {
-		s.mu.RLock()
-		paneID = s.selectedPane
-		s.mu.RUnlock()
+	s.promptMu.Lock()
+	defer s.promptMu.Unlock()
+	s.pollStatusLocked()
+	prompt := s.prompts[action.PaneID]
+	if prompt.id != action.PromptKey || action.PromptKey == "" || prompt.used || reviewOnlyPrompt(prompt.status.PromptType) ||
+		dispatcher.ClaimPrompt(action.PaneID, action.PromptKey) != notify.ClaimAcquired {
+		return errApprovalConsumed
 	}
-	return s.sendCoordinatedAction(paneID, action, true)
+	// Consume the request even if delivery fails after writing part of the input.
+	prompt.used = true
+	s.prompts[action.PaneID] = prompt
+	err := s.sendPaneAction(action.PaneID, action.Action)
+	if err != nil {
+		dispatcher.FinishWaiting(action.PaneID, "unconfirmed", true)
+		return errors.New("Could not confirm delivery. Review the current request in Guaita")
+	}
+	dispatcher.FinishWaiting(action.PaneID, action.Action, true)
+	return nil
 }
 
 func (s *Server) maskConsumedWaiting(status *herdr.AgentStatus) {
@@ -919,48 +944,11 @@ func (s *Server) maskConsumedWaiting(status *herdr.AgentStatus) {
 	}
 }
 
-var (
-	promptTimerRegex   = regexp.MustCompile(`(?i)(\b\d+[smhd]\b|\[\d+:\d+\]|\(\d+s\)|\b\d+m\d+s\b)`)
-	promptClockRegex   = regexp.MustCompile(`\b\d{1,2}:\d{2}(:\d{2})?\b`)
-	promptCounterRegex = regexp.MustCompile(`(?i)\b\d+\s*(tokens|bytes|kb|mb|gb|ms)\b`)
-	promptCursorRegex  = regexp.MustCompile(`[❯›»*•\-_=│┃║|/\\—─▌_]+`)
-)
-
-func normalizePromptKey(promptType, promptText string, options []notify.NotificationOption) string {
-	raw := promptText
-	if lines := strings.Split(strings.TrimSpace(promptText), "\n"); len(lines) > 0 {
-		raw = lines[0]
-		for _, l := range lines {
-			trimmed := strings.TrimSpace(l)
-			if trimmed != "" && !strings.HasPrefix(trimmed, "─") && !strings.HasPrefix(trimmed, "═") &&
-				!(promptType == "question" && herdr.IsQuestionProgressLine(trimmed)) {
-				raw = trimmed
-				break
-			}
-		}
-	}
-	cleaned := promptTimerRegex.ReplaceAllString(raw, "")
-	cleaned = promptClockRegex.ReplaceAllString(cleaned, "")
-	cleaned = promptCounterRegex.ReplaceAllString(cleaned, "")
-	cleaned = promptCursorRegex.ReplaceAllString(cleaned, "")
-	cleaned = strings.Join(strings.Fields(cleaned), " ")
-
-	optKeys := make([]string, 0, len(options))
-	for _, o := range options {
-		optKeys = append(optKeys, o.Key)
-	}
-
-	return fmt.Sprintf("%s:%s:opts=%s", promptType, cleaned, strings.Join(optKeys, ","))
-}
-
 // StartMonitor polls statusProvider in the background and dispatches notifications
 // even when no browser or mobile WebSocket client is connected.
 func (s *Server) StartMonitor(stop <-chan struct{}) {
 	go herdr.WatchAgentBlocked(stop, func() {
-		_, waiting, _, err := s.pollStatus()
-		if err == nil {
-			s.dispatchWaitingStatuses(waiting)
-		}
+		s.pollStatus()
 	})
 
 	ticker := time.NewTicker(s.cfg.PollInterval)
@@ -968,9 +956,8 @@ func (s *Server) StartMonitor(stop <-chan struct{}) {
 	var turns completedTurns
 
 	for {
-		status, waiting, _, err := s.pollStatus()
+		status, _, _, err := s.pollStatus()
 		if err == nil {
-			s.dispatchWaitingStatuses(waiting)
 			for _, paneID := range turns.observe(status.Panes) {
 				s.notifyTurnFinished(paneID)
 			}
@@ -1016,6 +1003,10 @@ func isActionablePrompt(kind, text, agentState string, choices int) bool {
 	return kind != "question" || choices > 0 || agentState == "blocked" || herdr.IsExplicitInputPrompt(text)
 }
 
+func reviewOnlyPrompt(kind string) bool {
+	return herdr.UsesQuestionAction(kind) || kind == herdr.PromptTerminalReview
+}
+
 func (s *Server) notifyTurnFinished(paneID string) {
 	s.mu.RLock()
 	notifier := s.telegramNotifier
@@ -1044,7 +1035,7 @@ func (s *Server) dispatchWaitingStatuses(waiting []herdr.AgentStatus) {
 
 		label := "Approval Required"
 		body := st.Output
-		reviewOnly := herdr.UsesQuestionAction(st.PromptType) || st.PromptType == herdr.PromptTerminalReview
+		reviewOnly := reviewOnlyPrompt(st.PromptType)
 		if reviewOnly {
 			label = "Question Pending"
 			body = st.PromptText
@@ -1071,9 +1062,9 @@ func (s *Server) dispatchWaitingStatuses(waiting []herdr.AgentStatus) {
 				Style: o.Style,
 			})
 		}
-		promptKey := normalizePromptKey(st.PromptType, st.PromptText, notifOpts)
-		if id := herdr.QuestionActionID(st.PromptType, st.PromptText, st.PromptOptions); id != "" {
-			promptKey = id
+		promptKey := st.PromptID
+		if promptKey == "" {
+			promptKey = promptContent(st)
 		}
 
 		events = append(events, notify.NotificationEvent{
@@ -1113,7 +1104,7 @@ func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsP
 	}
 	var questionID string
 	if status.Waiting && herdr.UsesQuestionAction(status.PromptType) {
-		questionID = herdr.QuestionActionID(status.PromptType, status.PromptText, status.PromptOptions)
+		questionID = status.PromptID
 	}
 	return wsPayload{
 		Output:        status.Output,
@@ -1185,12 +1176,15 @@ func (s *Server) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	defer conn.Close()
 
 	clientAddr := remoteIP
-	if !isLocal {
-		s.RecordAudit(remoteIP, "WS_CONNECT", r.UserAgent())
-	} else {
+	if isLocal {
 		clientAddr = r.RemoteAddr
 	}
-	s.hub.Register(conn, clientAddr, r.UserAgent(), isLocal)
+	if !s.registerWebSocket(conn, r, remoteIP, clientAddr, isLocal) {
+		return
+	}
+	if !isLocal {
+		s.RecordAudit(remoteIP, "WS_CONNECT", r.UserAgent())
+	}
 	defer func() {
 		s.hub.Unregister(conn)
 		if !isLocal {
@@ -1210,8 +1204,7 @@ func (s *Server) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	writeStatus := func() error {
-		status, waiting, preferred, _ := s.pollStatus()
-		s.dispatchWaitingStatuses(waiting)
+		status, _, preferred, _ := s.pollStatus()
 		payload := s.sessionSnapshot(status, preferred)
 		if isLocal {
 			payload.Clients = s.hub.ListClients()
@@ -1223,7 +1216,20 @@ func (s *Server) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		deadline := time.Now().Add(5 * time.Second)
+		if !isLocal {
+			s.mu.RLock()
+			valid := s.remoteSessionValidLocked(r) && s.bannedIPs[remoteIP].IsZero()
+			expires := s.activeSessionEnd
+			s.mu.RUnlock()
+			if !valid {
+				return net.ErrClosed
+			}
+			if expires.Before(deadline) {
+				deadline = expires
+			}
+		}
+		_ = conn.SetWriteDeadline(deadline)
 		return conn.WriteJSON(payload)
 	}
 
@@ -1245,6 +1251,16 @@ func (s *Server) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+func (s *Server) registerWebSocket(conn *websocket.Conn, r *http.Request, remoteIP, clientAddr string, isLocal bool) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if !isLocal && (!s.remoteSessionValidLocked(r) || !s.bannedIPs[remoteIP].IsZero()) {
+		return false
+	}
+	s.hub.Register(conn, clientAddr, r.UserAgent(), isLocal)
+	return true
 }
 
 func (s *Server) requirePostAndSameOrigin(w http.ResponseWriter, r *http.Request) bool {
@@ -1318,9 +1334,9 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "Bad Request: invalid or oversized reply", http.StatusBadRequest)
 				return
 			}
-			err = herdr.SendQuestionReply(paneID, questionID, reply)
+			err = s.sendObservedQuestion(paneID, questionID, reply, true)
 		} else {
-			err = herdr.SendQuestionAction(paneID, questionID, action)
+			err = s.sendObservedQuestion(paneID, questionID, action, false)
 		}
 		if errors.Is(err, herdr.ErrQuestionChanged) {
 			http.Error(w, "Conflict: question has changed", http.StatusConflict)
@@ -1383,7 +1399,7 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 		case clean == "left" || clean == "right" || clean == "up" || clean == "down":
 			err = s.sendPaneAction(paneID, clean)
 		default:
-			err = s.sendCoordinatedAction(paneID, clean, false)
+			err = s.sendCoordinatedAction(paneID, clean)
 		}
 		if err != nil {
 			if errors.Is(err, herdr.ErrMultilineUnsupported) {
@@ -1579,14 +1595,15 @@ func (s *Server) HandleDisconnectClient(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	id := r.FormValue("id")
+	s.mu.Lock()
 	ip, _ := s.hub.GetClientIP(id)
-	if id != "" && s.hub.Disconnect(id) {
+	disconnected := id != "" && s.hub.Disconnect(id)
+	if disconnected && s.hub.RemoteCount() == 0 {
+		s.revokeRemoteSessionLocked()
+	}
+	s.mu.Unlock()
+	if disconnected {
 		s.RecordAudit(ip, "CLIENT_KICK", "Disconnected client id="+id)
-		if s.hub.RemoteCount() == 0 {
-			s.mu.Lock()
-			s.activeSessionID = ""
-			s.mu.Unlock()
-		}
 	}
 	w.WriteHeader(http.StatusOK)
 }
@@ -1655,7 +1672,6 @@ func (s *Server) HandleRegenerateToken(w http.ResponseWriter, r *http.Request) {
 
 	newToken := generateRandomHex(16)
 	s.SetToken(newToken)
-	s.hub.DisconnectRemote()
 	s.RecordAudit("127.0.0.1", "TOKEN_REGENERATE", "Pairing token regenerated and remote sessions revoked")
 
 	newURL := s.PairingURL()
@@ -1775,6 +1791,8 @@ func (s *Server) HandleTelegramPreference(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) updateTelegramPreference(w http.ResponseWriter, token, chat string, enabled bool) {
+	s.telegramActionMu.Lock()
+	defer s.telegramActionMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	saveToken, saveChat := token, chat

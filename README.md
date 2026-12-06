@@ -194,6 +194,7 @@ Or with your own trusted certificate (e.g., generated via `mkcert`):
 | `-config` | `~/.config/guaita/config.json` | Path to persistent local JSON config (`0600` permissions) |
 | `-port` | `8085` | HTTP/HTTPS & WebSocket server port |
 | `-days` | `7` | Persistent session validity in days |
+| `-bind` | Automatic | Listener IP address. Defaults to loopback for a plaintext tunnel origin and all interfaces otherwise. |
 | `-tls` | `true` | Enable HTTPS/WSS with an auto-generated ephemeral ECDSA P-256 certificate |
 | `-tls-cert` | `""` | Path to a custom TLS certificate PEM file (implies `-tls`) |
 | `-tls-key` | `""` | Path to a custom TLS private key PEM file (implies `-tls`) |
@@ -202,6 +203,7 @@ Or with your own trusted certificate (e.g., generated via `mkcert`):
 | `-admin-token` | *(auto-generated)* | Custom localhost admin token (used when `-admin-auth=true`) |
 | `-ntfy` | *(auto-generated)* | Private topic name on ntfy.sh |
 | `-ntfy-server` | `https://ntfy.sh` | ntfy server URL (public or self-hosted) |
+| `-ntfy-include-output` | `false` | Include terminal output when sending notifications to a private relay. Public ntfy.sh alerts contain only metadata. |
 | `-telegram-token` | `""` or `$TELEGRAM_BOT_TOKEN` | Telegram Bot API token |
 | `-telegram-chat-id` | `""` or `$TELEGRAM_CHAT_ID` | Telegram target Chat ID |
 
@@ -212,6 +214,9 @@ Or with your own trusted certificate (e.g., generated via `mkcert`):
 You can expose Guaita securely outside your LAN using `cloudflared` (no port forwarding required, valid HTTPS certificate for iOS PWA & Safari).
 
 ### Option A: Plain HTTP locally (recommended when Cloudflare terminates TLS)
+
+Guaita binds the plaintext origin to loopback and uses the public HTTPS URL in both pairing QR codes.
+
 ```bash
 # Terminal 1: Start Guaita with TLS disabled locally and your public tunnel URL
 guaita -tls=false -public-url https://guaita.yourdomain.com

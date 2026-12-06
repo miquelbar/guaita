@@ -141,6 +141,7 @@ func main() {
 	defaultCfgPath, _ := config.DefaultPath()
 	configFlag := flag.String("config", defaultCfgPath, "Path to persistent JSON configuration file")
 	port := flag.String("port", "8085", "Web server port")
+	bind := flag.String("bind", "", "Listener IP address (defaults to loopback for a plaintext tunnel origin)")
 	backend := flag.String("backend", "auto", "Terminal backend: auto or tmux")
 	days := flag.Int("days", 7, "Persistent mobile session lifetime in days")
 	useTLS := flag.Bool("tls", true, "Enable HTTPS/WSS with an auto-generated self-signed certificate (use -tls=false for plain HTTP)")
@@ -151,6 +152,7 @@ func main() {
 	adminTokenFlag := flag.String("admin-token", "", "Custom localhost admin token (auto-generated when -admin-auth is enabled)")
 	ntfyTopicFlag := flag.String("ntfy", "", "ntfy.sh topic name for iOS push alerts (defaults to auto-generated)")
 	ntfyServer := flag.String("ntfy-server", "https://ntfy.sh", "ntfy server URL")
+	ntfyIncludeOutput := flag.Bool("ntfy-include-output", false, "Include terminal output in notifications to a private ntfy relay")
 	telegramToken := flag.String("telegram-token", "", "Telegram Bot Token for iOS alerts")
 	telegramChatID := flag.String("telegram-chat-id", "", "Telegram Chat ID for iOS alerts")
 	flag.Parse()
@@ -172,6 +174,12 @@ func main() {
 	// Merge precedence: defaults -> config.json -> env vars -> explicit CLI flags
 	if !explicitFlags["port"] && fileCfg.Port != "" {
 		*port = fileCfg.Port
+	}
+	if !explicitFlags["bind"] {
+		*bind = fileCfg.Bind
+	}
+	if !explicitFlags["ntfy-include-output"] {
+		*ntfyIncludeOutput = fileCfg.NtfyIncludeOutput
 	}
 	if !explicitFlags["days"] && fileCfg.SessionDays > 0 {
 		*days = fileCfg.SessionDays
@@ -210,6 +218,16 @@ func main() {
 	}
 
 	tlsEnabled := *useTLS || (*tlsCert != "" && *tlsKey != "")
+	if *bind == "" {
+		*bind = "0.0.0.0"
+		if !tlsEnabled && *publicURLFlag != "" {
+			*bind = "127.0.0.1"
+		}
+	}
+	bindIP := net.ParseIP(*bind)
+	if bindIP == nil {
+		log.Fatal("Invalid bind address: provide an IP address")
+	}
 	scheme := "http"
 	if tlsEnabled {
 		scheme = "https"
@@ -217,7 +235,9 @@ func main() {
 
 	sessionToken := generateToken()
 	localIP := getLocalIP()
-	pairingURL := fmt.Sprintf("%s://%s:%s/?token=%s", scheme, localIP, *port, sessionToken)
+	if !bindIP.IsUnspecified() {
+		localIP = bindIP.String()
+	}
 
 	adminToken := ""
 	adminURL := fmt.Sprintf("%s://localhost:%s/admin", scheme, *port)
@@ -238,31 +258,13 @@ func main() {
 	// Initialize Multi-Channel Notification Engine
 	dispatcher := notify.NewDispatcher()
 	ntfyNotifier := notify.NewNtfy(*ntfyServer, ntfyTopic)
+	ntfyNotifier.IncludeOutput = *ntfyIncludeOutput
 	dispatcher.Register(ntfyNotifier)
 
 	webPushStore := notify.NewWebPushStore()
 	dispatcher.Register(webPushStore)
 
 	telegramActive := *telegramToken != "" && *telegramChatID != "" && !fileCfg.TelegramDisabled
-
-	fmt.Printf("\n🛡️ [Guaita 2026] Sentinel active with %d-day session persistence.\n", *days)
-	fmt.Printf("🖥️  Localhost Admin:   %s\n", adminURL)
-	fmt.Printf("📱 Mobile Pairing URL: %s\n", pairingURL)
-	fmt.Printf("🔔 ntfy.sh iOS Push:   %s/%s\n", *ntfyServer, ntfyTopic)
-	if telegramActive {
-		fmt.Printf("💬 Telegram Bot Alert: Active\n")
-	}
-	if !tlsEnabled && !strings.HasPrefix(*publicURLFlag, "https://") {
-		fmt.Println("⚠️  WARNING: Running over plain HTTP without TLS. LAN Wi-Fi traffic is unencrypted; use -tls or an HTTPS tunnel (-public-url https://...) on untrusted networks.")
-	}
-	fmt.Println()
-
-	qrString, err := renderQR(pairingURL)
-	if err == nil {
-		fmt.Println(qrString)
-	} else {
-		log.Printf("Warning: failed to render terminal QR code: %v", err)
-	}
 
 	srv := server.New(server.Config{
 		Backend:         *backend,
@@ -282,8 +284,27 @@ func main() {
 		TelegramEnabled: telegramActive,
 		ConfigPath:      cfgPath,
 	})
+	pairingURL := srv.PairingURL()
+	fmt.Printf("\n🛡️ [Guaita 2026] Sentinel active with %d-day session persistence.\n", *days)
+	fmt.Printf("🖥️  Localhost Admin:   %s\n", adminURL)
+	fmt.Printf("📱 Mobile Pairing URL: %s\n", pairingURL)
+	fmt.Printf("🔔 ntfy.sh iOS Push:   %s/%s\n", *ntfyServer, ntfyTopic)
+	if telegramActive {
+		fmt.Printf("💬 Telegram Bot Alert: Active\n")
+	}
+	if !tlsEnabled && !bindIP.IsLoopback() {
+		fmt.Println("⚠️  WARNING: Running over plain HTTP without TLS. LAN Wi-Fi traffic is unencrypted; use -tls or an HTTPS tunnel (-public-url https://...) on untrusted networks.")
+	}
+	fmt.Println()
 
-	addr := fmt.Sprintf("0.0.0.0:%s", *port)
+	qrString, err := renderQR(pairingURL)
+	if err == nil {
+		fmt.Println(qrString)
+	} else {
+		log.Printf("Warning: failed to render terminal QR code: %v", err)
+	}
+
+	addr := net.JoinHostPort(*bind, *port)
 	go srv.StartMonitor(nil)
 	httpServer := &http.Server{
 		Addr:              addr,

@@ -50,12 +50,12 @@ type Notifier interface {
 
 // ResolutionNotifier updates a previously delivered notification after an action wins the request.
 type ResolutionNotifier interface {
-	Resolve(paneID, action string) error
+	Resolve(paneID, promptKey, action string) error
 }
 
 // PendingNotifier resets channel-local state before a new request is delivered.
 type PendingNotifier interface {
-	BeginPending(paneID string)
+	BeginPending(paneID, promptKey string)
 }
 
 // Dispatcher coordinates multi-channel delivery with per-pane state transition deduplication.
@@ -65,7 +65,8 @@ type Dispatcher struct {
 	waitingByPane   map[string]waitingState
 	promptKeyByPane map[string]string
 	deliveredByPane map[string]map[string]bool
-	inFlightByPane  map[string]map[string]bool
+	inFlightByPane  map[string]map[string]uint64
+	deliverySeq     uint64
 }
 
 // NewDispatcher creates an empty notification dispatcher.
@@ -75,7 +76,7 @@ func NewDispatcher() *Dispatcher {
 		waitingByPane:   make(map[string]waitingState),
 		promptKeyByPane: make(map[string]string),
 		deliveredByPane: make(map[string]map[string]bool),
-		inFlightByPane:  make(map[string]map[string]bool),
+		inFlightByPane:  make(map[string]map[string]uint64),
 	}
 }
 
@@ -119,7 +120,7 @@ func (d *Dispatcher) Unregister(name string) {
 func (d *Dispatcher) resetPaneDeliveryLocked(key, promptKey string) {
 	d.promptKeyByPane[key] = promptKey
 	d.deliveredByPane[key] = make(map[string]bool, len(d.notifiers))
-	d.inFlightByPane[key] = make(map[string]bool, len(d.notifiers))
+	d.inFlightByPane[key] = make(map[string]uint64, len(d.notifiers))
 }
 
 func (d *Dispatcher) deletePaneStateLocked(key string) {
@@ -134,16 +135,17 @@ func (d *Dispatcher) deliverMissingLocked(key string, event NotificationEvent) {
 		d.deliveredByPane[key] = make(map[string]bool, len(d.notifiers))
 	}
 	if d.inFlightByPane[key] == nil {
-		d.inFlightByPane[key] = make(map[string]bool, len(d.notifiers))
+		d.inFlightByPane[key] = make(map[string]uint64, len(d.notifiers))
 	}
-	promptKey := d.promptKeyByPane[key]
 
 	for _, n := range d.notifiers {
 		chName := n.Name()
-		if d.deliveredByPane[key][chName] || d.inFlightByPane[key][chName] {
+		if d.deliveredByPane[key][chName] || d.inFlightByPane[key][chName] != 0 {
 			continue
 		}
-		d.inFlightByPane[key][chName] = true
+		d.deliverySeq++
+		ticket := d.deliverySeq
+		d.inFlightByPane[key][chName] = ticket
 		go func(target Notifier, name string) {
 			err := target.Notify(event)
 			if err != nil {
@@ -151,8 +153,8 @@ func (d *Dispatcher) deliverMissingLocked(key string, event NotificationEvent) {
 			}
 			d.mu.Lock()
 			defer d.mu.Unlock()
-			if d.inFlightByPane[key] != nil && d.promptKeyByPane[key] == promptKey {
-				d.inFlightByPane[key][name] = false
+			if d.inFlightByPane[key][name] == ticket {
+				delete(d.inFlightByPane[key], name)
 				if err == nil && d.deliveredByPane[key] != nil {
 					d.deliveredByPane[key][name] = true
 				}
@@ -164,7 +166,7 @@ func (d *Dispatcher) deliverMissingLocked(key string, event NotificationEvent) {
 func (d *Dispatcher) beginPending(event NotificationEvent) {
 	for _, notifier := range d.notifiers {
 		if pending, ok := notifier.(PendingNotifier); ok {
-			pending.BeginPending(event.PaneID)
+			pending.BeginPending(event.PaneID, event.PromptKey)
 		}
 	}
 }
@@ -197,7 +199,7 @@ func (d *Dispatcher) DispatchOnWaiting(isWaiting bool, event NotificationEvent) 
 			d.waitingByPane = make(map[string]waitingState)
 			d.promptKeyByPane = make(map[string]string)
 			d.deliveredByPane = make(map[string]map[string]bool)
-			d.inFlightByPane = make(map[string]map[string]bool)
+			d.inFlightByPane = make(map[string]map[string]uint64)
 		} else {
 			d.deletePaneStateLocked(key)
 		}
@@ -222,12 +224,15 @@ func (d *Dispatcher) SyncWaitingPanes(events []NotificationEvent) {
 			d.resetPaneDeliveryLocked(key, ev.PromptKey)
 			d.beginPending(ev)
 			d.deliverMissingLocked(key, ev)
-		} else if d.waitingByPane[key] == waitingPending {
-			if ev.PromptKey != "" && d.promptKeyByPane[key] != "" && ev.PromptKey != d.promptKeyByPane[key] {
+		} else if d.waitingByPane[key] != waitingResolving {
+			if ev.PromptKey != "" && ev.PromptKey != d.promptKeyByPane[key] {
+				d.waitingByPane[key] = waitingPending
 				d.resetPaneDeliveryLocked(key, ev.PromptKey)
 				d.beginPending(ev)
 			}
-			d.deliverMissingLocked(key, ev)
+			if d.waitingByPane[key] == waitingPending {
+				d.deliverMissingLocked(key, ev)
+			}
 		}
 	}
 	for k, st := range d.waitingByPane {
@@ -235,9 +240,9 @@ func (d *Dispatcher) SyncWaitingPanes(events []NotificationEvent) {
 			if st == waitingPending || st == waitingResolving {
 				for _, notifier := range d.notifiers {
 					if resolver, ok := notifier.(ResolutionNotifier); ok {
-						go func(res ResolutionNotifier, pane string) {
-							_ = res.Resolve(pane, "completed")
-						}(resolver, k)
+						go func(res ResolutionNotifier, pane, promptKey string) {
+							_ = res.Resolve(pane, promptKey, "completed")
+						}(resolver, k, d.promptKeyByPane[k])
 					}
 				}
 			}
@@ -257,8 +262,20 @@ func paneKey(paneID string) string {
 func (d *Dispatcher) ClaimWaiting(paneID string) ClaimResult {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	return d.claimWaitingLocked(paneKey(paneID))
+}
 
-	key := paneKey(paneID)
+// ClaimPrompt acquires a pending notification only if it still identifies the current prompt.
+func (d *Dispatcher) ClaimPrompt(paneID, promptKey string) ClaimResult {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if paneID == "" || promptKey == "" || d.promptKeyByPane[paneID] != promptKey {
+		return ClaimMissing
+	}
+	return d.claimWaitingLocked(paneID)
+}
+
+func (d *Dispatcher) claimWaitingLocked(key string) ClaimResult {
 	switch d.waitingByPane[key] {
 	case waitingPending:
 		d.waitingByPane[key] = waitingResolving
@@ -284,6 +301,7 @@ func (d *Dispatcher) FinishWaiting(paneID, action string, success bool) {
 		return
 	}
 	d.waitingByPane[key] = waitingResolved
+	promptKey := d.promptKeyByPane[key]
 	resolvers := make([]ResolutionNotifier, 0, len(d.notifiers))
 	for _, notifier := range d.notifiers {
 		if resolver, ok := notifier.(ResolutionNotifier); ok {
@@ -294,7 +312,7 @@ func (d *Dispatcher) FinishWaiting(paneID, action string, success bool) {
 
 	for _, resolver := range resolvers {
 		go func(target ResolutionNotifier) {
-			if err := target.Resolve(paneID, action); err != nil {
+			if err := target.Resolve(paneID, promptKey, action); err != nil {
 				log.Printf("notification resolution update failed: %v", err)
 			}
 		}(resolver)
