@@ -436,14 +436,14 @@ const mobileTemplate = `<!DOCTYPE html>
     <!-- Session composer -->
     <div class="bottom-bar">
         <div class="quick-chips">
-            <button type="button" class="chip" data-action="enter">↵ Enter</button>
-            <button type="button" class="chip" data-action="esc">⎋ Esc</button>
-            <button type="button" class="chip" data-action="left">Left</button>
-            <button type="button" class="chip" data-action="right">Right</button>
-            <button type="button" class="chip" data-action="up">Up</button>
-            <button type="button" class="chip" data-action="down">Down</button>
-            <button type="button" class="chip" data-action="approve">✓ Approve (Y)</button>
-            <button type="button" class="chip" data-action="reject">✕ Reject (N)</button>
+            <button type="button" class="chip" data-action="enter" data-terminal-key>↵ Enter</button>
+            <button type="button" class="chip" data-action="esc" data-terminal-key>⎋ Esc</button>
+            <button type="button" class="chip" data-action="left" data-terminal-key>Left</button>
+            <button type="button" class="chip" data-action="right" data-terminal-key>Right</button>
+            <button type="button" class="chip" data-action="up" data-terminal-key>Up</button>
+            <button type="button" class="chip" data-action="down" data-terminal-key>Down</button>
+            <button type="button" class="chip" data-action="y" data-terminal-key>Y</button>
+            <button type="button" class="chip" data-action="n" data-terminal-key>N</button>
         </div>
         <form id="mobileInputForm" class="input-pill-box">
             <textarea id="userInput" class="chat-input session-draft" rows="1" aria-label="Message to agent" placeholder="Message to agent" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
@@ -652,11 +652,11 @@ const mobileTemplate = `<!DOCTYPE html>
 
     function updateMobileStateUI(data, usingFallback) {
         const isWaiting = Boolean(data.waiting);
-        const isPendingQuestion = isWaiting && data.prompt_type === 'pending_question';
-        const isGuardedChoice = isGuardedQuestion(data.prompt_type);
+        const isPendingQuestion = isWaiting && data.interaction?.input === 'open';
+        const isGuardedChoice = isGuardedQuestion(data);
         const reviewOnly = data.prompt_type === 'terminal_review';
         const isApproval = data.prompt_type === 'codex_approval';
-        const isQuestion = isWaiting && !isApproval && (data.prompt_type === 'question' || data.prompt_type === 'codex_reply' || isGuardedChoice || reviewOnly);
+        const isQuestion = isWaiting && !isApproval && (data.prompt_type === 'question' || data.interaction?.input === 'reply' || isGuardedChoice || reviewOnly);
         const openQuestion = approvalCard.querySelector('.open-question');
         openQuestion.hidden = !isPendingQuestion || !data.question_id;
         openQuestion.dataset.questionId = data.question_id || '';
@@ -669,6 +669,9 @@ const mobileTemplate = `<!DOCTYPE html>
         if (isOffline) {
             stateLabel = 'Backend offline';
             stateColor = 'var(--text-dim)';
+        } else if (reviewOnly) {
+            stateLabel = 'Review in Terminal';
+            stateColor = 'var(--warning)';
         } else if (isPendingQuestion || isQuestion) {
             stateLabel = isPendingQuestion ? 'Question pending' : isGuardedChoice ? 'Choice required' : 'Waiting for reply';
             stateColor = 'var(--warning)';
@@ -871,7 +874,7 @@ const mobileTemplate = `<!DOCTYPE html>
         if (actionBtn) {
             workspace.send(actionBtn.dataset.action, false,
                 actionBtn.dataset.label || actionBtn.querySelector('.opt-label')?.textContent.trim() || actionBtn.textContent.trim(),
-                actionBtn.dataset.questionId);
+                actionBtn.dataset.questionId, actionBtn.hasAttribute('data-terminal-key'));
         }
     });
 
@@ -1454,14 +1457,14 @@ const adminTemplate = `<!DOCTYPE html>
 
             <div class="chat-footer">
                 <div class="quick-actions">
-                    <button class="btn-quick btn-quick-approve" data-action="approve">✓ Approve (Y)</button>
-                    <button class="btn-quick btn-quick-reject" data-action="reject">✕ Reject (N)</button>
-                    <button class="btn-quick" data-action="enter">↵ Enter</button>
-                    <button class="btn-quick" data-action="esc">⎋ Esc</button>
-                    <button class="btn-quick" data-action="left">Left</button>
-                    <button class="btn-quick" data-action="right">Right</button>
-                    <button class="btn-quick" data-action="up">Up</button>
-                    <button class="btn-quick" data-action="down">Down</button>
+                    <button type="button" class="btn-quick" data-action="enter" data-terminal-key>↵ Enter</button>
+                    <button type="button" class="btn-quick" data-action="esc" data-terminal-key>⎋ Esc</button>
+                    <button type="button" class="btn-quick" data-action="left" data-terminal-key>Left</button>
+                    <button type="button" class="btn-quick" data-action="right" data-terminal-key>Right</button>
+                    <button type="button" class="btn-quick" data-action="up" data-terminal-key>Up</button>
+                    <button type="button" class="btn-quick" data-action="down" data-terminal-key>Down</button>
+                    <button type="button" class="btn-quick" data-action="y" data-terminal-key>Y</button>
+                    <button type="button" class="btn-quick" data-action="n" data-terminal-key>N</button>
                 </div>
                 <form id="adminInputPill" class="chat-input-pill">
                     <textarea id="adminInput" class="txt-chat session-draft" rows="1" aria-label="Message to agent" placeholder="Message to agent" autocomplete="off" spellcheck="false"></textarea>
@@ -1752,11 +1755,11 @@ const adminTemplate = `<!DOCTYPE html>
 
     function updateAdminStateUI(data) {
         const isWaiting = Boolean(data.waiting);
-        const isPendingQuestion = isWaiting && data.prompt_type === 'pending_question';
-        const isGuardedChoice = isGuardedQuestion(data.prompt_type);
+        const isPendingQuestion = isWaiting && data.interaction?.input === 'open';
+        const isGuardedChoice = isGuardedQuestion(data);
         const reviewOnly = data.prompt_type === 'terminal_review';
         const isApproval = data.prompt_type === 'codex_approval';
-        const isQuestion = isWaiting && (data.prompt_type === 'question' || data.prompt_type === 'codex_reply' || reviewOnly);
+        const isQuestion = isWaiting && (data.prompt_type === 'question' || data.interaction?.input === 'reply' || reviewOnly);
         const openQuestion = approvalBanner.querySelector('.open-question');
         openQuestion.hidden = !isPendingQuestion || !data.question_id;
         openQuestion.dataset.questionId = data.question_id || '';
@@ -1767,6 +1770,8 @@ const adminTemplate = `<!DOCTYPE html>
 
         if (isOffline) {
             setSessionState(paneBadge, 'Offline · No active session', 'var(--text-dim)');
+        } else if (reviewOnly) {
+            setSessionState(paneBadge, 'Review in Terminal', 'var(--warning)');
         } else if (isPendingQuestion) {
             setSessionState(paneBadge, 'Question pending', 'var(--warning)');
         } else if (isQuestion) {
@@ -2197,7 +2202,7 @@ const adminTemplate = `<!DOCTYPE html>
         if (actionBtn) {
             workspace.send(actionBtn.dataset.action, false,
                 actionBtn.dataset.label || actionBtn.querySelector('.opt-label')?.textContent.trim() || actionBtn.textContent.trim(),
-                actionBtn.dataset.questionId);
+                actionBtn.dataset.questionId, actionBtn.hasAttribute('data-terminal-key'));
             return;
         }
         const fnBtn = e.target.closest('[data-fn]');

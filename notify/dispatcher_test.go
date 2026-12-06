@@ -558,15 +558,14 @@ func TestTelegramNotifier_CustomOptionsKeyboard(t *testing.T) {
 	}
 	markup := requests[0].payload["reply_markup"].(map[string]interface{})
 	keyboard := markup["inline_keyboard"].([]interface{})
-	// 3 option rows + 1 bottom row (enter/esc) = 4 rows
-	if len(keyboard) != 4 {
-		t.Fatalf("expected 4 keyboard rows, got %d: %+v", len(keyboard), keyboard)
+	if len(keyboard) != len(event.Options) {
+		t.Fatalf("expected only the offered options, got %d rows: %+v", len(keyboard), keyboard)
 	}
 
 	ref := &telegramMessageRef{ID: 99}
 	ref.Chat.ID = 123
 	var firstToken string
-	for index, want := range []string{"1", "2"} {
+	for index, want := range []string{"1", "2", "esc"} {
 		row := keyboard[index].([]interface{})
 		token := row[0].(map[string]interface{})["callback_data"].(string)
 		action, ok := tg.callbackAction(ref, token)

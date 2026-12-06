@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"guaita/herdr"
+	"guaita/notify"
 )
 
 var promptStatusSuffix = regexp.MustCompile(`\s+\[\d{1,2}:\d{2}\]\s+·\s+\d+\s*tokens$`)
@@ -16,13 +17,35 @@ type promptFingerprint struct {
 	completion  uint64
 	stateChange uint64
 	content     string
+	input       herdr.InteractionInput
 }
 
 type observedPrompt struct {
 	id          string
 	fingerprint promptFingerprint
 	status      herdr.AgentStatus
-	used        bool
+	outcome     string
+	unavailable bool
+}
+
+type interactionSnapshot struct {
+	ID    string                 `json:"id"`
+	Input herdr.InteractionInput `json:"input"`
+	State string                 `json:"state"`
+}
+
+func snapshotInteraction(status herdr.AgentStatus) *interactionSnapshot {
+	input := status.Interaction()
+	if !status.Waiting || status.PromptID == "" || input == "" {
+		return nil
+	}
+	state := status.PromptOutcome
+	if state == "" {
+		state = "pending"
+	} else {
+		input = herdr.InteractionReview
+	}
+	return &interactionSnapshot{ID: status.PromptID, Input: input, State: state}
 }
 
 func (s *Server) pollStatus() (herdr.AgentStatus, []herdr.AgentStatus, string, error) {
@@ -34,36 +57,50 @@ func (s *Server) pollStatus() (herdr.AgentStatus, []herdr.AgentStatus, string, e
 func (s *Server) pollStatusLocked() (herdr.AgentStatus, []herdr.AgentStatus, string, error) {
 	status, waiting, preferred, err := s.readStatus()
 	if err != nil {
-		s.prompts = nil
 		return status, waiting, preferred, err
 	}
 	completion := make(map[string]uint64, len(status.Panes))
+	next := make(map[string]observedPrompt, len(waiting))
+	notifications := make([]herdr.AgentStatus, 0, len(waiting))
 	for _, pane := range status.Panes {
 		completion[pane.PaneID] = pane.CompletionSeq
+		if old, ok := s.prompts[pane.PaneID]; ok && pane.CaptureMissing &&
+			old.fingerprint.terminal == pane.TerminalID && old.fingerprint.stateChange == pane.StateSeq &&
+			old.fingerprint.completion == pane.CompletionSeq {
+			old.unavailable = true
+			next[pane.PaneID] = old
+			notifications = append(notifications, old.status)
+		}
 	}
-	next := make(map[string]observedPrompt, len(waiting))
 	for i, pane := range waiting {
-		if pane.PaneID == "" || !isActionablePrompt(pane.PromptType, pane.PromptText, pane.AgentState, len(pane.PromptOptions)) {
+		if pane.PaneID == "" || !shouldNotifyInteraction(pane) {
+			continue
+		}
+		if old := next[pane.PaneID]; old.unavailable {
 			continue
 		}
 		fingerprint := promptFingerprint{
 			terminal: pane.TerminalID, completion: completion[pane.PaneID],
-			stateChange: pane.StateSeq, content: promptContent(pane),
+			stateChange: pane.StateSeq, content: promptContent(pane), input: pane.Interaction(),
 		}
 		prompt := s.prompts[pane.PaneID]
 		if prompt.fingerprint != fingerprint || prompt.id == "" {
 			prompt = observedPrompt{id: generateRandomHex(16), fingerprint: fingerprint}
 		}
 		pane.PromptID = prompt.id
-		pane.PromptUsed = prompt.used
+		pane.PromptOutcome = prompt.outcome
 		waiting[i] = pane
+		notifications = append(notifications, pane)
 		prompt.status = pane
+		prompt.unavailable = false
 		next[pane.PaneID] = prompt
 	}
 	s.prompts = next
-	status.PromptID = next[status.PaneID].id
-	status.PromptUsed = next[status.PaneID].used
-	s.dispatchWaitingStatuses(waiting)
+	if prompt := next[status.PaneID]; !prompt.unavailable {
+		status.PromptID = prompt.id
+		status.PromptOutcome = prompt.outcome
+	}
+	s.dispatchWaitingStatuses(notifications)
 	return status, waiting, preferred, nil
 }
 
@@ -93,18 +130,121 @@ func promptContent(status herdr.AgentStatus) string {
 func (s *Server) sendObservedQuestion(paneID, requestID, action string, reply bool) error {
 	s.promptMu.Lock()
 	defer s.promptMu.Unlock()
-	s.pollStatusLocked()
-	prompt := s.prompts[paneID]
-	if prompt.id != requestID || requestID == "" || prompt.used || !herdr.UsesQuestionAction(prompt.status.PromptType) {
+	if _, _, _, err := s.pollStatusLocked(); err != nil {
 		return herdr.ErrQuestionChanged
 	}
-	err := herdr.SendObservedQuestion(paneID, prompt.fingerprint.content, action, reply, prompt.status)
-	if errors.Is(err, herdr.ErrQuestionChanged) {
-		delete(s.prompts, paneID)
-	} else {
-		// A failed or unconfirmed send may have delivered input. Require a new observation before retrying.
-		prompt.used = true
+	return s.resolveInteractionLocked(paneID, requestID, action, reply)
+}
+
+func (s *Server) sendTerminalKey(paneID, requestID, key string) error {
+	s.promptMu.Lock()
+	defer s.promptMu.Unlock()
+	status, _, _, err := s.pollStatusLocked()
+	if err != nil || paneID == "" {
+		return herdr.ErrQuestionChanged
+	}
+	prompt := s.prompts[paneID]
+	if prompt.unavailable {
+		return herdr.ErrQuestionChanged
+	}
+	if interaction := snapshotInteraction(prompt.status); interaction != nil {
+		if interaction.Input != herdr.InteractionReview || interaction.ID != requestID || !herdr.MatchesPromptVersion(prompt.status) {
+			return herdr.ErrQuestionChanged
+		}
+	} else if requestID != "" {
+		return herdr.ErrQuestionChanged
+	}
+	for _, pane := range status.Panes {
+		if pane.PaneID == paneID && !pane.CaptureMissing {
+			return herdr.SendTerminalKey(paneID, key)
+		}
+	}
+	return herdr.ErrQuestionChanged
+}
+
+func (s *Server) sendConversationMessage(paneID, message string) error {
+	s.promptMu.Lock()
+	defer s.promptMu.Unlock()
+	status, _, _, err := s.pollStatusLocked()
+	if err != nil {
+		return err
+	}
+	for _, pane := range status.Panes {
+		if pane.PaneID != paneID {
+			continue
+		}
+		if pane.Waiting || pane.CaptureMissing {
+			return herdr.ErrAgentBlocked
+		}
+		return herdr.SendMessageToPane(paneID, message)
+	}
+	return herdr.ErrAgentBlocked
+}
+
+func (s *Server) resolveInteractionLocked(paneID, requestID, action string, reply bool) error {
+	prompt := s.prompts[paneID]
+	if prompt.id != requestID || requestID == "" || prompt.unavailable || prompt.outcome != "" || !acceptsInteractionAction(prompt.status, action, reply) {
+		return herdr.ErrQuestionChanged
+	}
+	dispatcher := s.cfg.Dispatcher
+	if dispatcher != nil && dispatcher.ClaimPrompt(paneID, requestID) == notify.ClaimConsumed {
+		return herdr.ErrQuestionChanged
+	}
+	send := s.interactionSender
+	if send == nil {
+		send = herdr.SendObservedQuestion
+	}
+	err := send(paneID, prompt.fingerprint.content, action, reply, prompt.status)
+	if !errors.Is(err, herdr.ErrQuestionChanged) {
+		prompt.outcome = "advanced"
+		if err != nil {
+			prompt.outcome = "unconfirmed"
+		}
 		s.prompts[paneID] = prompt
 	}
+	if dispatcher != nil {
+		result := action
+		if reply {
+			result = "answered"
+		}
+		if err != nil {
+			result = "unconfirmed"
+		}
+		dispatcher.FinishWaiting(paneID, result, prompt.outcome != "")
+	}
 	return err
+}
+
+func acceptsInteractionAction(status herdr.AgentStatus, action string, reply bool) bool {
+	switch status.Interaction() {
+	case herdr.InteractionReply:
+		return reply && strings.TrimSpace(action) != ""
+	case herdr.InteractionOpen:
+		return !reply && action == "open"
+	case herdr.InteractionChoice:
+		return !reply && hasInteractionOption(status.PromptOptions, action, true)
+	case herdr.InteractionMultiChoice:
+		if !reply {
+			seen := make(map[string]bool)
+			for _, key := range strings.Split(action, ",") {
+				if seen[key] || !hasInteractionOption(status.PromptOptions, key, false) {
+					return false
+				}
+				seen[key] = true
+			}
+			return len(seen) > 0
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func hasInteractionOption(options []herdr.PromptOption, key string, allowManual bool) bool {
+	for _, option := range options {
+		if option.Key == key && (allowManual || !option.Manual) {
+			return true
+		}
+	}
+	return false
 }

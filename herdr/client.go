@@ -23,39 +23,41 @@ type PromptOption struct {
 
 // PaneSummary describes an active Herdr or tmux pane for multi-session selection.
 type PaneSummary struct {
-	PaneID        string         `json:"pane_id"`
-	Title         string         `json:"title,omitempty"`
-	Agent         string         `json:"agent,omitempty"`
-	AgentState    string         `json:"agent_state,omitempty"`
-	Waiting       bool           `json:"waiting"`
-	PromptType    string         `json:"prompt_type,omitempty"`
-	PromptText    string         `json:"prompt_text,omitempty"`
-	PromptOptions []PromptOption `json:"prompt_options,omitempty"`
-	Focused       bool           `json:"focused,omitempty"`
-	Backend       string         `json:"backend,omitempty"`
-	TerminalID    string         `json:"-"`
-	CompletionSeq uint64         `json:"-"`
-	StateSeq      uint64         `json:"-"`
+	PaneID         string         `json:"pane_id"`
+	Title          string         `json:"title,omitempty"`
+	Agent          string         `json:"agent,omitempty"`
+	AgentState     string         `json:"agent_state,omitempty"`
+	Waiting        bool           `json:"waiting"`
+	PromptType     string         `json:"prompt_type,omitempty"`
+	PromptText     string         `json:"prompt_text,omitempty"`
+	PromptOptions  []PromptOption `json:"prompt_options,omitempty"`
+	Focused        bool           `json:"focused,omitempty"`
+	Backend        string         `json:"backend,omitempty"`
+	TerminalID     string         `json:"-"`
+	CompletionSeq  uint64         `json:"-"`
+	StateSeq       uint64         `json:"-"`
+	CaptureMissing bool           `json:"-"`
 }
 
 // AgentStatus represents the state of the monitored AI agent via Herdr or tmux.
 type AgentStatus struct {
-	Output        string         `json:"output"`
-	Waiting       bool           `json:"waiting"`
-	PromptType    string         `json:"prompt_type,omitempty"`
-	PromptText    string         `json:"prompt_text,omitempty"`
-	PromptOptions []PromptOption `json:"prompt_options,omitempty"`
-	PaneID        string         `json:"pane_id,omitempty"`
-	AgentState    string         `json:"agent_state,omitempty"`
-	Title         string         `json:"title,omitempty"`
-	HerdrOnline   bool           `json:"herdr_online"`
-	Panes         []PaneSummary  `json:"panes,omitempty"`
-	CodexActivity bool           `json:"-"`
-	NativeSession NativeSession  `json:"-"`
-	TerminalID    string         `json:"-"`
-	PromptID      string         `json:"-"`
-	PromptUsed    bool           `json:"-"`
-	StateSeq      uint64         `json:"-"`
+	Output        string           `json:"output"`
+	Waiting       bool             `json:"waiting"`
+	PromptType    string           `json:"prompt_type,omitempty"`
+	PromptText    string           `json:"prompt_text,omitempty"`
+	PromptOptions []PromptOption   `json:"prompt_options,omitempty"`
+	PaneID        string           `json:"pane_id,omitempty"`
+	AgentState    string           `json:"agent_state,omitempty"`
+	Title         string           `json:"title,omitempty"`
+	HerdrOnline   bool             `json:"herdr_online"`
+	Panes         []PaneSummary    `json:"panes,omitempty"`
+	CodexActivity bool             `json:"-"`
+	NativeSession NativeSession    `json:"-"`
+	TerminalID    string           `json:"-"`
+	PromptID      string           `json:"-"`
+	PromptOutcome string           `json:"-"`
+	PromptInput   InteractionInput `json:"-"`
+	StateSeq      uint64           `json:"-"`
 }
 
 type paneMeta struct {
@@ -850,11 +852,15 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 	for i := range panes {
 		pOut := readPane(bin, panes[i].PaneID)
 		if strings.TrimSpace(pOut) == "" {
+			panes[i].CaptureMissing = true
 			pOut = "Terminal active (waiting for agent activity in pane " + panes[i].PaneID + ")"
 		}
 		outputs[panes[i].PaneID] = pOut
-		isWait, pType, pText, pOpts := analyzePanePrompt(pOut, panes[i].Agent, panes[i].AgentState, panes[i].Waiting)
+		isWait, pType, pText, pOpts := observeTerminalPrompt(pOut, panes[i].Agent, panes[i].AgentState, "herdr", panes[i].StateSeq, panes[i].Waiting)
 		panes[i].Waiting = isWait
+		meta := metaMap[panes[i].PaneID]
+		meta.blocked = isWait
+		metaMap[panes[i].PaneID] = meta
 		panes[i].PromptType = pType
 		panes[i].PromptText = pText
 		panes[i].PromptOptions = pOpts
@@ -1022,6 +1028,9 @@ func SendMessageToPane(paneID, message string) error {
 		}
 		return errors.New("unknown pane")
 	}
+	if meta.blocked {
+		return ErrAgentBlocked
+	}
 	if meta.backend == "herdr" && meta.isAgent {
 		bin := FindHerdrBinary()
 		if strings.EqualFold(meta.agent, "codex") {
@@ -1144,7 +1153,7 @@ func getTmuxStatus(preferredPane string) (AgentStatus, []AgentStatus, bool) {
 			outputText = "Terminal active (waiting for activity in tmux pane " + id + ")"
 		}
 		state := "tmux"
-		isWaiting, promptType, promptText, promptOpts := analyzePrompt(outputText, state, false)
+		isWaiting, promptType, promptText, promptOpts := observeTerminalPrompt(outputText, agent, state, "tmux", 0, false)
 
 		panes = append(panes, PaneSummary{
 			PaneID:        id,
@@ -1163,7 +1172,7 @@ func getTmuxStatus(preferredPane string) (AgentStatus, []AgentStatus, bool) {
 		metadata[id] = paneMeta{
 			isAgent: agent != "", backend: "tmux", agent: agent, command: command,
 			panePID: parts[3], serverPID: parts[4],
-			blocked: isWaiting && (promptType != "question" || len(promptOpts) != 0 || !IsExplicitInputPrompt(promptText)),
+			blocked: isWaiting,
 		}
 		sessionMarkers[id] = parts[6]
 

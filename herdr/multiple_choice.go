@@ -290,12 +290,12 @@ func sendMultipleChoice(bin, pane, agent, output, selection string) error {
 	for time.Now().Before(deadline) {
 		current, ok := parseMultipleChoice(readPane(bin, pane), agent)
 		if !ok || current.prompt != menu.prompt || len(current.options) != len(menu.options) {
-			return ErrQuestionChanged
+			return ErrQuestionUnchanged
 		}
 		matched := true
 		for i, option := range current.options {
 			if option.Label != menu.options[i].Label {
-				return ErrQuestionChanged
+				return ErrQuestionUnchanged
 			}
 			matched = matched && option.Selected == wanted[option.Key]
 		}

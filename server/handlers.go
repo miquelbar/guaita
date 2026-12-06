@@ -171,6 +171,7 @@ type Server struct {
 	statusProvider    func() (herdr.AgentStatus, error)
 	actionSender      func(string) error
 	actionPaneSender  func(string, string) error
+	interactionSender func(string, string, string, bool, herdr.AgentStatus) error
 	activityReader    herdr.ActivityReader
 	promptMu          sync.Mutex
 	prompts           map[string]observedPrompt
@@ -832,6 +833,7 @@ type wsPayload struct {
 	PromptText    string                  `json:"prompt_text,omitempty"`
 	PromptOptions []herdr.PromptOption    `json:"prompt_options,omitempty"`
 	QuestionID    string                  `json:"question_id,omitempty"`
+	Interaction   *interactionSnapshot    `json:"interaction,omitempty"`
 	CodexActivity bool                    `json:"codex_activity,omitempty"`
 	Conversation  string                  `json:"conversation_capture,omitempty"`
 	Activity      *herdr.ActivitySnapshot `json:"activity,omitempty"`
@@ -893,6 +895,18 @@ func (s *Server) sendPaneAction(paneID, action string) error {
 func (s *Server) sendCoordinatedAction(paneID, action string) error {
 	s.promptMu.Lock()
 	defer s.promptMu.Unlock()
+	if (s.actionPaneSender == nil && s.actionSender == nil) || s.statusProvider != nil {
+		status, _, _, err := s.pollStatusLocked()
+		if err != nil {
+			return err
+		}
+		if paneID == "" {
+			paneID = status.PaneID
+		}
+		if prompt := s.prompts[paneID]; prompt.status.Interaction() != "" {
+			return errApprovalConsumed
+		}
+	}
 	s.mu.RLock()
 	dispatcher := s.cfg.Dispatcher
 	s.mu.RUnlock()
@@ -924,21 +938,28 @@ func (s *Server) HandleTelegramAction(source *notify.TelegramNotifier, action no
 	}
 	s.promptMu.Lock()
 	defer s.promptMu.Unlock()
-	s.pollStatusLocked()
+	if _, _, _, err := s.pollStatusLocked(); err != nil {
+		return errApprovalConsumed
+	}
 	prompt := s.prompts[action.PaneID]
-	if prompt.id != action.PromptKey || action.PromptKey == "" || prompt.used || reviewOnlyPrompt(prompt.status.PromptType) ||
+	if prompt.status.PromptType == herdr.PromptTerminalContinue {
+		return s.resolveInteractionLocked(action.PaneID, action.PromptKey, action.Action, false)
+	}
+	if prompt.id != action.PromptKey || action.PromptKey == "" || prompt.unavailable || prompt.outcome != "" || reviewOnlyPrompt(prompt.status) ||
 		!herdr.MatchesPromptVersion(prompt.status) ||
 		dispatcher.ClaimPrompt(action.PaneID, action.PromptKey) != notify.ClaimAcquired {
 		return errApprovalConsumed
 	}
 	// Consume the request even if delivery fails after writing part of the input.
-	prompt.used = true
-	s.prompts[action.PaneID] = prompt
 	err := s.sendPaneAction(action.PaneID, action.Action)
 	if err != nil {
+		prompt.outcome = "unconfirmed"
+		s.prompts[action.PaneID] = prompt
 		dispatcher.FinishWaiting(action.PaneID, "unconfirmed", true)
 		return errors.New("Could not confirm delivery. Review the current request in Guaita")
 	}
+	prompt.outcome = "advanced"
+	s.prompts[action.PaneID] = prompt
 	dispatcher.FinishWaiting(action.PaneID, action.Action, true)
 	return nil
 }
@@ -950,7 +971,7 @@ func (s *Server) maskConsumedWaiting(status *herdr.AgentStatus) {
 	if dispatcher == nil {
 		return
 	}
-	if status.Waiting && !herdr.UsesQuestionAction(status.PromptType) &&
+	if status.Waiting && status.Interaction() == "" &&
 		dispatcher.IsWaitingConsumed(status.PaneID) {
 		status.Waiting = false
 		status.PromptType = ""
@@ -1032,8 +1053,13 @@ func isActionablePrompt(kind, text, agentState string, choices int) bool {
 	return kind != "question" || choices > 0 || agentState == "blocked" || herdr.IsExplicitInputPrompt(text)
 }
 
-func reviewOnlyPrompt(kind string) bool {
-	return herdr.UsesQuestionAction(kind) || kind == herdr.PromptTerminalReview
+func shouldNotifyInteraction(status herdr.AgentStatus) bool {
+	return status.Interaction() != "" ||
+		isActionablePrompt(status.PromptType, status.PromptText, status.AgentState, len(status.PromptOptions))
+}
+
+func reviewOnlyPrompt(status herdr.AgentStatus) bool {
+	return status.PromptType != herdr.PromptTerminalContinue && status.Interaction() != ""
 }
 
 func (s *Server) notifyTurnFinished(paneID string) {
@@ -1058,19 +1084,24 @@ func (s *Server) dispatchWaitingStatuses(waiting []herdr.AgentStatus) {
 	for _, st := range waiting {
 		// An idle agent can end a response with a conversational question. Only notify when
 		// the orchestrator or terminal output identifies a pending interaction.
-		if !isActionablePrompt(st.PromptType, st.PromptText, st.AgentState, len(st.PromptOptions)) {
+		if !shouldNotifyInteraction(st) {
 			continue
 		}
 
 		label := "Approval Required"
 		body := st.Output
-		reviewOnly := reviewOnlyPrompt(st.PromptType)
-		if reviewOnly {
+		reviewOnly := reviewOnlyPrompt(st)
+		if st.PromptType == herdr.PromptTerminalContinue {
+			label = "Continue Required"
+			body = st.PromptText
+		} else if reviewOnly {
 			label = "Question Pending"
 			body = st.PromptText
-			if st.PromptType == herdr.PromptCodexApproval {
+			if st.PromptType == herdr.PromptTerminalReview {
+				label = "Terminal Review Required"
+			} else if st.PromptType == herdr.PromptCodexApproval {
 				label = "Approval Required"
-			} else if st.PromptType == herdr.PromptCodexReply {
+			} else if st.Interaction() == herdr.InteractionReply {
 				label = "Question (Reply Needed)"
 			}
 		} else if len(st.PromptOptions) > 0 {
@@ -1126,7 +1157,8 @@ func (s *Server) HandleStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsPayload {
 	s.maskConsumedWaiting(&status)
-	if status.PromptUsed && herdr.UsesQuestionAction(status.PromptType) {
+	interaction := snapshotInteraction(status)
+	if interaction != nil && interaction.Input == herdr.InteractionReview {
 		status.PromptType = herdr.PromptTerminalReview
 		status.PromptOptions = nil
 	}
@@ -1136,8 +1168,8 @@ func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsP
 		capture = herdr.ReadConversationCapture(status.PaneID)
 	}
 	var questionID string
-	if status.Waiting && herdr.UsesQuestionAction(status.PromptType) {
-		questionID = status.PromptID
+	if interaction != nil && interaction.Input != herdr.InteractionReview {
+		questionID = interaction.ID
 	}
 	return wsPayload{
 		Output:        status.Output,
@@ -1146,6 +1178,7 @@ func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsP
 		PromptText:    status.PromptText,
 		PromptOptions: status.PromptOptions,
 		QuestionID:    questionID,
+		Interaction:   interaction,
 		CodexActivity: status.CodexActivity,
 		Conversation:  capture,
 		Activity:      activity,
@@ -1359,6 +1392,20 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 	multiline := r.PostForm.Get("multiline") == "1"
 	composer := r.PostForm.Get("message") == "1"
 	paneID := strings.TrimSpace(r.FormValue("pane_id"))
+	if r.PostForm.Get("terminal_key") == "1" {
+		err := s.sendTerminalKey(paneID, r.PostForm.Get("question_id"), action)
+		if errors.Is(err, herdr.ErrQuestionChanged) {
+			http.Error(w, "Conflict: terminal changed", http.StatusConflict)
+			return
+		}
+		if err != nil {
+			http.Error(w, "Bad Gateway: failed to send key", http.StatusBadGateway)
+			return
+		}
+		s.RecordAudit(s.effectiveRemoteIP(r), "ACTION", fmt.Sprintf("[%s] Terminal key: %s", paneID, action))
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	if questionID := r.PostForm.Get("question_id"); questionID != "" {
 		var err error
 		if composer {
@@ -1376,7 +1423,7 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, herdr.ErrQuestionUnchanged) {
-			http.Error(w, "The agent did not advance the question", http.StatusGatewayTimeout)
+			http.Error(w, "The agent did not confirm the response", http.StatusGatewayTimeout)
 			return
 		}
 		if errors.Is(err, herdr.ErrQuestionOptionClipped) {
@@ -1390,7 +1437,7 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 		if composer {
 			action = "Reply sent"
 		}
-		s.RecordAudit(s.effectiveRemoteIP(r), "ACTION", fmt.Sprintf("[%s] Question: %s", paneID, action))
+		s.RecordAudit(s.effectiveRemoteIP(r), "ACTION", fmt.Sprintf("[%s] Response: %s", paneID, action))
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -1428,9 +1475,7 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 		var err error
 		switch {
 		case composer:
-			err = herdr.SendMessageToPane(paneID, clean)
-		case clean == "left" || clean == "right" || clean == "up" || clean == "down":
-			err = s.sendPaneAction(paneID, clean)
+			err = s.sendConversationMessage(paneID, clean)
 		default:
 			err = s.sendCoordinatedAction(paneID, clean)
 		}

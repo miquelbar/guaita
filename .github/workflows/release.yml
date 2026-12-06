@@ -40,9 +40,10 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Verify tests and vet
+      - name: Verify tests, privacy, and vet
         run: |
-          go test -count=1 ./...
+          make test-privacy
+          go test -race -count=1 ./...
           go vet ./...
 
       - name: Build cross-platform release archives

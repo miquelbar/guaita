@@ -142,7 +142,7 @@ func codexApproval(output string) (string, []PromptOption, int) {
 // UsesQuestionAction reports whether a prompt is controlled through validated question actions.
 func UsesQuestionAction(kind string) bool {
 	return IsCodexQuestion(kind) || kind == PromptCodexApproval || kind == PromptAgyChoice || kind == PromptCursorChoice || kind == PromptMultipleChoice ||
-		kind == PromptChoiceReview || kind == PromptNumberedChoice
+		kind == PromptChoiceReview || kind == PromptNumberedChoice || kind == PromptTerminalContinue
 }
 
 // IsCodexQuestion reports whether an interactive question uses Codex's question form.
@@ -290,13 +290,20 @@ func SendObservedQuestion(paneID, expectedID, choice string, reply bool, observe
 	bin := FindHerdrBinary()
 	output := readPane(bin, paneID)
 	_, kind, prompt, options := analyzePanePrompt(output, meta.agent, "", false)
+	if observed.PromptType == PromptTerminalContinue {
+		_, kind, prompt, options = observeTerminalPrompt(output, meta.agent, observed.AgentState, "herdr", observed.StateSeq, true)
+	}
 	if QuestionActionID(kind, prompt, options) != expectedID || reply != (kind == PromptCodexReply) ||
 		((IsCodexQuestion(kind) || kind == PromptCodexApproval) && !strings.EqualFold(meta.agent, "codex")) {
 		return ErrQuestionChanged
 	}
 	var keys []string
 	openingEditor := false
-	if kind == PromptCodexApproval {
+	if kind == PromptTerminalContinue {
+		if choice == "continue" {
+			keys = []string{"enter"}
+		}
+	} else if kind == PromptCodexApproval {
 		_, _, focus := codexApproval(output)
 		for i, option := range options {
 			if option.Key == choice {
@@ -370,6 +377,14 @@ func SendObservedQuestion(paneID, expectedID, choice string, reply bool, observe
 			}
 			waiting, currentKind, currentPrompt, currentOptions := analyzePanePrompt(output, meta.agent, "", false)
 			switch {
+			case kind == PromptTerminalContinue:
+				if current, ok := readPromptVersion(bin, paneID); ok &&
+					current.TerminalID == observed.TerminalID && current.StateSeq > observed.StateSeq {
+					_, nextKind, nextPrompt, nextOptions := observeTerminalPrompt(output, meta.agent, observed.AgentState, "herdr", current.StateSeq, true)
+					if QuestionActionID(nextKind, nextPrompt, nextOptions) != expectedID {
+						return nil
+					}
+				}
 			case openingEditor:
 				if currentKind == PromptCodexReply && currentPrompt == prompt {
 					return nil

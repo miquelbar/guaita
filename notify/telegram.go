@@ -147,7 +147,9 @@ func (t *TelegramNotifier) Notify(event NotificationEvent) error {
 
 	headerLine := fmt.Sprintf("Agent in pane <code>%s</code> is paused awaiting human approval:", html.EscapeString(event.PaneID))
 	if event.ReviewOnly {
-		headerLine = fmt.Sprintf("Agent in pane <code>%s</code> has a question pending in its terminal:", html.EscapeString(event.PaneID))
+		headerLine = fmt.Sprintf("Agent in pane <code>%s</code> needs your attention in its terminal:", html.EscapeString(event.PaneID))
+	} else if strings.Contains(event.Title, "Continue Required") {
+		headerLine = fmt.Sprintf("Agent in pane <code>%s</code> is waiting to continue:", html.EscapeString(event.PaneID))
 	} else if strings.Contains(strings.ToLower(event.Title), "question") {
 		headerLine = fmt.Sprintf("Agent in pane <code>%s</code> asked a question and is waiting for your reply:", html.EscapeString(event.PaneID))
 	}
@@ -200,7 +202,6 @@ func (t *TelegramNotifier) Notify(event NotificationEvent) error {
 			}
 			keyboard = append(keyboard, []map[string]string{button(label, opt.Key)})
 		}
-		keyboard = append(keyboard, []map[string]string{button("↵ Send Enter", "enter"), button("⎋ Cancel (Esc)", "esc")})
 	case strings.Contains(strings.ToLower(event.Title), "question"):
 		keyboard = [][]map[string]string{{button("↵ Send Enter", "enter"), button("⎋ Cancel (Esc)", "esc")}}
 	default:
@@ -354,7 +355,11 @@ func (t *TelegramNotifier) Resolve(paneID, promptKey, action string) error {
 	case "reject", "no", "n":
 		label = "❌ REJECTED"
 	case "completed", "resolved", "done":
-		label = "✅ RESOLVED IN TERMINAL"
+		label = "REQUEST CLOSED"
+	case "continue":
+		label = "✅ AGENT ADVANCED"
+	case "answered":
+		label = "✅ ANSWERED"
 	case "unconfirmed":
 		label = "⚠️ RESPONSE DELIVERY UNCONFIRMED"
 	default:

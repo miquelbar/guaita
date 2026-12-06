@@ -670,7 +670,7 @@ const workspaceScript = `
         const signature = JSON.stringify([data.question_id, data.prompt_options]);
         if (container.firstChild && signature === container.dataset.options) return;
         container.dataset.options = signature;
-        if (data.prompt_type === 'multiple_choice') {
+        if (data.interaction?.input === 'multi_choice') {
             const fieldset = document.createElement('fieldset');
             fieldset.className = 'multiple-choices';
             const legend = document.createElement('legend');
@@ -896,20 +896,22 @@ const workspaceScript = `
         container.scrollTop -= Math.max(0, inset - top);
     }
 
-    function isGuardedQuestion(kind) {
-        return ['codex_choice', 'codex_approval', 'agy_choice', 'cursor_choice', 'multiple_choice', 'choice_review', 'numbered_choice'].includes(kind);
+    function isGuardedQuestion(data) {
+        return ['choice', 'multi_choice'].includes(data.interaction?.input);
     }
 
     function activityPromptKey(data) {
-        return JSON.stringify([data.prompt_type, data.prompt_text,
+        return JSON.stringify([data.interaction?.id, data.prompt_type, data.prompt_text,
             data.prompt_options?.map(option => [option.key, option.label])]);
     }
 
     function hasActiveQuestion(data) {
-        return data.waiting && (isGuardedQuestion(data.prompt_type) || ['codex_reply', 'pending_question', 'question', 'terminal_review'].includes(data.prompt_type));
+        return data.waiting && (Boolean(data.interaction) || ['question', 'terminal_review'].includes(data.prompt_type));
     }
 
     function activeQuestionText(data) {
+        if (data.interaction?.state === 'unconfirmed') return 'The agent did not confirm the response. Review the current prompt in Terminal.';
+        if (data.interaction?.state === 'advanced') return 'The agent advanced. Review the current prompt in Terminal.';
         const text = data.prompt_text || 'This session needs your input.';
         if (data.prompt_type === 'pending_question' && data.question_id) {
             return text.replace(/ Press Shift\+Left in Codex to open the question form\.$/, '');
@@ -1209,7 +1211,7 @@ const workspaceScript = `
                     return;
                 }
                 const text = activeQuestionText(data);
-                const prompt = data.prompt_type === 'multiple_choice' ? activityPromptKey(data) : (data.question_id || text);
+                const prompt = data.interaction?.input === 'multi_choice' ? activityPromptKey(data) : (data.interaction?.id || text);
                 const key = JSON.stringify([data.pane_id, prompt]);
                 if (key !== questionKey) {
                     questionKey = key;
@@ -1415,7 +1417,7 @@ const workspaceScript = `
         const sendButton = form.querySelector('button[type="submit"]');
         const drafts = new Map();
         const draftsToReview = new Map();
-        const reviewSubmission = 'Codex did not confirm the send. Check Terminal before resending. Your draft is still here.';
+        const reviewSubmission = 'The agent did not confirm the response. Review Terminal. Your draft is still here.';
         const staleDraft = 'This draft belongs to an earlier prompt. Copy anything you want to keep, then clear the field.';
         const createForm = panel.querySelector('.session-create');
         const agent = createForm.elements.namedItem('agent');
@@ -1684,7 +1686,7 @@ const workspaceScript = `
             }
         });
 
-        async function send(action, composer = false, label = '', questionID = '') {
+        async function send(action, composer = false, label = '', questionID = '', terminalKey = false) {
             if (!action.trim()) return;
             const draft = composer ? drafts.get(active) : null;
             if (composer && (!draft || draftContextChanged(draft))) {
@@ -1713,9 +1715,11 @@ const workspaceScript = `
             }
             const target = active;
             if (composer) questionID = draft.questionID;
+            if (terminalKey) questionID = activeQuestion;
             const confirm = confirmsSubmission;
             const params = new URLSearchParams({ action, pane_id: target });
             if (questionID) params.set('question_id', questionID);
+            if (terminalKey) params.set('terminal_key', '1');
             if (composer) params.set('message', '1');
             if (composer && action.includes('\n')) params.set('multiline', '1');
             sending = true;
@@ -1729,12 +1733,14 @@ const workspaceScript = `
                     if (composer && response.status === 504) draftsToReview.set(target, { draft, at });
                     const messages = {
                         400: 'Message is invalid or too long.',
-                        409: questionID ? 'This question changed. Check Activity for the current options.' :
+                        409: terminalKey ? 'The terminal changed. Check the current prompt before sending a key.' :
+                            questionID ? 'This request changed. Check Activity for the current options.' :
                             composer ? 'The agent needs input. Review Activity or Terminal.' : 'This request was already handled.',
                         412: 'Read the entire option in Codex before choosing it.',
                         422: 'This pane is not ready for multiline input. Check the agent in Terminal.',
                         429: 'A message is already being sent to this session.',
-                        504: composer ? reviewSubmission : 'The agent did not advance. Check the active question and try again.'
+                        502: 'Could not confirm delivery. Review the current prompt in Terminal.',
+                        504: composer ? reviewSubmission : 'The agent did not confirm the response. Review the current prompt in Terminal.'
                     };
                     throw new Error(messages[response.status] || 'The agent did not accept the message.');
                 }
@@ -1746,12 +1752,13 @@ const workspaceScript = `
                         resizeDraft();
                     }
                 }
-                if (composer || ((!questionID || action !== 'open') && !['left', 'right', 'up', 'down'].includes(action))) {
+                if (!terminalKey && (composer || !questionID || action !== 'open')) {
                     onSend(composer ? action : (label || action.toUpperCase()), target, { questionID, at, composer });
                 }
                 if (active === target && pendingSelection === null) {
-                    report(!composer && questionID && action === 'open' ? (activeQuestion === questionID ? 'Opening question…' : '') :
-                        composer && questionID ? 'Reply sent' : composer && confirm ? 'Accepted by Codex' : composer ? 'Sent to terminal' : 'Sent');
+                    report(terminalKey ? 'Key sent to terminal' :
+                        !composer && questionID && action === 'open' ? (activeQuestion === questionID ? 'Opening question…' : '') :
+                        questionID ? 'Agent advanced' : composer && confirm ? 'Accepted by Codex' : composer ? 'Sent to terminal' : 'Sent');
                 }
                 if (onSuccess) onSuccess();
             } catch (error) {
@@ -1799,10 +1806,14 @@ const workspaceScript = `
             },
             update(data) {
                 connected = true;
-                const nextQuestion = data.question_id || (data.waiting && data.prompt_type === 'terminal_review' ? 'terminal-review' : '');
+                const missingReview = data.waiting && data.prompt_type === 'terminal_review' && !data.interaction;
+                const nextQuestion = data.interaction?.id || (missingReview ? 'terminal-review' : '');
                 if (activeQuestion !== nextQuestion && status.textContent === 'Opening question…') report('');
                 activeQuestion = nextQuestion;
-                acceptsQuestionReply = data.prompt_type === 'codex_reply' && Boolean(data.question_id);
+                acceptsQuestionReply = data.interaction?.input === 'reply';
+                for (const key of form.parentElement.querySelectorAll('[data-terminal-key]')) {
+                    key.disabled = missingReview || Boolean(data.interaction && data.interaction.input !== 'review');
+                }
                 const next = data.pane_id || '';
                 selected = data.selected_pane || '';
                 if (next !== active) {

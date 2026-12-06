@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
-    branches: [main]
+    branches: [master]
 
 jobs:
   test-and-build:
@@ -20,6 +20,9 @@ jobs:
 
       - name: Run tests with race detector
         run: go test -race -count=1 -v ./...
+
+      - name: Run publication privacy tests
+        run: make test-privacy
 
       - name: Run go vet
         run: go vet ./...
