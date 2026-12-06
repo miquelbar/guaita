@@ -78,3 +78,48 @@ func TestObservedContinuationChecksVersionAndSendsOneEnter(t *testing.T) {
 		t.Fatalf("continuation sent %v", sent)
 	}
 }
+
+func TestQuestionMenuKeepsAgentChoicesAndSeparatesTerminalControls(t *testing.T) {
+	const question = "Which destination should I choose?"
+	const screen = "☐ Destination\n\n" + question + "\n\n" +
+		"  1. Staging\n     Keep the sandbox isolated.\n" +
+		"  2. Preview\n     Send a fictional preview.\n" +
+		"  3. Type something.\n────────────────────\n❯ 4. Chat about this\n\n" +
+		"Enter to select · ↑/↓ to navigate · Esc to cancel"
+	menu, ok := claudeQuestionMenu(screen, "claude")
+	if !ok || menu.prompt != question || menu.focus != 3 || len(menu.options) != 2 ||
+		menu.options[0].Label != "Staging\nKeep the sandbox isolated." {
+		t.Fatalf("unexpected menu: %+v", menu)
+	}
+	_, kind, prompt, options := observeTerminalPrompt(screen, "claude", "blocked", "herdr", 2, true)
+	if kind != PromptCursorChoice || prompt != question || !slices.Equal(options, menu.options) {
+		t.Fatalf("unexpected interaction: %q, %q, %+v", kind, prompt, options)
+	}
+	_, kind, _, options = observeTerminalPrompt(screen, "claude", "tmux", "tmux", 0, false)
+	if kind != PromptTerminalReview || len(options) != 0 {
+		t.Fatalf("unverified transport advertised choices: %q, %+v", kind, options)
+	}
+}
+
+func TestNumberedQuestionWithBoxAndFooterUsesExplicitOptions(t *testing.T) {
+	const question = "Which destination should I choose?"
+	const screen = "User input required…\n┌───────┐\n│ " + question + " │\n" +
+		"│ 1. Staging - use the test service. │\n│ 2. Preview - use a preview. │\n" +
+		"│ 3. Type your answer... │\n│ ↑↓/jk navigate  Enter select  Esc cancel │\n└───────┘\nfixture  ctx ▏ 98/200k"
+	_, kind, prompt, options := observeTerminalPrompt(screen, "vibe", "unknown", "herdr", 6, false)
+	want := []PromptOption{{Key: "1", Label: "Staging - use the test service."}, {Key: "2", Label: "Preview - use a preview."}}
+	if kind != PromptNumberedChoice || prompt != question || !slices.Equal(options, want) {
+		t.Fatalf("unexpected numbered question: %q, %q, %+v", kind, prompt, options)
+	}
+	_, kind, _, options = observeTerminalPrompt(screen, "vibe", "tmux", "tmux", 0, false)
+	if kind != PromptTerminalReview || len(options) != 0 {
+		t.Fatalf("unverified transport advertised choices: %q, %+v", kind, options)
+	}
+	_, kind, prompt, options = observeTerminalPrompt(screen, "", "unknown", "herdr", 0, false)
+	if kind != PromptTerminalReview || prompt != question || len(options) != 0 {
+		t.Fatalf("unregistered process advertised choices: %q, %q, %+v", kind, prompt, options)
+	}
+	if waiting, _, _, _ := observeTerminalPrompt(screen+"\noperator@workstation ~ %", "vibe", "idle", "herdr", 6, false); waiting {
+		t.Fatal("a completed terminal frame was still actionable")
+	}
+}

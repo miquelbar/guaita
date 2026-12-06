@@ -34,7 +34,7 @@
 
 Open **Sessions** to start an installed agent such as OpenCode, Vibe, Codex, Claude Code, or Hermes, or close an existing Herdr pane. New sessions use the selected workspace and working directory when available. In Activity, press **Enter** to add a line and **Send** or **Ctrl/Cmd + Enter** to submit the draft. Multiline sending works with Herdr agents and recognized tmux agents that enable bracketed paste.
 
-Activity reads the selected agent's native transcript locally. Enable the matching Herdr integration for session references. When Herdr has yet to report the active Codex session, Activity uses recent terminal messages. The native transcript and attachments appear when the integration reports the session. Codex and Claude transcripts can show embedded PNG, JPEG, or GIF attachments. Use **Terminal** for the raw output, including when a native transcript cannot be identified. OpenCode history requires `sqlite3` on the Guaita host.
+Activity reads the selected agent's native transcript locally when its integration reports the session. Otherwise it keeps the conversation composer available and shows recent terminal output in Activity. Recognized questions and approvals appear in Activity with the controls Guaita can verify. **Terminal** provides raw output and manual key controls for prompts that need review. Native transcripts with attachment support can show embedded PNG, JPEG, or GIF images. OpenCode history requires `sqlite3` on the Guaita host.
 
 ### tmux
 

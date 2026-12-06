@@ -168,8 +168,20 @@ func analyzePanePrompt(output, agent, state string, blocked bool) (bool, string,
 	if review, _ := claudeChoiceReview(output, agent); review != "" {
 		return true, PromptChoiceReview, review, []PromptOption{{Key: "submit", Label: "Submit answers"}}
 	}
+	if menu, ok := claudeQuestionMenu(output, agent); ok {
+		return true, PromptCursorChoice, menu.prompt, menu.options
+	}
 	if prompt, options := openCodeNumberedChoice(output, agent); len(options) != 0 {
 		return true, PromptNumberedChoice, prompt, options
+	}
+	switch strings.ToLower(agent) {
+	case "", "vibe", "mistral-vibe":
+		if prompt, options := vibeNumberedChoice(output); len(options) != 0 {
+			if agent == "" {
+				return true, PromptTerminalReview, prompt, nil
+			}
+			return true, PromptNumberedChoice, prompt, options
+		}
 	}
 	waiting, kind, prompt, options := analyzePrompt(output, state, blocked)
 	if waiting && len(options) > 0 && agySelectedOption(output, options) >= 0 {
@@ -330,6 +342,9 @@ func SendObservedQuestion(paneID, expectedID, choice string, reply bool, observe
 		}
 	} else if kind == PromptAgyChoice || kind == PromptCursorChoice {
 		selected := agySelectedOption(output, options)
+		if menu, ok := claudeQuestionMenu(output, meta.agent); ok {
+			selected = menu.focus
+		}
 		for target, option := range options {
 			if option.Key != choice || selected < 0 {
 				continue

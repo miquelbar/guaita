@@ -311,6 +311,17 @@ const workspaceCSS = `
             font-size: 0.75rem;
         }
         .conversation-message.user .conversation-meta { color: var(--text); }
+        .conversation-capture {
+            width: min(100%%, 72ch);
+            max-width: 100%%;
+            border-radius: 12px;
+        }
+        .conversation-capture-label {
+            display: block;
+            margin-bottom: 6px;
+            color: var(--text-dim);
+            font-size: 0.75rem;
+        }
         .conversation-speaker {
             box-sizing: border-box;
             flex: 0 0 20px;
@@ -1029,6 +1040,17 @@ const workspaceScript = `
         const empty = container.querySelector('.conversation-empty');
         const emptyStatus = empty.querySelector('.conversation-status');
         const emptyHint = empty.querySelector('.conversation-hint');
+        const terminalPreview = document.createElement('section');
+        terminalPreview.className = 'conversation-message conversation-capture';
+        terminalPreview.hidden = true;
+        terminalPreview.setAttribute('aria-label', 'Recent terminal output');
+        const previewLabel = document.createElement('span');
+        previewLabel.className = 'conversation-capture-label';
+        previewLabel.textContent = 'Recent terminal output';
+        const previewText = document.createElement('div');
+        previewText.className = 'conversation-text';
+        terminalPreview.append(previewLabel, previewText);
+        container.appendChild(terminalPreview);
         let activePane = '';
         let unseenPrompt = false;
         let liveQuestion = null;
@@ -1102,7 +1124,8 @@ const workspaceScript = `
         }
 
         function updateEmpty() {
-            empty.hidden = Boolean(liveQuestion) || container.querySelector('[data-message-pane]:not([hidden])') !== null;
+            empty.hidden = Boolean(liveQuestion) || !terminalPreview.hidden ||
+                container.querySelector('[data-message-pane]:not([hidden])') !== null;
         }
 
         function syncActivitySession(data) {
@@ -1202,6 +1225,19 @@ const workspaceScript = `
             receiveConversationMessages(reconcileCapture(previous, next, () => 'capture-' + ++captureID), true);
         }
 
+        function updateTerminalPreview(data) {
+            const previous = observedByPane.get(activePane) || [];
+            const native = activityByPane.get(activePane)?.native;
+            const output = activePane && data.herdr_online && !native && !previous.length && !data.waiting
+                ? (data.output || '').trim() : '';
+            const excerpt = output.split('\n').slice(-24).join('\n').slice(-6000);
+            terminalPreview.hidden = !excerpt;
+            if (excerpt === previewText.textContent && terminalPreview.dataset.pane === activePane) return;
+            terminalPreview.dataset.pane = activePane;
+            previewText.textContent = excerpt;
+            if (excerpt) container.appendChild(terminalPreview);
+        }
+
         return {
             updateQuestion(data) {
                 const visible = hasActiveQuestion(data);
@@ -1235,6 +1271,7 @@ const workspaceScript = `
             receive(data) {
                 activePane = data.pane_id || '';
                 receiveMessages(data);
+                updateTerminalPreview(data);
                 for (const pane of data.panes || []) {
                     if (pane.pane_id !== activePane && !pane.waiting) pendingByPane.delete(pane.pane_id);
                 }
@@ -1248,6 +1285,13 @@ const workspaceScript = `
                         data.agent_state === 'done' ? 'done' : 'idle';
                     setEmptyState(state);
                     updateEmpty();
+                    return;
+                }
+                if (data.prompt_type === 'terminal_review') {
+                    markLiveQuestion(null);
+                    pendingByPane.delete(activePane);
+                    unseenPrompt = false;
+                    empty.hidden = true;
                     return;
                 }
 

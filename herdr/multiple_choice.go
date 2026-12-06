@@ -131,8 +131,85 @@ func openCodeNumberedChoice(output, agent string) (string, []PromptOption) {
 }
 
 func customAnswerLabel(text string) bool {
-	text = strings.TrimSpace(strings.TrimSuffix(text, " ✓"))
-	return strings.EqualFold(text, "Type your own answer") || strings.EqualFold(text, "Type something")
+	text = strings.TrimRight(strings.TrimSpace(strings.TrimSuffix(text, " ✓")), ".…")
+	return strings.EqualFold(text, "Type your own answer") || strings.EqualFold(text, "Type something") ||
+		strings.EqualFold(text, "Type your answer")
+}
+
+func vibeNumberedChoice(output string) (string, []PromptOption) {
+	lines := choiceLines(output)
+	if len(lines) > 0 && strings.Contains(lines[len(lines)-1], " ctx ") {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) < 6 || !strings.HasPrefix(lines[len(lines)-1], "└") {
+		return "", nil
+	}
+	footerIndex := len(lines) - 2
+	footer := strings.ToLower(lines[footerIndex])
+	if !strings.Contains(footer, "↑↓/jk navigate") || !strings.Contains(footer, "enter select") ||
+		!strings.Contains(footer, "esc cancel") {
+		return "", nil
+	}
+	rows := numberedChoiceRows(lines[:footerIndex], choiceLabel)
+	if len(rows) < 3 || rows[0] < 2 || !strings.HasPrefix(lines[rows[0]-2], "┌") ||
+		!customAnswerLabel(choiceLabel.FindStringSubmatch(lines[rows[len(rows)-1]])[3]) {
+		return "", nil
+	}
+	return lines[rows[0]-1], numberedOptionLabels(lines, rows)
+}
+
+func numberedOptionLabels(lines []string, rows []int) []PromptOption {
+	options := make([]PromptOption, 0, len(rows)-1)
+	for i, row := range rows[:len(rows)-1] {
+		match := choiceLabel.FindStringSubmatch(lines[row])
+		label := strings.Join(append([]string{match[3]}, lines[row+1:rows[i+1]]...), "\n")
+		options = append(options, PromptOption{Key: match[2], Label: label})
+	}
+	return options
+}
+
+func claudeQuestionMenu(output, agent string) (multipleChoice, bool) {
+	if !strings.EqualFold(agent, "claude") || mentionsMultipleChoice(output) {
+		return multipleChoice{}, false
+	}
+	lines := choiceLines(output)
+	if len(lines) == 0 {
+		return multipleChoice{}, false
+	}
+	footer := strings.ToLower(lines[len(lines)-1])
+	if !strings.Contains(footer, "enter to select") || !strings.Contains(footer, "↑/↓ to navigate") ||
+		!strings.Contains(footer, "esc to cancel") {
+		return multipleChoice{}, false
+	}
+	rows := numberedChoiceRows(lines[:len(lines)-1], choiceLabel)
+	if len(rows) < 3 || rows[0] == 0 {
+		return multipleChoice{}, false
+	}
+	menu := multipleChoice{prompt: lines[rows[0]-1], focus: -1}
+	manualRow := -1
+	for index, row := range rows {
+		match := choiceLabel.FindStringSubmatch(lines[row])
+		if match[1] != "" {
+			if menu.focus >= 0 {
+				return multipleChoice{}, false
+			}
+			menu.focus = index
+		}
+		switch {
+		case manualRow >= 0:
+			// Footer controls come after the native free-text option.
+			if !strings.EqualFold(match[3], "Chat about this") {
+				return multipleChoice{}, false
+			}
+		case customAnswerLabel(match[3]):
+			manualRow = index
+		}
+	}
+	if menu.focus < 0 || manualRow < 2 {
+		return multipleChoice{}, false
+	}
+	menu.options = numberedOptionLabels(lines, rows[:manualRow+1])
+	return menu, true
 }
 
 func numberedChoiceRows(lines []string, pattern *regexp.Regexp) []int {
