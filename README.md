@@ -185,6 +185,8 @@ Or with your own trusted certificate (e.g., generated via `mkcert`):
 * **On your Mac (Admin Dashboard):** Open the admin link printed at startup. The dashboard is at `https://localhost:8085/admin` (or `http://localhost:8085/admin` with `-tls=false`).
 * **On your iPhone (Mobile Gate):** Scan the QR code shown in the terminal or on the Admin web page. The one-time pairing token is immediately exchanged for a single-device `HttpOnly` session cookie and stripped from the URL.
 
+The paired device can reconnect after Guaita restarts using the same configuration file and address. The original session deadline still applies. Regenerating the pairing token revokes the existing pairing across restarts.
+
 ---
 
 ## Configuration & CLI Flags
@@ -195,7 +197,7 @@ Or with your own trusted certificate (e.g., generated via `mkcert`):
 | `-port` | `8085` | HTTP/HTTPS & WebSocket server port |
 | `-days` | `7` | Persistent session validity in days |
 | `-bind` | Automatic | Listener IP address. Defaults to loopback for a plaintext tunnel origin and all interfaces otherwise. |
-| `-tls` | `true` | Enable HTTPS/WSS with an auto-generated ephemeral ECDSA P-256 certificate |
+| `-tls` | `true` | Enable HTTPS/WSS with an auto-generated ECDSA P-256 certificate |
 | `-tls-cert` | `""` | Path to a custom TLS certificate PEM file (implies `-tls`) |
 | `-tls-key` | `""` | Path to a custom TLS private key PEM file (implies `-tls`) |
 | `-public-url` | `""` | External public URL (e.g., Cloudflare Tunnel or reverse proxy URL) |
@@ -271,7 +273,7 @@ guaita/
 ## Security
 
 1. **One-Time Pairing & Single Remote Session:** The QR pairing token can only be claimed once. Upon pairing, Guaita issues a unique 256-bit `HttpOnly`, `SameSite=Lax` (`Secure` under TLS or HTTPS proxy) session cookie and strips the token from browser history. A second device cannot reuse the QR token or open a concurrent remote session.
-2. **Encrypted Transport (TLS/WSS):** Running with `-tls` auto-generates an in-memory ECDSA P-256 certificate valid for `localhost`, `127.0.0.1`, `::1`, and your LAN IP, preventing credential sniffing on local networks. You can also supply trusted certificates via `-tls-cert` and `-tls-key`.
+2. **Encrypted Transport (TLS/WSS):** Running with `-tls` auto-generates an ECDSA P-256 certificate valid for `localhost`, `127.0.0.1`, `::1`, and your LAN IP. Guaita keeps it in the private profile across restarts and renews it when it expires or the address changes. You can also supply trusted certificates via `-tls-cert` and `-tls-key`.
 3. **Localhost Isolation & DNS Rebinding Protection:** Admin endpoints require direct loopback (`127.0.0.1`, `::1`) without reverse-proxy headers, strict `Host` allowlist validation, and an ephemeral `-admin-auth` token by default.
 4. **CSWSH, CSRF, Input & CSP Hardening:** WebSocket upgrades enforce same-origin `CheckOrigin`. State-changing endpoints require `POST`, validate `Origin`/`Referer`/`Sec-Fetch-Site`, cap request bodies at 64 KB, and sanitize action inputs (`<= 4096` bytes, control chars stripped). HTML responses use per-request CSP `nonce`s (`script-src 'self' 'nonce-...'`).
 5. **Brute-Force & Bot Protection:** Per-IP rate limiting blocks repeated `401` attempts (`429 Too Many Requests`), token comparisons use constant-time `subtle.ConstantTimeCompare`, and Telegram callbacks verify `ChatID` and restrict actions to `approve`/`reject`.

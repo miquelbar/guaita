@@ -35,6 +35,7 @@ type PaneSummary struct {
 	Backend       string         `json:"backend,omitempty"`
 	TerminalID    string         `json:"-"`
 	CompletionSeq uint64         `json:"-"`
+	StateSeq      uint64         `json:"-"`
 }
 
 // AgentStatus represents the state of the monitored AI agent via Herdr or tmux.
@@ -53,6 +54,8 @@ type AgentStatus struct {
 	NativeSession NativeSession  `json:"-"`
 	TerminalID    string         `json:"-"`
 	PromptID      string         `json:"-"`
+	PromptUsed    bool           `json:"-"`
+	StateSeq      uint64         `json:"-"`
 }
 
 type paneMeta struct {
@@ -175,6 +178,7 @@ type agentListOutput struct {
 			TerminalID    string        `json:"terminal_id"`
 			TerminalTitle string        `json:"terminal_title"`
 			CompletionSeq uint64        `json:"completion_seq"`
+			StateSeq      uint64        `json:"state_change_seq"`
 			NativeSession NativeSession `json:"agent_session"`
 		} `json:"agents"`
 	} `json:"result"`
@@ -788,6 +792,7 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 					Backend:       "herdr",
 					TerminalID:    a.TerminalID,
 					CompletionSeq: a.CompletionSeq,
+					StateSeq:      a.StateSeq,
 				})
 				metaMap[a.PaneID] = paneMeta{isAgent: true, backend: "herdr", agent: a.Agent}
 				nativeSessions[a.PaneID] = sessionForAgent(a.NativeSession, a.Agent)
@@ -865,6 +870,7 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 				Title:         panes[i].Title,
 				HerdrOnline:   true,
 				TerminalID:    panes[i].TerminalID,
+				StateSeq:      panes[i].StateSeq,
 			})
 		}
 	}
@@ -935,6 +941,7 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 		CodexActivity: strings.EqualFold(selected.Agent, "codex"),
 		NativeSession: native,
 		TerminalID:    selected.TerminalID,
+		StateSeq:      selected.StateSeq,
 	}, waitingStatuses, nil
 }
 

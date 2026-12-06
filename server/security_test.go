@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/png"
 	"net"
@@ -55,8 +56,8 @@ func TestActivityImageRequiresAuthorizedSession(t *testing.T) {
 	if denied.Code != http.StatusUnauthorized || bytes.Equal(denied.Body.Bytes(), picture.Bytes()) {
 		t.Fatalf("unauthorized image request returned %d", denied.Code)
 	}
-	cookie, _, ok := srv.claimPairingToken("fixture-pairing")
-	if !ok {
+	cookie, _, err := srv.claimPairingToken("fixture-pairing")
+	if err != nil {
 		t.Fatal("could not create fixture pairing")
 	}
 	remote.AddCookie(&http.Cookie{Name: "guaita_session", Value: cookie})
@@ -305,16 +306,69 @@ func TestRemoteSessionDeadlineAndRegistration(t *testing.T) {
 	}
 
 	// Registration checks authorization again after the handshake.
-	srv.SetToken("next-pairing")
+	if err := srv.SetToken("next-pairing"); err != nil {
+		t.Fatal(err)
+	}
 	next := pairRemoteClient(t, srv, "next-pairing")
 	req := httptest.NewRequest(http.MethodGet, "/ws", nil)
 	req.AddCookie(next)
 	if !srv.IsAuthorized(req) {
 		t.Fatal("fresh credential was rejected before upgrade")
 	}
-	srv.SetToken("replacement-pairing")
+	if err := srv.SetToken("replacement-pairing"); err != nil {
+		t.Fatal(err)
+	}
 	if srv.registerWebSocket(nil, req, "192.0.2.10", "192.0.2.10", false) || srv.hub.Count() != 0 {
 		t.Fatal("registration accepted a revoked credential")
+	}
+}
+
+func TestRemotePairingSurvivesRestartAndRevocation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	open := func() *config.ProfileStore {
+		t.Helper()
+		store, err := config.OpenProfileStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return store
+	}
+	store := open()
+	first := New(Config{SessionToken: "fixture-pairing", SessionStore: store})
+	cookie := pairRemoteClient(t, first, "fixture-pairing")
+	state, err := os.ReadFile(path + ".session")
+	if err != nil || bytes.Contains(state, []byte(cookie.Value)) || bytes.Contains(state, []byte("fixture-pairing")) {
+		t.Fatal("pairing state must contain only a credential verifier and deadline")
+	}
+	if other, err := config.OpenProfileStore(path); err == nil {
+		_ = other.Close()
+		t.Fatal("two processes could own the same pairing profile")
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store = open()
+	restarted := New(Config{SessionToken: "new-startup-pairing", SessionStore: store, SessionDays: 30})
+	req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	req.RemoteAddr = "192.0.2.10:12345"
+	req.AddCookie(cookie)
+	if !restarted.IsAuthorized(req) || !restarted.activeSessionEnd.Equal(cookie.Expires) {
+		t.Fatal("restart discarded the paired device or extended its deadline")
+	}
+	if _, _, err := restarted.claimPairingToken("new-startup-pairing"); !errors.Is(err, errInvalidPairing) {
+		t.Fatal("the restart QR could replace an active paired device")
+	}
+	if err := restarted.SetToken("rotated-pairing"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store = open()
+	t.Cleanup(func() { _ = store.Close() })
+	if New(Config{SessionStore: store}).IsAuthorized(req) {
+		t.Fatal("restart restored a revoked pairing")
 	}
 }
 
@@ -851,8 +905,8 @@ func TestRemoteTelegramPreferenceIsLimitedToPairedSession(t *testing.T) {
 			srv.telegramNotifier.Close()
 		}
 	})
-	session, _, ok := srv.claimPairingToken("pair-secret")
-	if !ok {
+	session, _, err := srv.claimPairingToken("pair-secret")
+	if err != nil {
 		t.Fatal("could not pair remote session")
 	}
 	handler := srv.Routes()

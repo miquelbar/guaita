@@ -2,6 +2,7 @@ package server
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -50,6 +51,7 @@ type Config struct {
 	NtfyServer      string
 	TelegramEnabled bool
 	ConfigPath      string
+	SessionStore    *config.ProfileStore
 }
 
 type authFailureRecord struct {
@@ -141,6 +143,7 @@ func generateRandomHex(numBytes int) string {
 const maxAuditEntries = 200
 
 var errApprovalConsumed = errors.New("approval request has already been handled")
+var errInvalidPairing = errors.New("pairing token is invalid or already claimed")
 
 // AuditEntry records a security or remote-control event for the localhost admin.
 type AuditEntry struct {
@@ -155,7 +158,7 @@ type Server struct {
 	mu                sync.RWMutex
 	cfg               Config
 	pairingClaimed    bool
-	activeSessionID   string
+	activeVerifier    string
 	activeSessionEnd  time.Time
 	activeAdminCookie string
 	selectedPane      string
@@ -204,6 +207,14 @@ func New(cfg Config) *Server {
 		auditLog:          make([]AuditEntry, 0, maxAuditEntries),
 		hub:               NewHub(),
 		limiter:           newAuthRateLimiter(),
+	}
+	session, err := cfg.SessionStore.LoadSession()
+	if err != nil {
+		log.Print("Pairing state could not be restored. Pair the device again.")
+	} else if session.Verifier != "" && time.Now().Before(session.Expires) {
+		s.activeVerifier = session.Verifier
+		s.activeSessionEnd = session.Expires
+		s.pairingClaimed = true
 	}
 	s.upgrader = websocket.Upgrader{
 		CheckOrigin: s.checkSameOrigin,
@@ -357,18 +368,25 @@ func (s *Server) Token() string {
 }
 
 // SetToken updates the pairing token thread-safely and resets any active remote session.
-func (s *Server) SetToken(token string) {
+func (s *Server) SetToken(token string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.revokeRemoteSessionLocked(); err != nil {
+		return err
+	}
 	s.cfg.SessionToken = token
 	s.pairingClaimed = false
-	s.revokeRemoteSessionLocked()
+	return nil
 }
 
-func (s *Server) revokeRemoteSessionLocked() {
-	s.activeSessionID = ""
+func (s *Server) revokeRemoteSessionLocked() error {
+	if err := s.cfg.SessionStore.SaveSession(config.RemoteSession{}); err != nil {
+		return err
+	}
+	s.activeVerifier = ""
 	s.activeSessionEnd = time.Time{}
 	s.hub.DisconnectRemote()
+	return nil
 }
 
 func (s *Server) scheme() string {
@@ -527,20 +545,21 @@ func (s *Server) ListAudit() []AuditEntry {
 	return res
 }
 
-// BanIP bans an IP address and disconnects any active remote connections from it.
-func (s *Server) BanIP(ip string) {
+// BanIP bans an IP address and revokes the single shared remote credential.
+func (s *Server) BanIP(ip string) error {
 	ip = strings.TrimSpace(ip)
 	if ip == "" {
-		return
+		return nil
 	}
 	s.mu.Lock()
-	s.bannedIPs[ip] = time.Now()
-	s.hub.DisconnectByIP(ip)
-	if s.hub.RemoteCount() == 0 {
-		s.revokeRemoteSessionLocked()
+	if err := s.revokeRemoteSessionLocked(); err != nil {
+		s.mu.Unlock()
+		return err
 	}
+	s.bannedIPs[ip] = time.Now()
 	s.mu.Unlock()
 	s.RecordAudit(ip, "CLIENT_BAN", "IP banned by localhost admin")
+	return nil
 }
 
 // UnbanIP removes an IP address from the ban list.
@@ -600,44 +619,48 @@ func (s *Server) IsAuthorized(r *http.Request) bool {
 }
 
 func (s *Server) remoteSessionValidLocked(r *http.Request) bool {
-	activeID := s.activeSessionID
-	if activeID == "" || !time.Now().Before(s.activeSessionEnd) {
+	if s.activeVerifier == "" || !time.Now().Before(s.activeSessionEnd) {
 		return false
 	}
-
-	if cookie, err := r.Cookie("guaita_session"); err == nil && constantTimeEqual(cookie.Value, activeID) {
+	valid := func(credential string) bool {
+		return credential != "" && constantTimeEqual(sessionVerifier(credential), s.activeVerifier)
+	}
+	if cookie, err := r.Cookie("guaita_session"); err == nil && valid(cookie.Value) {
 		return true
 	}
 	if authHeader := r.Header.Get("Authorization"); strings.HasPrefix(authHeader, "Bearer ") {
-		if constantTimeEqual(strings.TrimPrefix(authHeader, "Bearer "), activeID) {
+		if valid(strings.TrimPrefix(authHeader, "Bearer ")) {
 			return true
 		}
 	}
-	if constantTimeEqual(r.Header.Get("X-Guaita-Token"), activeID) {
-		return true
-	}
-	return false
+	return valid(r.Header.Get("X-Guaita-Token"))
+}
+
+func sessionVerifier(credential string) string {
+	digest := sha256.Sum256([]byte(credential))
+	return hex.EncodeToString(digest[:])
 }
 
 // claimPairingToken atomically exchanges the one-time pairing token for a unique session ID.
-func (s *Server) claimPairingToken(provided string) (string, time.Time, bool) {
-	if provided == "" {
-		return "", time.Time{}, false
-	}
+func (s *Server) claimPairingToken(provided string) (string, time.Time, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
-	if s.pairingClaimed || s.cfg.SessionToken == "" {
-		return "", time.Time{}, false
-	}
-	if !constantTimeEqual(provided, s.cfg.SessionToken) {
-		return "", time.Time{}, false
+	if provided == "" || s.pairingClaimed || s.cfg.SessionToken == "" || !constantTimeEqual(provided, s.cfg.SessionToken) {
+		return "", time.Time{}, errInvalidPairing
 	}
 
+	credential := generateRandomHex(32)
+	session := config.RemoteSession{
+		Verifier: sessionVerifier(credential),
+		Expires:  time.Now().UTC().AddDate(0, 0, s.cfg.SessionDays).Truncate(time.Second),
+	}
+	if err := s.cfg.SessionStore.SaveSession(session); err != nil {
+		return "", time.Time{}, err
+	}
 	s.pairingClaimed = true
-	s.activeSessionID = generateRandomHex(32)
-	s.activeSessionEnd = time.Now().UTC().AddDate(0, 0, s.cfg.SessionDays).Truncate(time.Second)
-	return s.activeSessionID, s.activeSessionEnd, true
+	s.activeVerifier = session.Verifier
+	s.activeSessionEnd = session.Expires
+	return credential, session.Expires, nil
 }
 
 func (s *Server) checkRemoteAuth(w http.ResponseWriter, r *http.Request) bool {
@@ -764,7 +787,8 @@ func (s *Server) HandleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if queryToken := r.URL.Query().Get("token"); queryToken != "" {
-		if sessionID, expires, ok := s.claimPairingToken(queryToken); ok {
+		sessionID, expires, err := s.claimPairingToken(queryToken)
+		if err == nil {
 			s.limiter.reset(ip)
 			s.RecordAudit(ip, "PAIR_SUCCESS", r.UserAgent())
 			isSecure := s.cfg.TLSEnabled ||
@@ -784,6 +808,10 @@ func (s *Server) HandleIndex(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(RenderMobileHTMLWithNonce(s.cfg.SessionDays, nonce)))
+			return
+		}
+		if !errors.Is(err, errInvalidPairing) {
+			http.Error(w, "Pairing could not be saved", http.StatusServiceUnavailable)
 			return
 		}
 		s.limiter.recordFailure(ip)
@@ -899,6 +927,7 @@ func (s *Server) HandleTelegramAction(source *notify.TelegramNotifier, action no
 	s.pollStatusLocked()
 	prompt := s.prompts[action.PaneID]
 	if prompt.id != action.PromptKey || action.PromptKey == "" || prompt.used || reviewOnlyPrompt(prompt.status.PromptType) ||
+		!herdr.MatchesPromptVersion(prompt.status) ||
 		dispatcher.ClaimPrompt(action.PaneID, action.PromptKey) != notify.ClaimAcquired {
 		return errApprovalConsumed
 	}
@@ -1097,6 +1126,10 @@ func (s *Server) HandleStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsPayload {
 	s.maskConsumedWaiting(&status)
+	if status.PromptUsed && herdr.UsesQuestionAction(status.PromptType) {
+		status.PromptType = herdr.PromptTerminalReview
+		status.PromptOptions = nil
+	}
 	activity := s.activityReader.Snapshot(status)
 	var capture string
 	if status.CodexActivity && status.PaneID != "" && (activity == nil || activity.Messages == nil) {
@@ -1596,13 +1629,20 @@ func (s *Server) HandleDisconnectClient(w http.ResponseWriter, r *http.Request) 
 	}
 	id := r.FormValue("id")
 	s.mu.Lock()
-	ip, _ := s.hub.GetClientIP(id)
-	disconnected := id != "" && s.hub.Disconnect(id)
-	if disconnected && s.hub.RemoteCount() == 0 {
-		s.revokeRemoteSessionLocked()
+	ip, found := s.hub.GetClientIP(id)
+	var revokeErr error
+	if found && !s.hub.hasOtherRemote(id) {
+		revokeErr = s.revokeRemoteSessionLocked()
+	}
+	if found && revokeErr == nil {
+		s.hub.Disconnect(id)
 	}
 	s.mu.Unlock()
-	if disconnected {
+	if revokeErr != nil {
+		http.Error(w, "The session could not be revoked", http.StatusServiceUnavailable)
+		return
+	}
+	if found {
 		s.RecordAudit(ip, "CLIENT_KICK", "Disconnected client id="+id)
 	}
 	w.WriteHeader(http.StatusOK)
@@ -1634,7 +1674,10 @@ func (s *Server) HandleBanClient(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Missing client id or ip", http.StatusBadRequest)
 		return
 	}
-	s.BanIP(ip)
+	if err := s.BanIP(ip); err != nil {
+		http.Error(w, "The session could not be revoked", http.StatusServiceUnavailable)
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -1671,7 +1714,10 @@ func (s *Server) HandleRegenerateToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	newToken := generateRandomHex(16)
-	s.SetToken(newToken)
+	if err := s.SetToken(newToken); err != nil {
+		http.Error(w, "The session could not be revoked", http.StatusServiceUnavailable)
+		return
+	}
 	s.RecordAudit("127.0.0.1", "TOKEN_REGENERATE", "Pairing token regenerated and remote sessions revoked")
 
 	newURL := s.PairingURL()

@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"encoding/pem"
 	"flag"
 	"fmt"
 	"log"
@@ -123,6 +124,42 @@ func generateSelfSignedCert(localIP string) (tls.Certificate, error) {
 		Certificate: [][]byte{derBytes},
 		PrivateKey:  priv,
 	}, nil
+}
+
+func localTLSCertificate(store *config.ProfileStore, localIP string) (tls.Certificate, error) {
+	identity, err := store.LoadTLS()
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	if len(identity.Certificate) != 0 {
+		certificate := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: identity.Certificate})
+		privateKey := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: identity.PrivateKey})
+		pair, err := tls.X509KeyPair(certificate, privateKey)
+		if err != nil {
+			return tls.Certificate{}, err
+		}
+		leaf, err := x509.ParseCertificate(pair.Certificate[0])
+		if err != nil {
+			return tls.Certificate{}, err
+		}
+		now := time.Now()
+		if !now.Before(leaf.NotBefore) && now.Before(leaf.NotAfter) && leaf.VerifyHostname(localIP) == nil {
+			return pair, nil
+		}
+	}
+
+	pair, err := generateSelfSignedCert(localIP)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	key, err := x509.MarshalPKCS8PrivateKey(pair.PrivateKey)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	if err := store.SaveTLS(config.TLSIdentity{Certificate: pair.Certificate[0], PrivateKey: key}); err != nil {
+		return tls.Certificate{}, err
+	}
+	return pair, nil
 }
 
 func main() {
@@ -265,6 +302,11 @@ func main() {
 	dispatcher.Register(webPushStore)
 
 	telegramActive := *telegramToken != "" && *telegramChatID != "" && !fileCfg.TelegramDisabled
+	profileStore, err := config.OpenProfileStore(cfgPath)
+	if err != nil {
+		log.Fatalf("Could not open the local profile: %v", err)
+	}
+	defer profileStore.Close()
 
 	srv := server.New(server.Config{
 		Backend:         *backend,
@@ -283,6 +325,7 @@ func main() {
 		NtfyServer:      *ntfyServer,
 		TelegramEnabled: telegramActive,
 		ConfigPath:      cfgPath,
+		SessionStore:    profileStore,
 	})
 	pairingURL := srv.PairingURL()
 	fmt.Printf("\n🛡️ [Guaita 2026] Sentinel active with %d-day session persistence.\n", *days)
@@ -319,9 +362,9 @@ func main() {
 		if *tlsCert != "" && *tlsKey != "" {
 			log.Fatal(httpServer.ListenAndServeTLS(*tlsCert, *tlsKey))
 		}
-		cert, err := generateSelfSignedCert(localIP)
+		cert, err := localTLSCertificate(profileStore, localIP)
 		if err != nil {
-			log.Fatalf("Failed to generate self-signed TLS certificate: %v", err)
+			log.Fatalf("Could not load or generate the local TLS certificate: %v", err)
 		}
 		httpServer.TLSConfig = &tls.Config{
 			Certificates: []tls.Certificate{cert},

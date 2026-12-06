@@ -210,6 +210,33 @@ func TestCodexApprovalActionsTrackConsecutiveRequests(t *testing.T) {
 	}
 }
 
+func TestObservedQuestionChecksHerdrStateBeforeSending(t *testing.T) {
+	const pane = "fixture-pane"
+	const menu = "Would you like to grant these permissions?\n› 1. Yes, grant for this turn\n  2. No, deny\nPress enter to confirm or esc to cancel"
+	knownPanes[pane] = paneMeta{isAgent: true, backend: "herdr", agent: "codex"}
+	original := execCommand
+	t.Cleanup(func() {
+		delete(knownPanes, pane)
+		execCommand = original
+	})
+	execCommand = func(_ string, args ...string) *exec.Cmd {
+		switch args[1] {
+		case "read":
+			return exec.Command("printf", "%s", menu)
+		case "get":
+			return exec.Command("printf", "%s", `{"result":{"agent":{"terminal_id":"fixture-terminal","state_change_seq":12}}}`)
+		default:
+			t.Fatalf("unexpected dispatch for an outdated request: %q", args)
+			return nil
+		}
+	}
+	_, kind, prompt, options := analyzePanePrompt(menu, "codex", "blocked", true)
+	observed := AgentStatus{PaneID: pane, TerminalID: "fixture-terminal", StateSeq: 11}
+	if err := SendObservedQuestion(pane, QuestionActionID(kind, prompt, options), "2", false, observed); !errors.Is(err, ErrQuestionChanged) {
+		t.Fatalf("expected the new lifecycle marker to invalidate an identical menu: %v", err)
+	}
+}
+
 func TestAgyQuestionChoiceUsesCursorAndEnter(t *testing.T) {
 	const pane = "w1:agy-question"
 	const menu = "Which environment?\n  1. Staging\n❯ 2. Production\n  3. Review only\nEnter to confirm · Esc to cancel"

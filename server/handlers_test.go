@@ -140,8 +140,8 @@ func TestStatusSnapshotRequiresRemoteSession(t *testing.T) {
 	if denied.Code != http.StatusUnauthorized || polls != 0 || strings.Contains(denied.Body.String(), "Agent output") {
 		t.Fatalf("unexpected unauthorized status response: code %d, polls %d", denied.Code, polls)
 	}
-	session, _, ok := srv.claimPairingToken("pair-secret")
-	if !ok {
+	session, _, err := srv.claimPairingToken("pair-secret")
+	if err != nil {
 		t.Fatal("status request consumed the pairing token")
 	}
 	res := request("/api/status", session)
@@ -405,9 +405,12 @@ func TestObservedPromptIdentityFollowsTheRequestLifecycle(t *testing.T) {
 	if payload := srv.sessionSnapshot(structured, pane); payload.QuestionID != structured.PromptID {
 		t.Fatal("web status did not use the observed request identity")
 	}
-	status.Waiting = false
-	srv.pollStatus()
-	status.Waiting = true
+	// Herdr observed a transition between our polls, although the visible menu stayed identical.
+	status.StateSeq++
+	replaced, _, _, _ := srv.pollStatus()
+	if replaced.PromptID == structured.PromptID {
+		t.Fatal("an identical menu after a Herdr transition must get a new identity")
+	}
 	if err := srv.sendObservedQuestion(pane, structured.PromptID, "1", false); !errors.Is(err, herdr.ErrQuestionChanged) {
 		t.Fatalf("previous web approval was accepted for an identical later prompt: %v", err)
 	}

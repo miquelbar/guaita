@@ -78,14 +78,17 @@ func Save(path string, cfg AppConfig) error {
 		return err
 	}
 	_ = os.Chmod(dir, 0o700)
+	return writePrivateJSON(path, cfg)
+}
 
-	data, err := json.MarshalIndent(cfg, "", "  ")
+func writePrivateJSON(path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
 
-	tmpFile, err := os.CreateTemp(dir, "config-*.tmp")
+	tmpFile, err := os.CreateTemp(filepath.Dir(path), ".guaita-*.tmp")
 	if err != nil {
 		return err
 	}
@@ -99,6 +102,10 @@ func Save(path string, cfg AppConfig) error {
 		return err
 	}
 	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
 		_ = tmpFile.Close()
 		return err
 	}

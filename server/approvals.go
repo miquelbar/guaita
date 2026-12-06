@@ -12,9 +12,10 @@ var promptStatusSuffix = regexp.MustCompile(`\s+\[\d{1,2}:\d{2}\]\s+·\s+\d+\s*t
 var promptOptionCursor = regexp.MustCompile(`^[❯›»]\s*(\d+[.)]\s+)`)
 
 type promptFingerprint struct {
-	terminal   string
-	completion uint64
-	content    string
+	terminal    string
+	completion  uint64
+	stateChange uint64
+	content     string
 }
 
 type observedPrompt struct {
@@ -45,18 +46,23 @@ func (s *Server) pollStatusLocked() (herdr.AgentStatus, []herdr.AgentStatus, str
 		if pane.PaneID == "" || !isActionablePrompt(pane.PromptType, pane.PromptText, pane.AgentState, len(pane.PromptOptions)) {
 			continue
 		}
-		fingerprint := promptFingerprint{terminal: pane.TerminalID, completion: completion[pane.PaneID], content: promptContent(pane)}
+		fingerprint := promptFingerprint{
+			terminal: pane.TerminalID, completion: completion[pane.PaneID],
+			stateChange: pane.StateSeq, content: promptContent(pane),
+		}
 		prompt := s.prompts[pane.PaneID]
 		if prompt.fingerprint != fingerprint || prompt.id == "" {
 			prompt = observedPrompt{id: generateRandomHex(16), fingerprint: fingerprint}
 		}
 		pane.PromptID = prompt.id
+		pane.PromptUsed = prompt.used
 		waiting[i] = pane
 		prompt.status = pane
 		next[pane.PaneID] = prompt
 	}
 	s.prompts = next
 	status.PromptID = next[status.PaneID].id
+	status.PromptUsed = next[status.PaneID].used
 	s.dispatchWaitingStatuses(waiting)
 	return status, waiting, preferred, nil
 }
@@ -92,12 +98,7 @@ func (s *Server) sendObservedQuestion(paneID, requestID, action string, reply bo
 	if prompt.id != requestID || requestID == "" || prompt.used || !herdr.UsesQuestionAction(prompt.status.PromptType) {
 		return herdr.ErrQuestionChanged
 	}
-	var err error
-	if reply {
-		err = herdr.SendQuestionReply(paneID, prompt.fingerprint.content, action)
-	} else {
-		err = herdr.SendQuestionAction(paneID, prompt.fingerprint.content, action)
-	}
+	err := herdr.SendObservedQuestion(paneID, prompt.fingerprint.content, action, reply, prompt.status)
 	if errors.Is(err, herdr.ErrQuestionChanged) {
 		delete(s.prompts, paneID)
 	} else {

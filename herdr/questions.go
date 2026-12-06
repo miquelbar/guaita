@@ -2,6 +2,7 @@ package herdr
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -238,15 +239,45 @@ var questionActions sync.Mutex
 
 // SendQuestionAction opens a collapsed form or applies a choice to the observed form.
 func SendQuestionAction(paneID, expectedID, choice string) error {
-	return sendQuestionAction(paneID, expectedID, choice, false)
+	return SendObservedQuestion(paneID, expectedID, choice, false, AgentStatus{})
 }
 
 // SendQuestionReply answers the observed write-in editor with literal text.
 func SendQuestionReply(paneID, expectedID, reply string) error {
-	return sendQuestionAction(paneID, expectedID, reply, true)
+	return SendObservedQuestion(paneID, expectedID, reply, true, AgentStatus{})
 }
 
-func sendQuestionAction(paneID, expectedID, choice string, reply bool) error {
+// MatchesPromptVersion checks Herdr's authoritative lifecycle marker when available.
+func MatchesPromptVersion(observed AgentStatus) bool {
+	if observed.StateSeq == 0 {
+		return true
+	}
+	current, ok := readPromptVersion(FindHerdrBinary(), observed.PaneID)
+	return ok && current.TerminalID == observed.TerminalID && current.StateSeq == observed.StateSeq
+}
+
+func readPromptVersion(binary, paneID string) (AgentStatus, bool) {
+	var response struct {
+		Result struct {
+			Agent struct {
+				TerminalID string `json:"terminal_id"`
+				StateSeq   uint64 `json:"state_change_seq"`
+			} `json:"agent"`
+		} `json:"result"`
+	}
+	raw, err := execCommand(binary, "agent", "get", paneID).Output()
+	if err != nil || json.Unmarshal(raw, &response) != nil {
+		return AgentStatus{}, false
+	}
+	agent := response.Result.Agent
+	if agent.StateSeq == 0 || agent.TerminalID == "" {
+		return AgentStatus{}, false
+	}
+	return AgentStatus{TerminalID: agent.TerminalID, StateSeq: agent.StateSeq}, true
+}
+
+// SendObservedQuestion validates the form and its backend lifecycle before writing input.
+func SendObservedQuestion(paneID, expectedID, choice string, reply bool, observed AgentStatus) error {
 	activePaneMu.RLock()
 	meta := knownPanes[paneID]
 	activePaneMu.RUnlock()
@@ -312,6 +343,9 @@ func sendQuestionAction(paneID, expectedID, choice string, reply bool) error {
 		keys = append(cursorKeys(nil, max(0, focus), 0), "enter")
 	}
 	if len(keys) == 0 && !reply {
+		return ErrQuestionChanged
+	}
+	if !MatchesPromptVersion(observed) {
 		return ErrQuestionChanged
 	}
 

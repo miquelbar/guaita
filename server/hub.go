@@ -105,6 +105,17 @@ func (h *Hub) RemoteCount() int {
 	return count
 }
 
+func (h *Hub) hasOtherRemote(clientID string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, info := range h.clients {
+		if !info.IsLocalhost && info.ID != clientID {
+			return true
+		}
+	}
+	return false
+}
+
 // DisconnectRemote closes and removes all non-loopback client connections.
 func (h *Hub) DisconnectRemote() int {
 	h.mu.Lock()
