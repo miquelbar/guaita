@@ -639,6 +639,16 @@ const workspaceScript = `
         return messages;
     }
 
+    function codexActivityCapture(output, capture) {
+        const recent = codexMessages(capture || output, Boolean(capture));
+        if (!capture) return recent;
+        const visible = codexMessages(output);
+        const lastVisible = visible.findLast(item => item.role === 'agent');
+        const lastRecent = recent.findLast(item => item.role === 'agent');
+        const normalize = text => text.trim().replace(/\s+/g, ' ');
+        return lastVisible && !normalize(lastRecent?.text || '').startsWith(normalize(lastVisible.text)) ? visible : recent;
+    }
+
     function reconcileCapture(previous, captured, nextID) {
         const ids = new Map();
         for (const item of previous) {
@@ -1219,7 +1229,7 @@ const workspaceScript = `
                 return;
             }
             if (!data.codex_activity || activityByPane.get(activePane)?.native) return;
-            const next = codexMessages(data.conversation_capture || data.output, Boolean(data.conversation_capture)).slice(-150);
+            const next = codexActivityCapture(data.output, data.conversation_capture).slice(-150);
             const previous = observedByPane.get(activePane) || [];
             if (!next.length && previous.length) return;
             receiveConversationMessages(reconcileCapture(previous, next, () => 'capture-' + ++captureID), true);

@@ -1162,11 +1162,7 @@ func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsP
 		status.PromptType = herdr.PromptTerminalReview
 		status.PromptOptions = nil
 	}
-	activity := s.activityReader.Snapshot(status)
-	var capture string
-	if status.CodexActivity && status.PaneID != "" && (activity == nil || activity.Messages == nil) {
-		capture = herdr.ReadConversationCapture(status.PaneID)
-	}
+	activity, capture := s.activitySnapshot(status, herdr.ReadConversationCapture)
 	var questionID string
 	if interaction != nil && interaction.Input != herdr.InteractionReview {
 		questionID = interaction.ID
@@ -1189,6 +1185,30 @@ func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsP
 		Title:         status.Title,
 		HerdrOnline:   status.HerdrOnline,
 	}
+}
+
+func (s *Server) activitySnapshot(status herdr.AgentStatus, readCapture func(string) string) (*herdr.ActivitySnapshot, string) {
+	activity := s.activityReader.Snapshot(status)
+	if !status.CodexActivity || status.PaneID == "" {
+		return activity, ""
+	}
+	if activity == nil || activity.Messages == nil {
+		return activity, readCapture(status.PaneID)
+	}
+	agrees, observed := herdr.CodexActivityAgrees(*activity.Messages, status.Output)
+	var capture string
+	if !agrees {
+		capture = readCapture(status.PaneID)
+		if !observed {
+			agrees, observed = herdr.CodexActivityAgrees(*activity.Messages, capture)
+		}
+	}
+	if s.activityReader.KeepCodexTranscript(activity.Session, agrees, observed) {
+		return activity, ""
+	}
+	// The still-reported thread is out of sync. Key the fallback to the current terminal.
+	status.NativeSession = herdr.NativeSession{}
+	return s.activityReader.Snapshot(status), capture
 }
 
 // HandleActivityImage serves an attachment already returned by an activity snapshot.

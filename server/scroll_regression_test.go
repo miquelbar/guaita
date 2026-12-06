@@ -81,6 +81,12 @@ assert.equal(updated[0].id, first[0].id);
 assert.deepEqual(updated.map(item => item.text), ['Previously seen.', 'A complete reply\nwith a second line.']);
 const repeated = reconcileCapture(updated, codexMessages('• Previously seen.\n\n• Previously seen.'), nextID);
 assert.equal(new Set(repeated.map(item => item.id)).size, 2);
+const previousThread = '› Old request\n\n• I checked the example configuration.\n  The previous test failed.';
+const visibleThread = '› New request\n\n• I checked the example configuration.\n  The new test passed.';
+assert.deepEqual(codexActivityCapture(visibleThread, previousThread).map(item => item.text),
+    ['New request', 'I checked the example configuration.\nThe new test passed.']);
+assert.deepEqual(codexActivityCapture(visibleThread, visibleThread).map(item => item.text),
+    ['New request', 'I checked the example configuration.\nThe new test passed.']);
 `
 	command := exec.Command(node, "-")
 	command.Stdin = strings.NewReader(script)

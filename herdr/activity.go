@@ -61,9 +61,10 @@ const (
 var nativeSessionID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`)
 
 type activityCache struct {
-	messages *[]ActivityMessage
-	checked  time.Time
-	images   map[string]activityImage
+	messages   *[]ActivityMessage
+	checked    time.Time
+	images     map[string]activityImage
+	mismatched bool
 }
 
 // ActivityReader shares bounded transcript snapshots across dashboard clients.
@@ -121,6 +122,21 @@ func (reader *ActivityReader) Snapshot(status AgentStatus) *ActivitySnapshot {
 	reader.cache[key] = entry
 	snapshot.Messages = entry.messages
 	return snapshot
+}
+
+// KeepCodexTranscript retains a disagreement while the terminal redraws or has no reply.
+func (reader *ActivityReader) KeepCodexTranscript(session string, agrees, observed bool) bool {
+	reader.mu.Lock()
+	defer reader.mu.Unlock()
+	entry, ok := reader.cache[session]
+	if !ok {
+		return !observed || agrees
+	}
+	if observed {
+		entry.mismatched = !agrees
+		reader.cache[session] = entry
+	}
+	return !entry.mismatched
 }
 
 func activityRoot(env string, fallback string) string {

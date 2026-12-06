@@ -3,9 +3,61 @@ package herdr
 import (
 	"bytes"
 	"encoding/json"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
+
+var codexScreenBullet = regexp.MustCompile(`^[•●][ \t]+(\S.*)$`)
+var codexScreenStatus = regexp.MustCompile(`^(?:Queued follow-up inputs|Working \(|Worked for |Searched |Ran |Edited |Explored |Planning |Called |Reconnecting|Conversation compacted)`)
+var codexScreenModel = regexp.MustCompile(`(?i)^(?:(?:gpt-|codex)\S*[^·]*·|←\s+for agents\b)`)
+var codexTranscriptMarkup = strings.NewReplacer("`", "", "**", "", "__", "")
+
+// CodexActivityAgrees reports whether the most recent visible assistant message
+// also appears near the end of the reported transcript. A terminal without a
+// visible assistant message provides no evidence about the transcript.
+func CodexActivityAgrees(messages []ActivityMessage, capture string) (agrees, observed bool) {
+	lines := strings.Split(capture, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		bullet := codexScreenBullet.FindStringSubmatch(lines[i])
+		if bullet == nil || codexScreenStatus.MatchString(bullet[1]) {
+			continue
+		}
+		if i+1 < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i+1]), "└ ") {
+			continue
+		}
+		visible := codexActivityText(bullet[1])
+		for _, line := range lines[i+1 : min(i+4, len(lines))] {
+			continuation := strings.TrimSpace(line)
+			if continuation == "" || !strings.HasPrefix(line, "  ") ||
+				codexScreenModel.MatchString(continuation) || codexScreenStatus.MatchString(continuation) {
+				break
+			}
+			visible += " " + codexActivityText(continuation)
+		}
+		count := 0
+		for _, message := range slices.Backward(messages) {
+			if message.Role != "agent" || strings.TrimSpace(message.Text) == "" {
+				continue
+			}
+			native := codexActivityText(message.Text)
+			if native == visible || (len(visible) >= 24 && strings.HasPrefix(native, visible+" ")) {
+				return true, true
+			}
+			count++
+			if count == 6 {
+				break
+			}
+		}
+		return false, true
+	}
+	return false, false
+}
+
+func codexActivityText(text string) string {
+	return strings.Join(strings.Fields(codexTranscriptMarkup.Replace(text)), " ")
+}
 
 func hasCodexImageReference(raw json.RawMessage) bool {
 	var parts []struct {
