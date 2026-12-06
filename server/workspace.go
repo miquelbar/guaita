@@ -334,6 +334,56 @@ const workspaceCSS = `
             text-align: end;
             white-space: nowrap;
         }
+        .conversation-footer {
+            display: flex;
+            justify-content: flex-end;
+            align-items: center;
+            gap: 4px;
+            margin-top: 4px;
+        }
+        .conversation-footer .conversation-time { margin: 0; }
+        .conversation-copy {
+            display: inline-grid;
+            place-items: center;
+            width: 28px;
+            height: 28px;
+            padding: 0;
+            border: 0;
+            border-radius: 6px;
+            background: transparent;
+            color: var(--text-dim);
+            cursor: pointer;
+        }
+        .conversation-copy:hover, .conversation-copy:focus-visible {
+            background: var(--surface-hover);
+            color: var(--text);
+        }
+        .conversation-copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+        .conversation-copy[data-state="copied"] { color: var(--success); }
+        .conversation-copy[data-state="failed"] { color: var(--danger); }
+        .conversation-copy svg {
+            width: 15px;
+            height: 15px;
+            fill: none;
+            stroke: currentColor;
+            stroke-width: 1.75;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+        }
+        .conversation-copy-status, .conversation-copy-buffer {
+            position: fixed;
+            inset: 0 auto auto 0;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            border: 0;
+            overflow: hidden;
+            clip-path: inset(50%%);
+            white-space: nowrap;
+        }
+        @media (pointer: coarse) {
+            .conversation-copy { width: 36px; height: 36px; }
+        }
         .conversation-text { white-space: pre-wrap; overflow-wrap: anywhere; }
         .conversation-attachments {
             display: grid;
@@ -613,7 +663,7 @@ const workspaceScript = `
             link.appendChild(image);
             gallery.appendChild(link);
         }
-        if (gallery.childElementCount) message.querySelector('time').before(gallery);
+        if (gallery.childElementCount) message.querySelector('.conversation-footer').before(gallery);
     }
 
     function updatePromptOptions(container, data, createButton) {
@@ -683,6 +733,7 @@ const workspaceScript = `
     }
 
     function renderConversationText(container, text) {
+        container.dataset.copyText = text;
         const content = document.createDocumentFragment();
         const opening = { ')': '(', ']': '[', '}': '{' };
         let offset = 0;
@@ -764,6 +815,7 @@ const workspaceScript = `
     }
 
     function renderObservedReply(container, text) {
+        container.dataset.copyText = text;
         const lines = terminalLines(text);
         const fragment = document.createDocumentFragment();
         const listItem = /^ {0,3}(?:([-+*])|(\d+)[.)])\s+(.+)$/;
@@ -876,6 +928,77 @@ const workspaceScript = `
         time.title = (sent ? 'Sent ' : 'Seen ') + at.toLocaleString();
     }
 
+    async function copyConversationText(text) {
+        try {
+            if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(text);
+                return true;
+            }
+        } catch {
+            // Browsers may deny the Clipboard API and still allow copying a selection.
+        }
+        const buffer = document.createElement('textarea');
+        buffer.className = 'conversation-copy-buffer';
+        buffer.value = text;
+        buffer.readOnly = true;
+        const focused = document.activeElement;
+        document.body.appendChild(buffer);
+        try {
+            buffer.select();
+            buffer.setSelectionRange(0, buffer.value.length);
+            return document.execCommand('copy');
+        } catch {
+            return false;
+        } finally {
+            buffer.remove();
+            focused?.focus({ preventScroll: true });
+        }
+    }
+
+    function createConversationFooter(content) {
+        const footer = document.createElement('div');
+        footer.className = 'conversation-footer';
+        const time = document.createElement('time');
+        time.className = 'conversation-time';
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'conversation-copy';
+        button.title = 'Copy message';
+        button.setAttribute('aria-label', 'Copy message');
+        const svgNamespace = 'http://www.w3.org/2000/svg';
+        const icon = document.createElementNS(svgNamespace, 'svg');
+        icon.setAttribute('viewBox', '0 0 24 24');
+        icon.setAttribute('aria-hidden', 'true');
+        const shape = document.createElementNS(svgNamespace, 'path');
+        const copyPath = 'M8 8V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-3M5 8h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2Z';
+        shape.setAttribute('d', copyPath);
+        icon.appendChild(shape);
+        button.appendChild(icon);
+        const status = document.createElement('span');
+        status.className = 'conversation-copy-status';
+        status.setAttribute('role', 'status');
+        let reset;
+        let attempt = 0;
+        button.addEventListener('click', async () => {
+            const current = ++attempt;
+            clearTimeout(reset);
+            const copied = await copyConversationText(content.dataset.copyText || '');
+            if (current !== attempt) return;
+            button.dataset.state = copied ? 'copied' : 'failed';
+            button.title = copied ? 'Copied' : 'Could not copy message';
+            shape.setAttribute('d', copied ? 'm5 12 4 4L19 6' : 'M12 5v9m0 4h.01');
+            status.textContent = button.title;
+            reset = setTimeout(() => {
+                delete button.dataset.state;
+                button.title = 'Copy message';
+                shape.setAttribute('d', copyPath);
+                status.textContent = '';
+            }, 2000);
+        });
+        footer.append(time, button, status);
+        return footer;
+    }
+
     function createConversationMeta(role, label) {
         const meta = document.createElement('div');
         meta.className = 'conversation-meta';
@@ -909,10 +1032,10 @@ const workspaceScript = `
         let liveQuestion = null;
         let questionKey = '';
         const questionText = questionPanel.querySelector('.conversation-text');
-        const questionTime = document.createElement('time');
-        questionTime.className = 'conversation-time';
+        const questionFooter = createConversationFooter(questionText);
+        const questionTime = questionFooter.querySelector('time');
         questionText.before(createConversationMeta('agent', 'Agent'));
-        questionText.after(questionTime);
+        questionText.after(questionFooter);
 
         function echoText(text) {
             return text.trim().replace(/\s+/g, ' ');
@@ -962,10 +1085,10 @@ const workspaceScript = `
             message.hidden = pane !== activePane;
             const content = document.createElement('div');
             content.className = 'conversation-text';
-            const time = document.createElement('time');
-            time.className = 'conversation-time';
-            setConversationTime(time, at, sent);
-            message.append(createConversationMeta(role, label), content, time);
+            const footer = createConversationFooter(content);
+            setConversationTime(footer.querySelector('time'), at, sent);
+            footer.querySelector('button').hidden = !text.trim();
+            message.append(createConversationMeta(role, label), content, footer);
             if (observed && role === 'agent') renderObservedReply(content, text);
             else renderConversationText(content, text);
             const question = questionID && Array.from(container.querySelectorAll('[data-question-id]')).find(
@@ -1023,6 +1146,7 @@ const workspaceScript = `
                         const content = existing.message.querySelector('.conversation-text');
                         if (item.role === 'agent') renderObservedReply(content, item.text);
                         else renderConversationText(content, item.text);
+                        existing.message.querySelector('.conversation-copy').hidden = !item.text.trim();
                         existing.text = item.text;
                     }
                     if ((existing.images || []).join() !== (item.images || []).join()) {
@@ -1091,11 +1215,11 @@ const workspaceScript = `
                     questionKey = key;
                     setConversationTime(questionTime, new Date());
                 }
-                if (questionText.textContent !== text) {
+                if (questionText.dataset.copyText !== text) {
                     renderConversationText(questionText, text);
                     questionPanel.scrollTop = 0;
                 }
-                if (controls.parentElement !== questionPanel) questionPanel.insertBefore(controls, questionTime);
+                if (controls.parentElement !== questionPanel) questionPanel.insertBefore(controls, questionFooter);
             },
             show() {
                 if (!unseenPrompt) return;
@@ -1144,7 +1268,7 @@ const workspaceScript = `
                 } else {
                     markLiveQuestion(null);
                     if (controls.parentElement !== pending.message) {
-                        pending.message.insertBefore(controls, pending.message.querySelector('time'));
+                        pending.message.insertBefore(controls, pending.message.querySelector('.conversation-footer'));
                     }
                 }
                 updateEmpty();
