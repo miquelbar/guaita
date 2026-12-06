@@ -226,6 +226,8 @@ var asyncQuestionNavigation = regexp.MustCompile(`(?i)\b(?:main prompt|prev ques
 // PromptPendingQuestion identifies a question whose form is collapsed in Codex.
 const PromptPendingQuestion = "pending_question"
 const PromptCodexChoice = "codex_choice"
+const PromptCodexReply = "codex_reply"
+const PromptCodexApproval = "codex_approval"
 const PromptAgyChoice = "agy_choice"
 const PromptCursorChoice = "cursor_choice"
 const PromptMultipleChoice = "multiple_choice"
@@ -255,7 +257,7 @@ func IsQuestionProgressLine(line string) bool {
 	return questionProgress.MatchString(line)
 }
 
-func questionOverlay(lines []string) (string, []PromptOption) {
+func questionOverlay(lines []string) (string, []PromptOption, bool) {
 	for i := len(lines) - 1; i >= 0 && i >= len(lines)-8; i-- {
 		if lines[i] == asyncQuestionReadHint ||
 			(asyncQuestionSubmit.MatchString(lines[i]) && asyncQuestionNavigation.MatchString(strings.Join(lines[i:], " "))) {
@@ -279,7 +281,7 @@ func questionOverlay(lines []string) (string, []PromptOption) {
 		}
 		break
 	}
-	return "", nil
+	return "", nil, false
 }
 
 // IsExplicitInputPrompt identifies an input instruction in a detected question.
@@ -617,7 +619,10 @@ func analyzePrompt(outputText, agentState string, initiallyWaiting bool) (bool, 
 	contentTail := tailSliceJoin(contentLines, 6)
 	contentTail5 := tailSliceJoin(contentLines, 5)
 
-	if question, options := questionOverlay(contentLines); question != "" {
+	if question, options, editable := questionOverlay(contentLines); question != "" {
+		if editable {
+			return true, PromptCodexReply, question, nil
+		}
 		if len(options) > 0 {
 			return true, PromptCodexChoice, question, options
 		}

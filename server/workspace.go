@@ -845,7 +845,7 @@ const workspaceScript = `
     }
 
     function isGuardedQuestion(kind) {
-        return ['codex_choice', 'agy_choice', 'cursor_choice', 'multiple_choice', 'choice_review', 'numbered_choice'].includes(kind);
+        return ['codex_choice', 'codex_approval', 'agy_choice', 'cursor_choice', 'multiple_choice', 'choice_review', 'numbered_choice'].includes(kind);
     }
 
     function activityPromptKey(data) {
@@ -854,7 +854,7 @@ const workspaceScript = `
     }
 
     function hasActiveQuestion(data) {
-        return data.waiting && (isGuardedQuestion(data.prompt_type) || ['pending_question', 'question', 'terminal_review'].includes(data.prompt_type));
+        return data.waiting && (isGuardedQuestion(data.prompt_type) || ['codex_reply', 'pending_question', 'question', 'terminal_review'].includes(data.prompt_type));
     }
 
     function activeQuestionText(data) {
@@ -1130,7 +1130,8 @@ const workspaceScript = `
                 const isNew = !pending || key !== pending.key;
                 const standalone = hasActiveQuestion(data);
                 if (isNew) {
-                    const label = data.prompt_options?.length ? 'Agent · Choice' :
+                    const label = data.prompt_type === 'codex_approval' ? 'Agent · Approval' :
+                        data.prompt_options?.length ? 'Agent · Choice' :
                         data.prompt_type === 'pending_question' ? 'Agent · Pending question' :
                         standalone ? 'Agent · Question' : 'Agent · Approval';
                     const text = activeQuestionText(data);
@@ -1309,6 +1310,7 @@ const workspaceScript = `
         let listSignature = '';
         let connected = false;
         let activeQuestion = '';
+        let acceptsQuestionReply = false;
         let confirmsSubmission = false;
 
         function report(message, error = false) {
@@ -1317,7 +1319,7 @@ const workspaceScript = `
         }
 
         function updateSendButton() {
-            sendButton.disabled = !connected || !active || Boolean(activeQuestion) || pendingSelection !== null ||
+            sendButton.disabled = !connected || !active || (Boolean(activeQuestion) && !acceptsQuestionReply) || pendingSelection !== null ||
                 sending || changingSessions || !input.value.trim() || draftsToReview.get(active)?.text === input.value;
             agent.disabled = createButton.disabled = !connected || !herdrAvailable || !agent.value ||
                 loadingAgents || changingSessions || pendingSelection !== null;
@@ -1557,7 +1559,7 @@ const workspaceScript = `
                 }
                 return;
             }
-            if (composer && activeQuestion) {
+            if (composer && activeQuestion && !acceptsQuestionReply) {
                 report('Use the question controls in Activity.');
                 return;
             }
@@ -1566,13 +1568,14 @@ const workspaceScript = `
                 return;
             }
             const target = active;
+            if (composer && acceptsQuestionReply) questionID = activeQuestion;
             const confirm = confirmsSubmission;
             const params = new URLSearchParams({ action, pane_id: target });
             if (questionID) params.set('question_id', questionID);
             if (composer) params.set('message', '1');
             if (composer && action.includes('\n')) params.set('multiline', '1');
             sending = true;
-            openingQuestion = action === 'open' ? questionID : '';
+            openingQuestion = !composer && action === 'open' ? questionID : '';
             report(openingQuestion ? 'Opening question…' : 'Sending…');
             updateSendButton();
             try {
@@ -1599,12 +1602,12 @@ const workspaceScript = `
                         resizeDraft();
                     }
                 }
-                if ((!questionID || action !== 'open') && (composer || !['left', 'right', 'up', 'down'].includes(action))) {
+                if (composer || ((!questionID || action !== 'open') && !['left', 'right', 'up', 'down'].includes(action))) {
                     onSend(composer ? action : (label || action.toUpperCase()), target, { questionID, at, composer });
                 }
                 if (active === target && pendingSelection === null) {
-                    report(questionID && action === 'open' ? (activeQuestion === questionID ? 'Opening question…' : '') :
-                        composer && confirm ? 'Accepted by Codex' : composer ? 'Sent to terminal' : 'Sent');
+                    report(!composer && questionID && action === 'open' ? (activeQuestion === questionID ? 'Opening question…' : '') :
+                        composer && questionID ? 'Reply sent' : composer && confirm ? 'Accepted by Codex' : composer ? 'Sent to terminal' : 'Sent');
                 }
                 if (onSuccess) onSuccess();
             } catch (error) {
@@ -1649,6 +1652,7 @@ const workspaceScript = `
                 const nextQuestion = data.question_id || (data.waiting && data.prompt_type === 'terminal_review' ? 'terminal-review' : '');
                 if (activeQuestion !== nextQuestion && status.textContent === 'Opening question…') report('');
                 activeQuestion = nextQuestion;
+                acceptsQuestionReply = data.prompt_type === 'codex_reply' && Boolean(data.question_id);
                 const next = data.pane_id || '';
                 selected = data.selected_pane || '';
                 if (next !== active) {

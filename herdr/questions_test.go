@@ -71,7 +71,7 @@ func TestCodexQuestionWithClippedOptionsAndWrappedFooter(t *testing.T) {
 		"› 2. Staging\n     Use the testing server.\n  3. Production\n" +
 		"option 2/3 | tab to add notes\nenter to submit answer\n←/→ to navigate questions"
 	_, kind, text, options := analyzePrompt(screen, "blocked", true)
-	want := []PromptOption{{Key: "2", Label: "Staging\nUse the testing server."}, {Key: "3", Label: "Production"}}
+	want := []PromptOption{{Key: "2", Label: "Staging\nUse the testing server."}, {Key: "3", Label: "Production"}, {Key: "notes", Label: "Add notes", Manual: true}}
 	if kind != PromptCodexChoice || !reflect.DeepEqual(options, want) {
 		t.Fatalf("unexpected question: %s %q %+v", kind, text, options)
 	}
@@ -81,6 +81,19 @@ func TestCodexQuestionWithClippedOptionsAndWrappedFooter(t *testing.T) {
 	_, nextKind, nextText, nextOptions := analyzePrompt(strings.Replace(screen, "in 9s", "in 8s", 1), "blocked", true)
 	if QuestionActionID(kind, text, options) != QuestionActionID(nextKind, nextText, nextOptions) {
 		t.Fatal("the countdown changed the question identifier")
+	}
+}
+
+func TestCodexQuestionNotesEditor(t *testing.T) {
+	const screen = "Question 1/1 (1 unanswered)\nWhich environment?\n› 1. Staging     Use a staging deployment.\n" +
+		"  2. Production  Use a production deployment.\n"
+	_, kind, question, options := analyzePrompt(screen+"tab to add notes | enter to submit answer | esc to interrupt", "working", false)
+	if kind != PromptCodexChoice || len(options) != 3 || options[2] != (PromptOption{Key: "notes", Label: "Add notes", Manual: true}) {
+		t.Fatalf("expected the notes action alongside the options, got %s %+v", kind, options)
+	}
+	_, kind, prompt, options := analyzePrompt(screen+"› Add notes\ntab or esc to clear notes | enter to submit answer", "working", false)
+	if kind != PromptCodexReply || prompt != question || len(options) != 0 {
+		t.Fatalf("expected the same question with the notes editor active, got %s %q %+v", kind, prompt, options)
 	}
 }
 
@@ -100,14 +113,100 @@ func TestCodexAsyncQuestionUsesItsInlineForm(t *testing.T) {
 		"  Which environment should be selected?\n\n  › 1. Staging\n    2. Production\n    3. Other\n\n" +
 		"  enter submit   ⌃] skip   ⇧→ main prompt"
 	_, kind, text, options := analyzePrompt(form, "working", false)
-	want := []PromptOption{{Key: "1", Label: "Staging"}, {Key: "2", Label: "Production"}, {Key: "3", Label: "Other"}}
+	want := []PromptOption{{Key: "1", Label: "Staging"}, {Key: "2", Label: "Production"}, {Key: "3", Label: "Other", Manual: true}}
 	if kind != PromptCodexChoice || text != "Which environment should be selected?" || !reflect.DeepEqual(options, want) {
 		t.Fatalf("unexpected async question: %s %q %+v", kind, text, options)
 	}
 	edit := strings.Replace(form, "› 1. Staging\n    2. Production\n    3. Other", "  1. Staging\n    2. Production\n  › 3. Other", 1)
 	_, kind, text, options = analyzePrompt(edit, "working", false)
-	if kind != "question" || text != "Which environment should be selected?" || len(options) != 0 {
+	if kind != PromptCodexReply || text != "Which environment should be selected?" || len(options) != 0 {
 		t.Fatalf("unexpected write-in editor: %s %q %+v", kind, text, options)
+	}
+}
+
+func TestCodexWriteInUsesTheObservedEditor(t *testing.T) {
+	const pane = "w1:write-in"
+	const form = "• Queued follow-up inputs\nWhich environment?\n› 1. Staging\n  2. Production\n  3. Other\n" +
+		"enter submit   ⌃] skip   ⇧→ main prompt"
+	const reply = "open\n  Café with indentation"
+	output := form
+	knownPanes[pane] = paneMeta{isAgent: true, backend: "herdr", agent: "codex"}
+	t.Cleanup(func() { delete(knownPanes, pane) })
+	original := execCommand
+	t.Cleanup(func() { execCommand = original })
+	var sent [][]string
+	execCommand = func(_ string, args ...string) *exec.Cmd {
+		switch args[1] {
+		case "send-keys":
+			sent = append(sent, args)
+			output = strings.NewReplacer("› 1.", "  1.", "  3.", "› 3.").Replace(form)
+		case "run":
+			sent = append(sent, args)
+			output = "Codex is working."
+		default:
+			return exec.Command("printf", "%s", output)
+		}
+		return exec.Command("true")
+	}
+	_, kind, prompt, options := analyzePanePrompt(output, "codex", "working", false)
+	menuID := QuestionActionID(kind, prompt, options)
+	if err := SendQuestionReply(pane, menuID, reply); !errors.Is(err, ErrQuestionChanged) {
+		t.Fatalf("reply to an unfocused editor returned %v", err)
+	}
+	if err := SendQuestionAction(pane, menuID, "3"); err != nil {
+		t.Fatal(err)
+	}
+	_, kind, prompt, options = analyzePanePrompt(output, "codex", "working", false)
+	if kind != PromptCodexReply {
+		t.Fatalf("expected a reply editor, got %q", kind)
+	}
+	if err := SendQuestionReply(pane, QuestionActionID(kind, prompt, options), reply); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{{"pane", "send-keys", pane, "down", "down"}, {"pane", "run", pane, reply}}
+	if !reflect.DeepEqual(sent, want) {
+		t.Fatalf("sent %q, want %q", sent, want)
+	}
+}
+
+func TestCodexApprovalActionsTrackConsecutiveRequests(t *testing.T) {
+	const pane = "w1:permissions"
+	const first = "⣻ Working\nWould you like to grant these permissions?\nReason: Read fixture A\n" +
+		"› 1. Yes, grant for this turn\n  2. Yes, allow for this session and\n     remember the choice\n" +
+		"  3. No, deny\nPress enter to confirm or esc to cancel"
+	second := strings.Replace(first, "fixture A", "fixture B", 1)
+	output := first
+	knownPanes[pane] = paneMeta{isAgent: true, backend: "herdr", agent: "codex"}
+	t.Cleanup(func() { delete(knownPanes, pane) })
+	original := execCommand
+	t.Cleanup(func() { execCommand = original })
+	var sent []string
+	execCommand = func(_ string, args ...string) *exec.Cmd {
+		if args[1] == "send-keys" {
+			sent = append(sent, args[3:]...)
+			output = second
+			return exec.Command("true")
+		}
+		return exec.Command("printf", "%s", output)
+	}
+	waiting, kind, prompt, options := analyzePanePrompt(output, "codex", "working", false)
+	if !waiting || kind != PromptCodexApproval || len(options) != 3 ||
+		options[1].Label != "Yes, allow for this session and remember the choice" {
+		t.Fatalf("unexpected approval: %t %s %q %+v", waiting, kind, prompt, options)
+	}
+	firstID := QuestionActionID(kind, prompt, options)
+	if err := SendQuestionAction(pane, firstID, "3"); err != nil {
+		t.Fatal(err)
+	}
+	_, kind, prompt, options = analyzePanePrompt(output, "codex", "working", false)
+	if QuestionActionID(kind, prompt, options) == firstID {
+		t.Fatal("consecutive approval reused the previous ID")
+	}
+	if err := SendQuestionAction(pane, firstID, "1"); !errors.Is(err, ErrQuestionChanged) {
+		t.Fatalf("stale approval returned %v", err)
+	}
+	if want := []string{"down", "down", "enter"}; !reflect.DeepEqual(sent, want) {
+		t.Fatalf("sent %q, want %q", sent, want)
 	}
 }
 

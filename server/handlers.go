@@ -1048,6 +1048,11 @@ func (s *Server) dispatchWaitingStatuses(waiting []herdr.AgentStatus) {
 		if reviewOnly {
 			label = "Question Pending"
 			body = st.PromptText
+			if st.PromptType == herdr.PromptCodexApproval {
+				label = "Approval Required"
+			} else if st.PromptType == herdr.PromptCodexReply {
+				label = "Question (Reply Needed)"
+			}
 		} else if len(st.PromptOptions) > 0 {
 			label = fmt.Sprintf("Options Menu (%d Choices)", len(st.PromptOptions))
 		} else if st.PromptType == "question" {
@@ -1067,6 +1072,9 @@ func (s *Server) dispatchWaitingStatuses(waiting []herdr.AgentStatus) {
 			})
 		}
 		promptKey := normalizePromptKey(st.PromptType, st.PromptText, notifOpts)
+		if id := herdr.QuestionActionID(st.PromptType, st.PromptText, st.PromptOptions); id != "" {
+			promptKey = id
+		}
 
 		events = append(events, notify.NotificationEvent{
 			Title:      title,
@@ -1303,7 +1311,17 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 	composer := r.PostForm.Get("message") == "1"
 	paneID := strings.TrimSpace(r.FormValue("pane_id"))
 	if questionID := r.PostForm.Get("question_id"); questionID != "" {
-		err := herdr.SendQuestionAction(paneID, questionID, action)
+		var err error
+		if composer {
+			reply, ok := sanitizeActionInput(action, multiline, true)
+			if !ok {
+				http.Error(w, "Bad Request: invalid or oversized reply", http.StatusBadRequest)
+				return
+			}
+			err = herdr.SendQuestionReply(paneID, questionID, reply)
+		} else {
+			err = herdr.SendQuestionAction(paneID, questionID, action)
+		}
 		if errors.Is(err, herdr.ErrQuestionChanged) {
 			http.Error(w, "Conflict: question has changed", http.StatusConflict)
 			return
@@ -1317,8 +1335,11 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
-			http.Error(w, "Bad Gateway: failed to send question key", http.StatusBadGateway)
+			http.Error(w, "Bad Gateway: failed to dispatch request", http.StatusBadGateway)
 			return
+		}
+		if composer {
+			action = "Reply sent"
 		}
 		s.RecordAudit(s.effectiveRemoteIP(r), "ACTION", fmt.Sprintf("[%s] Question: %s", paneID, action))
 		w.WriteHeader(http.StatusOK)

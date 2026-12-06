@@ -655,7 +655,8 @@ const mobileTemplate = `<!DOCTYPE html>
         const isPendingQuestion = isWaiting && data.prompt_type === 'pending_question';
         const isGuardedChoice = isGuardedQuestion(data.prompt_type);
         const reviewOnly = data.prompt_type === 'terminal_review';
-        const isQuestion = isWaiting && (data.prompt_type === 'question' || isGuardedChoice || reviewOnly);
+        const isApproval = data.prompt_type === 'codex_approval';
+        const isQuestion = isWaiting && !isApproval && (data.prompt_type === 'question' || data.prompt_type === 'codex_reply' || isGuardedChoice || reviewOnly);
         const openQuestion = approvalCard.querySelector('.open-question');
         openQuestion.hidden = !isPendingQuestion || !data.question_id;
         openQuestion.dataset.questionId = data.question_id || '';
@@ -710,7 +711,11 @@ const mobileTemplate = `<!DOCTYPE html>
                     btn.dataset.action = opt.key;
                     if (isGuardedChoice) btn.dataset.questionId = data.question_id || '';
                     btn.disabled = isGuardedChoice && !data.question_id;
-                    btn.innerHTML = '<span class="opt-key-badge">' + escapeHTML(opt.key) + '</span><span class="opt-label">' + icon + ' ' + escapeHTML(opt.label) + '</span>';
+                    if (opt.key === 'notes') {
+                        btn.textContent = opt.label;
+                    } else {
+                        btn.innerHTML = '<span class="opt-key-badge">' + escapeHTML(opt.key) + '</span><span class="opt-label">' + icon + ' ' + escapeHTML(opt.manual ? 'Write an answer' : opt.label) + '</span>';
+                    }
                     return btn;
                 });
                 if (mobileForm) mobileForm.classList.remove('awaiting-reply');
@@ -1750,7 +1755,8 @@ const adminTemplate = `<!DOCTYPE html>
         const isPendingQuestion = isWaiting && data.prompt_type === 'pending_question';
         const isGuardedChoice = isGuardedQuestion(data.prompt_type);
         const reviewOnly = data.prompt_type === 'terminal_review';
-        const isQuestion = isWaiting && (data.prompt_type === 'question' || reviewOnly);
+        const isApproval = data.prompt_type === 'codex_approval';
+        const isQuestion = isWaiting && (data.prompt_type === 'question' || data.prompt_type === 'codex_reply' || reviewOnly);
         const openQuestion = approvalBanner.querySelector('.open-question');
         openQuestion.hidden = !isPendingQuestion || !data.question_id;
         openQuestion.dataset.questionId = data.question_id || '';
@@ -1765,7 +1771,7 @@ const adminTemplate = `<!DOCTYPE html>
             setSessionState(paneBadge, 'Question pending', 'var(--warning)');
         } else if (isQuestion) {
             setSessionState(paneBadge, 'Waiting for reply', 'var(--warning)');
-        } else if (hasOptions) {
+        } else if (hasOptions && !isApproval) {
             setSessionState(paneBadge, 'Choice required', 'var(--warning)');
         } else if (isWaiting) {
             setSessionState(paneBadge, 'Approval required', 'var(--danger)');
@@ -1802,7 +1808,11 @@ const adminTemplate = `<!DOCTYPE html>
                     btn.dataset.action = opt.key;
                     if (isGuardedChoice) btn.dataset.questionId = data.question_id || '';
                     btn.disabled = isGuardedChoice && !data.question_id;
-                    btn.innerHTML = '<span class="opt-key-badge">' + escapeHTML(opt.key) + '</span><span class="opt-label">' + icon + ' ' + escapeHTML(opt.label) + '</span>';
+                    if (opt.key === 'notes') {
+                        btn.textContent = opt.label;
+                    } else {
+                        btn.innerHTML = '<span class="opt-key-badge">' + escapeHTML(opt.key) + '</span><span class="opt-label">' + icon + ' ' + escapeHTML(opt.manual ? 'Write an answer' : opt.label) + '</span>';
+                    }
                     return btn;
                 });
                 if (adminInputPill) adminInputPill.classList.remove('awaiting-reply');

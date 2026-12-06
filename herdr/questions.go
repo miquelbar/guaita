@@ -13,6 +13,8 @@ import (
 
 var codexQuestionHint = regexp.MustCompile(`(?i)^(?:tab (?:or esc )?to (?:add|clear) notes|option \d+/\d+|←/→ to navigate questions)\b`)
 var asyncOptionCount = regexp.MustCompile(`(?i)\boption \d+/(\d+)\b`)
+var codexReplySubmit = regexp.MustCompile(`(?i)(?:^|\|\s*)enter (?:submit\b|to submit (?:answer|all)\b)`)
+var codexApprovalTitle = regexp.MustCompile(`(?i)^(?:would you like to (?:run|make|apply|allow|execute|grant|send input)\b|do you want to approve network access\b)`)
 
 const asyncQuestionReadHint = "Scroll to read the entire option"
 
@@ -25,7 +27,11 @@ func readPane(bin, id string) string {
 	return string(raw)
 }
 
-func parseQuestionChoices(lines, footer []string, asynchronous bool) (string, []PromptOption) {
+func parseQuestionChoices(lines, footer []string, asynchronous bool) (string, []PromptOption, bool) {
+	canSubmit := false
+	for _, line := range footer {
+		canSubmit = canSubmit || codexReplySubmit.MatchString(line)
+	}
 	for len(lines) > 1 && codexQuestionHint.MatchString(lines[len(lines)-1]) {
 		footer = append([]string{lines[len(lines)-1]}, footer...)
 		lines = lines[:len(lines)-1]
@@ -42,7 +48,7 @@ func parseQuestionChoices(lines, footer []string, asynchronous bool) (string, []
 			key := match[1] + match[2]
 			number, _ := strconv.Atoi(key)
 			if number <= previous || len(key) != 1 {
-				return full, nil
+				return full, nil, false
 			}
 			previous = number
 			if menuCursorPrefixRegex.MatchString(line) {
@@ -57,7 +63,12 @@ func parseQuestionChoices(lines, footer []string, asynchronous bool) (string, []
 		}
 	}
 	if len(options) == 0 {
-		return full, nil
+		for i, line := range lines[1:] {
+			if strings.TrimSpace(strings.TrimLeft(line, "›❯ ")) == "Type your answer (optional)" {
+				return strings.Join(lines[:i+1], "\n"), nil, canSubmit
+			}
+		}
+		return full, nil, false
 	}
 	footerText := strings.Join(footer, " ")
 	if asynchronous {
@@ -65,30 +76,88 @@ func parseQuestionChoices(lines, footer []string, asynchronous bool) (string, []
 		if match := asyncOptionCount.FindStringSubmatch(footerText); match != nil {
 			total, _ = strconv.Atoi(match[1])
 		}
-		// Codex places its write-in editor in the last row and routes digits to that editor.
-		if selected == total {
-			return strings.Join(lines[:start], "\n"), nil
+		last := &options[len(options)-1]
+		label, _, _ := strings.Cut(last.Label, "\n")
+		if previous == total && (customAnswerLabel(label) || label == "Other" || label == "None of the above") {
+			if selected == total {
+				return strings.Join(lines[:start], "\n"), nil, canSubmit
+			}
+			last.Manual = true
 		}
 	}
 	// The older question form routes numeric keys to its notes field when active.
-	if strings.Contains(footerText, "to clear notes") {
-		return full, nil
+	if !asynchronous {
+		if strings.Contains(footerText, "to clear notes") {
+			return strings.Join(lines[:start], "\n"), nil, canSubmit
+		}
+		if selected > 0 && canSubmit && strings.Contains(footerText, "tab to add notes") {
+			options = append(options, PromptOption{Key: "notes", Label: "Add notes", Manual: true})
+		}
 	}
-	return strings.Join(lines[:start], "\n"), options
+	return strings.Join(lines[:start], "\n"), options, false
+}
+
+// codexApproval reads the active picker, where an option may wrap over several rows.
+func codexApproval(output string) (string, []PromptOption, int) {
+	lines := choiceLines(output)
+	if len(lines) < 4 || !strings.HasPrefix(strings.ToLower(lines[len(lines)-1]), "press enter to confirm") {
+		return "", nil, -1
+	}
+	for heading := len(lines) - 2; heading >= 0; heading-- {
+		if !codexApprovalTitle.MatchString(lines[heading]) {
+			continue
+		}
+		rows := numberedChoiceRows(lines[heading+1:len(lines)-1], choiceLabel)
+		if len(rows) < 2 {
+			return strings.Join(lines[heading:len(lines)-1], "\n"), nil, -1
+		}
+		start := heading + 1
+		focus := -1
+		options := make([]PromptOption, 0, len(rows))
+		for i, row := range rows {
+			line := start + row
+			match := choiceLabel.FindStringSubmatch(lines[line])
+			if match[1] != "" {
+				if focus >= 0 {
+					return strings.Join(lines[heading:len(lines)-1], "\n"), nil, -1
+				}
+				focus = i
+			}
+			end := len(lines) - 1
+			if i+1 < len(rows) {
+				end = start + rows[i+1]
+			}
+			label := strings.Join(append([]string{match[3]}, lines[line+1:end]...), " ")
+			options = append(options, PromptOption{Key: match[2], Label: label, Style: detectOptionStyle(label, match[2])})
+		}
+		if focus < 0 {
+			return strings.Join(lines[heading:len(lines)-1], "\n"), nil, -1
+		}
+		return strings.Join(lines[heading:start+rows[0]], "\n"), options, focus
+	}
+	return "", nil, -1
 }
 
 // UsesQuestionAction reports whether a prompt is controlled through validated question actions.
 func UsesQuestionAction(kind string) bool {
-	return IsCodexQuestion(kind) || kind == PromptAgyChoice || kind == PromptCursorChoice || kind == PromptMultipleChoice ||
+	return IsCodexQuestion(kind) || kind == PromptCodexApproval || kind == PromptAgyChoice || kind == PromptCursorChoice || kind == PromptMultipleChoice ||
 		kind == PromptChoiceReview || kind == PromptNumberedChoice
 }
 
 // IsCodexQuestion reports whether an interactive question uses Codex's question form.
 func IsCodexQuestion(kind string) bool {
-	return kind == PromptPendingQuestion || kind == PromptCodexChoice
+	return kind == PromptPendingQuestion || kind == PromptCodexChoice || kind == PromptCodexReply
 }
 
 func analyzePanePrompt(output, agent, state string, blocked bool) (bool, string, string, []PromptOption) {
+	if strings.EqualFold(agent, "codex") {
+		if prompt, options, focus := codexApproval(output); prompt != "" {
+			if focus < 0 {
+				return true, PromptTerminalReview, prompt, nil
+			}
+			return true, PromptCodexApproval, prompt, options
+		}
+	}
 	if menu, ok := parseMultipleChoice(output, agent); ok {
 		return true, PromptMultipleChoice, menu.prompt, menu.options
 	}
@@ -156,7 +225,7 @@ func QuestionActionID(kind, prompt string, options []PromptOption) string {
 	hash := sha256.New()
 	fmt.Fprintf(hash, "%q:%q", kind, strings.Join(strings.Fields(prompt), " "))
 	for _, option := range options {
-		fmt.Fprintf(hash, ":%q:%q:%t", option.Key, strings.Join(strings.Fields(option.Label), " "), option.Selected)
+		fmt.Fprintf(hash, ":%q:%q:%t:%t", option.Key, strings.Join(strings.Fields(option.Label), " "), option.Selected, option.Manual)
 	}
 	return fmt.Sprintf("%x", hash.Sum(nil))
 }
@@ -170,8 +239,17 @@ var questionActions = struct {
 	sent map[string]time.Time
 }{sent: make(map[string]time.Time)}
 
-// SendQuestionAction opens a collapsed form or applies a numbered choice to the observed form.
+// SendQuestionAction opens a collapsed form or applies a choice to the observed form.
 func SendQuestionAction(paneID, expectedID, choice string) error {
+	return sendQuestionAction(paneID, expectedID, choice, false)
+}
+
+// SendQuestionReply answers the observed write-in editor with literal text.
+func SendQuestionReply(paneID, expectedID, reply string) error {
+	return sendQuestionAction(paneID, expectedID, reply, true)
+}
+
+func sendQuestionAction(paneID, expectedID, choice string, reply bool) error {
 	activePaneMu.RLock()
 	meta := knownPanes[paneID]
 	activePaneMu.RUnlock()
@@ -184,17 +262,34 @@ func SendQuestionAction(paneID, expectedID, choice string) error {
 	bin := FindHerdrBinary()
 	output := readPane(bin, paneID)
 	_, kind, prompt, options := analyzePanePrompt(output, meta.agent, "", false)
-	if QuestionActionID(kind, prompt, options) != expectedID ||
-		(IsCodexQuestion(kind) && !strings.EqualFold(meta.agent, "codex")) {
+	if QuestionActionID(kind, prompt, options) != expectedID || reply != (kind == PromptCodexReply) ||
+		((IsCodexQuestion(kind) || kind == PromptCodexApproval) && !strings.EqualFold(meta.agent, "codex")) {
 		return ErrQuestionChanged
 	}
 	var keys []string
-	if kind == PromptPendingQuestion && choice == "open" {
+	openingEditor := false
+	if kind == PromptCodexApproval {
+		_, _, focus := codexApproval(output)
+		for i, option := range options {
+			if option.Key == choice {
+				keys = append(cursorKeys(nil, focus, i), "enter")
+				break
+			}
+		}
+	} else if kind == PromptPendingQuestion && choice == "open" {
 		keys = []string{"shift+left"}
 	} else if kind == PromptCodexChoice || kind == PromptNumberedChoice {
 		for _, option := range options {
 			if option.Key == choice {
-				keys = []string{option.Key}
+				if option.Key == "notes" {
+					keys = []string{"tab"}
+					openingEditor = true
+				} else if kind == PromptCodexChoice && option.Manual {
+					keys = codexWriteInKeys(output, options)
+					openingEditor = true
+				} else {
+					keys = []string{option.Key}
+				}
 				break
 			}
 		}
@@ -219,7 +314,7 @@ func SendQuestionAction(paneID, expectedID, choice string) error {
 		_, focus := claudeChoiceReview(output, meta.agent)
 		keys = append(cursorKeys(nil, max(0, focus), 0), "enter")
 	}
-	if len(keys) == 0 {
+	if len(keys) == 0 && !reply {
 		return ErrQuestionChanged
 	}
 
@@ -233,7 +328,12 @@ func SendQuestionAction(paneID, expectedID, choice string) error {
 	if _, exists := questionActions.sent[request]; exists {
 		return ErrQuestionChanged
 	}
-	if kind == PromptMultipleChoice {
+	if reply {
+		// Herdr delivers a bracketed paste followed by Enter to this editor in one operation.
+		if err := execCommand(bin, "pane", "run", paneID, choice).Run(); err != nil {
+			return err
+		}
+	} else if kind == PromptMultipleChoice {
 		if err := sendMultipleChoice(bin, paneID, meta.agent, output, choice); err != nil {
 			return err
 		}
@@ -245,24 +345,36 @@ func SendQuestionAction(paneID, expectedID, choice string) error {
 	for time.Now().Before(deadline) {
 		output := readPane(bin, paneID)
 		if output != "" {
-			if choice != "open" && strings.Contains(output, asyncQuestionReadHint) {
+			if kind == PromptCodexChoice && !openingEditor && strings.Contains(output, asyncQuestionReadHint) {
 				return ErrQuestionOptionClipped
 			}
 			waiting, currentKind, currentPrompt, currentOptions := analyzePanePrompt(output, meta.agent, "", false)
-			if choice == "open" {
-				if currentKind == PromptCodexChoice ||
+			switch {
+			case openingEditor:
+				if currentKind == PromptCodexReply && currentPrompt == prompt {
+					return nil
+				}
+			case kind == PromptPendingQuestion:
+				if currentKind == PromptCodexChoice || currentKind == PromptCodexReply ||
 					(currentKind == "question" && questionFormVisible(output)) {
 					return nil
 				}
-			} else if kind == PromptMultipleChoice {
+			case reply:
+				if !questionFormVisible(output) || (currentKind == PromptCodexReply && currentPrompt != prompt) ||
+					(currentKind == PromptCodexChoice && currentPrompt != prompt) {
+					return nil
+				}
+			case kind == PromptMultipleChoice:
 				if !waiting || (UsesQuestionAction(currentKind) && currentKind != kind) ||
 					(currentKind == PromptMultipleChoice && currentPrompt != prompt) {
 					return nil
 				}
-			} else if !waiting || (UsesQuestionAction(currentKind) && currentKind != kind) ||
-				(currentKind == "question" && questionFormVisible(output)) || (currentKind == kind &&
-				QuestionActionID(currentKind, currentPrompt, currentOptions) != expectedID) {
-				return nil
+			default:
+				if !waiting || (UsesQuestionAction(currentKind) && currentKind != kind) ||
+					(currentKind == "question" && questionFormVisible(output)) || (currentKind == kind &&
+					QuestionActionID(currentKind, currentPrompt, currentOptions) != expectedID) {
+					return nil
+				}
 			}
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -270,11 +382,31 @@ func SendQuestionAction(paneID, expectedID, choice string) error {
 	return ErrQuestionUnchanged
 }
 
+func codexWriteInKeys(output string, options []PromptOption) []string {
+	// The write-in row is the last option. Require the visible cursor and the
+	// matching label so navigation never starts in the main composer.
+	lines := choiceLines(output)
+	for i := len(lines) - 1; i >= 0; i-- {
+		match := numberedOptionLineRegex.FindStringSubmatch(lines[i])
+		if match == nil || !menuCursorPrefixRegex.MatchString(lines[i]) {
+			continue
+		}
+		for index, option := range options {
+			label, _, _ := strings.Cut(option.Label, "\n")
+			if option.Key == match[1]+match[2] && label == match[3] {
+				return cursorKeys(nil, index, len(options)-1)
+			}
+		}
+		return nil
+	}
+	return nil
+}
+
 func questionFormVisible(output string) bool {
 	lines := strings.FieldsFunc(output, func(ch rune) bool { return ch == '\r' || ch == '\n' })
 	for i := range lines {
 		lines[i] = strings.TrimSpace(lines[i])
 	}
-	prompt, _ := questionOverlay(lines)
+	prompt, _, _ := questionOverlay(lines)
 	return prompt != ""
 }
