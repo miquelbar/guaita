@@ -104,6 +104,10 @@ func TestHelperProcess(t *testing.T) {
 		switch paneAction {
 		case "list":
 			switch mode {
+			case "codex_unregistered":
+				fmt.Print(`{"result":{"panes":[{"pane_id":"w1:p1","agent":"codex","focused":true,"terminal_id":"fixture-terminal"}]}}`)
+			case "codex_registered":
+				fmt.Print(`{"result":{"panes":[{"pane_id":"w1:p1","agent":"codex","focused":true,"terminal_id":"fixture-terminal","agent_session":{"kind":"id","value":"00000000-0000-4000-8000-000000000456"}}]}}`)
 			case "blocked":
 				fmt.Print(`{"result":{"panes":[{"pane_id":"w1:p1","agent_status":"blocked","focused":true,"terminal_title":"agent-pane"}]}}`)
 			case "pattern_prompt":
@@ -113,6 +117,8 @@ func TestHelperProcess(t *testing.T) {
 			default:
 				fmt.Print(`{"result":{"panes":[{"pane_id":"w1:p1","agent_status":"idle","focused":true,"terminal_title":"agent-pane"}]}}`)
 			}
+		case "process-info":
+			fmt.Print(`{"result":{"process_info":{"foreground_processes":[{"argv":["codex","resume","00000000-0000-4000-8000-000000000123"]}]}}}`)
 		case "read":
 			targetPane := ""
 			if len(args) > 3 {
@@ -303,6 +309,31 @@ func TestReadScrollbackPreservesRowsWithPassiveANSIRead(t *testing.T) {
 	want := []string{"pane", "read", "w1:p2", "--source", "recent", "--format", "ansi", "--lines", "100000"}
 	if !reflect.DeepEqual(args, want) {
 		t.Errorf("expected passive ANSI read: got %v, want %v", args, want)
+	}
+}
+
+func TestCodexActivityUsesCurrentHerdrSession(t *testing.T) {
+	oldExec := execCommand
+	t.Cleanup(func() { execCommand = oldExec })
+	execCommand = fakeExecCommand
+
+	for _, tc := range []struct {
+		mode string
+		want NativeSession
+	}{
+		{mode: "codex_unregistered"},
+		{mode: "codex_registered", want: NativeSession{Agent: "codex", Kind: "id", Value: "00000000-0000-4000-8000-000000000456"}},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			t.Setenv("TEST_HERDR_MODE", tc.mode)
+			status, err := GetStatus()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !status.CodexActivity || status.NativeSession != tc.want {
+				t.Fatalf("unexpected Codex activity %t or session %+v, want %+v", status.CodexActivity, status.NativeSession, tc.want)
+			}
+		})
 	}
 }
 

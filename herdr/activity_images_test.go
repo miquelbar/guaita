@@ -77,21 +77,3 @@ func TestCodexImageOnlyMessageRequiresVisibleUserEvent(t *testing.T) {
 		t.Fatalf("unexpected image-only message: %+v", messages)
 	}
 }
-
-func TestCodexResumeThreadUsesExplicitLocalThread(t *testing.T) {
-	id := "00000000-0000-4000-8000-000000000123"
-	for _, tc := range []struct {
-		args []string
-		want string
-	}{
-		{[]string{"/fixture/bin/codex", "resume", id}, id},
-		{[]string{"codex", "resume", "--last", id}, ""},
-		{[]string{"codex", "resume", id, "--remote=example.test"}, ""},
-		{[]string{"codex", "exec", id}, ""},
-		{[]string{"launcher", "resume", id}, ""},
-	} {
-		if got := codexResumeThread(tc.args); got != tc.want {
-			t.Errorf("got %q for %v, want %q", got, tc.args, tc.want)
-		}
-	}
-}

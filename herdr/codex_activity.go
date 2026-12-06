@@ -3,61 +3,9 @@ package herdr
 import (
 	"bytes"
 	"encoding/json"
-	"path/filepath"
-	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 )
-
-var codexThreadID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$`)
-
-// codexResumeSession binds a resumed local pane when Herdr has no session metadata.
-func codexResumeSession(bin, paneID string) NativeSession {
-	data, err := execCommand(bin, "pane", "process-info", "--pane", paneID).Output()
-	if err != nil {
-		return NativeSession{}
-	}
-	var response struct {
-		Result struct {
-			Info struct {
-				Processes []struct {
-					Argv []string `json:"argv"`
-				} `json:"foreground_processes"`
-			} `json:"process_info"`
-		} `json:"result"`
-	}
-	if json.Unmarshal(data, &response) != nil {
-		return NativeSession{}
-	}
-	var found string
-	for _, proc := range response.Result.Info.Processes {
-		id := codexResumeThread(proc.Argv)
-		if id == "" {
-			continue
-		}
-		if found != "" && found != id {
-			return NativeSession{}
-		}
-		found = id
-	}
-	if found == "" {
-		return NativeSession{}
-	}
-	return NativeSession{Agent: "codex", Kind: "id", Value: found}
-}
-
-func codexResumeThread(argv []string) string {
-	if len(argv) < 3 || filepath.Base(argv[0]) != "codex" || argv[1] != "resume" || !codexThreadID.MatchString(argv[2]) {
-		return ""
-	}
-	if slices.ContainsFunc(argv[3:], func(arg string) bool {
-		return arg == "--last" || arg == "--remote" || strings.HasPrefix(arg, "--remote=")
-	}) {
-		return ""
-	}
-	return strings.ToLower(argv[2])
-}
 
 func hasCodexImageReference(raw json.RawMessage) bool {
 	var parts []struct {

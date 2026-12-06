@@ -905,13 +905,8 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 	selected := panes[selectedIdx]
 	selectedMeta := metaMap[selected.PaneID]
 	native := nativeSessions[selected.PaneID]
-	if native.Value == "" {
-		switch strings.ToLower(selected.Agent) {
-		case "vibe":
-			native = vibeSession(selected.TerminalID)
-		case "codex":
-			native = codexResumeSession(bin, selected.PaneID)
-		}
+	if native.Value == "" && strings.EqualFold(selected.Agent, "vibe") {
+		native = vibeSession(selected.TerminalID)
 	}
 
 	activePaneMu.Lock()
