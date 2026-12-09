@@ -47,9 +47,10 @@ type ActivityMessage struct {
 // ActivitySnapshot is a bounded window for one session. A nil Messages value means
 // the native source is unavailable. An empty, non-nil window is a valid transcript.
 type ActivitySnapshot struct {
-	Session  string             `json:"session"`
-	Terminal string             `json:"terminal,omitempty"`
-	Messages *[]ActivityMessage `json:"messages,omitempty"`
+	Session       string             `json:"session"`
+	Terminal      string             `json:"terminal,omitempty"`
+	Messages      *[]ActivityMessage `json:"messages,omitempty"`
+	CapturedTimes map[string]string  `json:"captured_times,omitempty"`
 }
 
 const (
@@ -71,6 +72,9 @@ type activityCache struct {
 type ActivityReader struct {
 	mu    sync.Mutex
 	cache map[string]activityCache
+
+	codexTimesMu sync.Mutex
+	codexTimes   map[string]codexCaptureTimes
 }
 
 func (reader *ActivityReader) Snapshot(status AgentStatus) *ActivitySnapshot {

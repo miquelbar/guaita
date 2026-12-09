@@ -53,6 +53,7 @@ type AgentStatus struct {
 	Panes         []PaneSummary    `json:"panes,omitempty"`
 	CodexActivity bool             `json:"-"`
 	NativeSession NativeSession    `json:"-"`
+	WorkingDir    string           `json:"-"`
 	TerminalID    string           `json:"-"`
 	PromptID      string           `json:"-"`
 	PromptOutcome string           `json:"-"`
@@ -114,11 +115,12 @@ func ReadConversationCapture(paneID string) string {
 		}
 		return ""
 	}
-	out, err := execCommand(FindHerdrBinary(), "pane", "read", paneID, "--source", "recent-unwrapped", "--lines", "400").Output()
+	// Plain-text history reads can send mouse-wheel events to alternate-screen agents.
+	out, err := execCommand(FindHerdrBinary(), "pane", "read", paneID, "--source", "recent-unwrapped", "--format", "ansi", "--lines", "400").Output()
 	if err != nil {
 		return ""
 	}
-	return string(out)
+	return string(terminalEscapes.ReplaceAll(out, nil))
 }
 
 var (
@@ -182,6 +184,8 @@ type agentListOutput struct {
 			CompletionSeq uint64        `json:"completion_seq"`
 			StateSeq      uint64        `json:"state_change_seq"`
 			NativeSession NativeSession `json:"agent_session"`
+			Directory     string        `json:"cwd"`
+			ForegroundDir string        `json:"foreground_cwd"`
 		} `json:"agents"`
 	} `json:"result"`
 }
@@ -775,6 +779,7 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 	panes := make([]PaneSummary, 0)
 	metaMap := make(map[string]paneMeta)
 	nativeSessions := make(map[string]NativeSession)
+	paneDirectories := make(map[string]string)
 
 	if agentsRaw, agentErr := execCommand(bin, "agent", "list").Output(); agentErr == nil {
 		var agentsData agentListOutput
@@ -798,6 +803,10 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 				})
 				metaMap[a.PaneID] = paneMeta{isAgent: true, backend: "herdr", agent: a.Agent}
 				nativeSessions[a.PaneID] = sessionForAgent(a.NativeSession, a.Agent)
+				paneDirectories[a.PaneID] = a.Directory
+				if a.Directory == "" {
+					paneDirectories[a.PaneID] = a.ForegroundDir
+				}
 			}
 		}
 	}
@@ -809,6 +818,9 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 		var panesData paneListOutput
 		if json.Unmarshal(panesRaw, &panesData) == nil {
 			for _, p := range panesData.Result.Panes {
+				if paneDirectories[p.PaneID] == "" {
+					paneDirectories[p.PaneID] = p.Directory
+				}
 				if meta, exists := metaMap[p.PaneID]; exists {
 					if nativeSessions[p.PaneID].Value == "" {
 						nativeSessions[p.PaneID] = sessionForAgent(p.NativeSession, meta.agent)
@@ -941,6 +953,7 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 		Panes:         panes,
 		CodexActivity: strings.EqualFold(selected.Agent, "codex"),
 		NativeSession: native,
+		WorkingDir:    paneDirectories[selected.PaneID],
 		TerminalID:    selected.TerminalID,
 		StateSeq:      selected.StateSeq,
 	}, waitingStatuses, nil

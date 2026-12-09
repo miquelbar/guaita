@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,55 @@ import (
 
 	"guaita/herdr"
 )
+
+func TestUnregisteredCodexActivityAddsSourceTimesWithoutRevealingHistory(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	base := filepath.Join(home, "sessions", "2026", "04", "10")
+	if err := os.MkdirAll(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const prompt = "Check that the demo report includes both totals."
+	const reply = "The generated report includes both totals."
+	const sentAt = "2026-04-10T12:00:00Z"
+	const repliedAt = "2026-04-10T12:01:00Z"
+	write := func(name, directory string, reversed bool) {
+		t.Helper()
+		promptRow := fmt.Sprintf(`{"timestamp":%q,"type":"event_msg","payload":{"type":"user_message","message":%q}}`, sentAt, prompt)
+		replyRow := fmt.Sprintf(`{"timestamp":%q,"type":"event_msg","payload":{"type":"agent_message","message":%q}}`, repliedAt, reply)
+		if reversed {
+			promptRow, replyRow = replyRow, promptRow
+		}
+		content := fmt.Sprintf(`{"type":"session_meta","payload":{"cwd":%q}}`, directory) + "\n" +
+			`{"timestamp":"2026-04-10T11:00:00Z","type":"event_msg","payload":{"type":"user_message","message":"Earlier unobserved text."}}` + "\n" +
+			promptRow + "\n" + replyRow + "\n"
+		if err := os.WriteFile(filepath.Join(base, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("rollout-fixture-one.jsonl", cwd, false)
+	write("rollout-fixture-two.jsonl", t.TempDir(), false)
+	write("rollout-fixture-three.jsonl", cwd, true)
+	status := herdr.AgentStatus{PaneID: "fixture-pane", TerminalID: "fixture-terminal", CodexActivity: true, WorkingDir: cwd}
+	capture := func(string) string {
+		return "› " + prompt + "\n\n• The generated **report** includes both totals.\n\n› Unsent draft\n  GPT-6.2 · main"
+	}
+	snapshot, _ := New(Config{}).activitySnapshot(status, capture)
+	if snapshot == nil || snapshot.Messages != nil || len(snapshot.CapturedTimes) != 2 ||
+		snapshot.CapturedTimes["user:"+prompt] != sentAt || snapshot.CapturedTimes["agent:"+reply] != repliedAt {
+		t.Fatalf("unexpected capture timestamps: %+v", snapshot)
+	}
+	body, err := json.Marshal(snapshot)
+	if err != nil || strings.Contains(string(body), cwd) || strings.Contains(string(body), "Earlier unobserved text.") {
+		t.Fatalf("captured timestamps exposed unrelated history: %s (%v)", body, err)
+	}
+
+	write("rollout-fixture-ambiguous.jsonl", cwd, false)
+	snapshot, _ = New(Config{}).activitySnapshot(status, capture)
+	if len(snapshot.CapturedTimes) != 0 {
+		t.Fatalf("ambiguous sources should not supply timestamps: %+v", snapshot.CapturedTimes)
+	}
+}
 
 func TestCodexActivityFallsBackWhileSessionReferenceIsStale(t *testing.T) {
 	home := t.TempDir()

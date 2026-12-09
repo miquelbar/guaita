@@ -1192,23 +1192,30 @@ func (s *Server) activitySnapshot(status herdr.AgentStatus, readCapture func(str
 	if !status.CodexActivity || status.PaneID == "" {
 		return activity, ""
 	}
-	if activity == nil || activity.Messages == nil {
-		return activity, readCapture(status.PaneID)
-	}
-	agrees, observed := herdr.CodexActivityAgrees(*activity.Messages, status.Output)
 	var capture string
-	if !agrees {
+	if activity == nil || activity.Messages == nil {
 		capture = readCapture(status.PaneID)
-		if !observed {
-			agrees, observed = herdr.CodexActivityAgrees(*activity.Messages, capture)
+	} else {
+		agrees, observed := herdr.CodexActivityAgrees(*activity.Messages, status.Output)
+		if !agrees {
+			capture = readCapture(status.PaneID)
+			if !observed {
+				agrees, observed = herdr.CodexActivityAgrees(*activity.Messages, capture)
+			}
 		}
+		if s.activityReader.KeepCodexTranscript(activity.Session, agrees, observed) {
+			return activity, ""
+		}
+		// The still-reported thread is out of sync. Key the fallback to the current terminal.
+		status.NativeSession = herdr.NativeSession{}
+		activity = s.activityReader.Snapshot(status)
 	}
-	if s.activityReader.KeepCodexTranscript(activity.Session, agrees, observed) {
-		return activity, ""
+	evidence := capture
+	if strings.TrimSpace(evidence) == "" {
+		evidence = status.Output
 	}
-	// The still-reported thread is out of sync. Key the fallback to the current terminal.
-	status.NativeSession = herdr.NativeSession{}
-	return s.activityReader.Snapshot(status), capture
+	s.activityReader.AddCodexCaptureTimes(activity, status.WorkingDir, evidence)
+	return activity, capture
 }
 
 // HandleActivityImage serves an attachment already returned by an activity snapshot.

@@ -292,7 +292,7 @@ func TestGetStatus_UsesPassiveDetectionSourceWithoutScrollHarvesting(t *testing.
 	}
 }
 
-func TestReadScrollbackPreservesRowsWithPassiveANSIRead(t *testing.T) {
+func TestHistoryReadsPreserveRowsWithPassiveANSI(t *testing.T) {
 	oldExec, oldPanes := execCommand, knownPanes
 	t.Cleanup(func() { execCommand, knownPanes = oldExec, oldPanes })
 	knownPanes = map[string]paneMeta{"w1:p2": {backend: "herdr"}}
@@ -309,6 +309,13 @@ func TestReadScrollbackPreservesRowsWithPassiveANSIRead(t *testing.T) {
 	want := []string{"pane", "read", "w1:p2", "--source", "recent", "--format", "ansi", "--lines", "100000"}
 	if !reflect.DeepEqual(args, want) {
 		t.Errorf("expected passive ANSI read: got %v, want %v", args, want)
+	}
+	if output := ReadConversationCapture("w1:p2"); output != "Old line\n\n  Current line\n" {
+		t.Errorf("unexpected conversation capture %q", output)
+	}
+	want = []string{"pane", "read", "w1:p2", "--source", "recent-unwrapped", "--format", "ansi", "--lines", "400"}
+	if !reflect.DeepEqual(args, want) {
+		t.Errorf("expected passive ANSI conversation read: got %v, want %v", args, want)
 	}
 }
 

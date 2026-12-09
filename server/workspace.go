@@ -1324,6 +1324,13 @@ const workspaceScript = `
             const next = codexActivityCapture(data.output, data.conversation_capture).slice(-150);
             const previous = observedByPane.get(activePane) || [];
             if (!next.length && previous.length) return;
+            const capturedTimes = data.activity?.captured_times;
+            if (capturedTimes) {
+                for (const item of next) {
+                    const firstLine = item.text.split('\n', 1)[0].replace(/\x60|\*\*|__/g, '').trim().replace(/\s+/g, ' ');
+                    item.timestamp = capturedTimes[item.role + ':' + firstLine];
+                }
+            }
             receiveConversationMessages(reconcileCapture(previous, next, () => 'capture-' + ++captureID), true);
         }
 
