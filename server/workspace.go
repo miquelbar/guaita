@@ -232,6 +232,7 @@ const workspaceCSS = `
         .activity-scroll {
             min-height: 0;
             overscroll-behavior: contain;
+            overflow-anchor: none;
             padding: 12px 12px 24px;
         }
         .activity-scroll [hidden], .active-question[hidden], .active-question [hidden],
@@ -351,6 +352,12 @@ const workspaceCSS = `
             align-items: center;
             gap: 4px;
             margin-top: 4px;
+        }
+        .conversation-times {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: flex-end;
+            column-gap: 8px;
         }
         .conversation-footer .conversation-time { margin: 0; }
         .conversation-copy {
@@ -909,12 +916,91 @@ const workspaceScript = `
         container.replaceChildren(fragment);
     }
 
-    function scrollToLatestMessage(container, message) {
-        container.scrollTop = container.scrollHeight;
-        if (!message || !container.clientHeight) return;
-        const top = message.getBoundingClientRect().top - container.getBoundingClientRect().top;
-        const inset = parseFloat(getComputedStyle(container).paddingTop);
-        container.scrollTop -= Math.max(0, inset - top);
+    function createScrollTracker(el, jumpButton, anchorMessages = false) {
+        let pinned = true;
+        let lastTop = el.scrollTop;
+        let touching = false;
+        const pendingMutate = [];
+
+        function updateJumpButton() {
+            if (jumpButton) jumpButton.style.display = pinned ? 'none' : 'block';
+        }
+
+        function trackUserScroll() {
+            if (!el.clientHeight || lastTop === el.scrollTop) return;
+            const top = Math.max(0, el.scrollTop);
+            pinned = top >= lastTop && el.scrollHeight - top - el.clientHeight <= 15;
+            lastTop = top;
+            updateJumpButton();
+        }
+
+        function scrollToBottom() {
+            pinned = true;
+            el.scrollTop = el.scrollHeight;
+            lastTop = el.scrollTop;
+            updateJumpButton();
+        }
+
+        function apply(mutate) {
+            trackUserScroll();
+            const top = el.scrollTop;
+            const anchors = [];
+            if (!pinned && anchorMessages && el.clientHeight) {
+                const viewport = el.getBoundingClientRect();
+                for (const row of el.children) {
+                    if (!row.getClientRects().length) continue;
+                    const rect = row.getBoundingClientRect();
+                    if (rect.top >= viewport.bottom) break;
+                    if (rect.bottom > viewport.top) anchors.push([row, rect.top - viewport.top]);
+                }
+            }
+            mutate();
+            if (!el.clientHeight) return;
+            if (pinned) {
+                if (el.scrollHeight - el.scrollTop > el.clientHeight) scrollToBottom();
+            } else {
+                const anchor = anchors.find(([row]) => row.parentElement === el && row.getClientRects().length);
+                const offset = anchor ? anchor[0].getBoundingClientRect().top - el.getBoundingClientRect().top - anchor[1] : 0;
+                const nextTop = anchor ? el.scrollTop + offset : top;
+                if (Math.abs(el.scrollTop - nextTop) >= 1) el.scrollTop = nextTop;
+            }
+            lastTop = el.scrollTop;
+        }
+
+        el.addEventListener('scroll', trackUserScroll, { passive: true });
+        el.addEventListener('wheel', event => {
+            if (event.deltaY >= 0 || !el.scrollTop) return;
+            pinned = false;
+            updateJumpButton();
+        }, { passive: true });
+        el.addEventListener('touchstart', () => { touching = true; }, { passive: true });
+        const endTouch = event => {
+            if (event.touches.length) return;
+            touching = false;
+            if (pendingMutate.length) apply(() => {
+                for (const { mutate } of pendingMutate.splice(0)) mutate();
+            });
+        };
+        el.addEventListener('touchend', endTouch, { passive: true });
+        el.addEventListener('touchcancel', endTouch, { passive: true });
+        jumpButton?.addEventListener('click', scrollToBottom);
+
+        return {
+            update(mutate, coalesce = true) {
+                if (!touching) {
+                    apply(mutate);
+                } else if (coalesce && pendingMutate.at(-1)?.coalesce) {
+                    pendingMutate.at(-1).mutate = mutate;
+                } else {
+                    pendingMutate.push({ mutate, coalesce });
+                }
+            },
+            show() {
+                if (pinned) scrollToBottom();
+                else lastTop = el.scrollTop;
+            },
+            scrollToBottom
+        };
     }
 
     function isGuardedQuestion(data) {
@@ -944,11 +1030,11 @@ const workspaceScript = `
         hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
     });
 
-    function setConversationTime(time, at, sent = false) {
-        const clock = conversationClock.format(at);
+    function setConversationTime(time, at, label) {
+        time.hidden = false;
         time.dateTime = at.toISOString();
-        time.textContent = sent ? clock : 'Seen ' + clock;
-        time.title = (sent ? 'Sent ' : 'Seen ') + at.toLocaleString();
+        time.textContent = label + ' ' + conversationClock.format(at);
+        time.title = label + ' ' + at.toLocaleString();
     }
 
     async function copyConversationText(text) {
@@ -981,8 +1067,15 @@ const workspaceScript = `
     function createConversationFooter(content) {
         const footer = document.createElement('div');
         footer.className = 'conversation-footer';
-        const time = document.createElement('time');
-        time.className = 'conversation-time';
+        const times = document.createElement('div');
+        times.className = 'conversation-times';
+        for (const kind of ['sent', 'seen']) {
+            const time = document.createElement('time');
+            time.className = 'conversation-time';
+            time.dataset.time = kind;
+            time.hidden = true;
+            times.appendChild(time);
+        }
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'conversation-copy';
@@ -1018,7 +1111,7 @@ const workspaceScript = `
                 status.textContent = '';
             }, 2000);
         });
-        footer.append(time, button, status);
+        footer.append(times, button, status);
         return footer;
     }
 
@@ -1062,12 +1155,11 @@ const workspaceScript = `
         terminalPreview.append(previewLabel, previewText);
         container.appendChild(terminalPreview);
         let activePane = '';
-        let unseenPrompt = false;
         let liveQuestion = null;
         let questionKey = '';
         const questionText = questionPanel.querySelector('.conversation-text');
         const questionFooter = createConversationFooter(questionText);
-        const questionTime = questionFooter.querySelector('time');
+        const questionTime = questionFooter.querySelector('[data-time="seen"]');
         questionText.before(createConversationMeta('agent', 'Agent'));
         questionText.after(questionFooter);
 
@@ -1112,7 +1204,7 @@ const workspaceScript = `
             emptyHint.textContent = hint;
         }
 
-        function append(pane, role, label, text, { at = new Date(), sent = false, observed = false, questionID = '' } = {}) {
+        function append(pane, role, label, text, { sentAt, seenAt, observed = false, questionID = '' } = {}) {
             const message = document.createElement('article');
             message.className = 'conversation-message ' + role;
             message.dataset.messagePane = pane;
@@ -1120,7 +1212,8 @@ const workspaceScript = `
             const content = document.createElement('div');
             content.className = 'conversation-text';
             const footer = createConversationFooter(content);
-            setConversationTime(footer.querySelector('time'), at, sent);
+            if (sentAt) setConversationTime(footer.querySelector('[data-time="sent"]'), sentAt, 'Sent');
+            if (seenAt) setConversationTime(footer.querySelector('[data-time="seen"]'), seenAt, 'Seen');
             footer.querySelector('button').hidden = !text.trim();
             message.append(createConversationMeta(role, label), content, footer);
             if (observed && role === 'agent') renderObservedReply(content, text);
@@ -1190,7 +1283,7 @@ const workspaceScript = `
                     }
                     if (originalTime && existing.originalTime?.getTime() !== originalTime.getTime()) {
                         existing.originalTime = originalTime;
-                        setConversationTime(existing.message.querySelector('time'), originalTime, true);
+                        setConversationTime(existing.message.querySelector('[data-time="sent"]'), originalTime, 'Sent');
                     }
                     observed.push(existing);
                     continue;
@@ -1199,10 +1292,9 @@ const workspaceScript = `
                     (!originalTime || originalTime >= send.at - 2000)) : -1;
                 const send = sentIndex === -1 ? null : recent.splice(sentIndex, 1)[0];
                 send?.message?.remove();
-                const stamp = originalTime || send?.at;
                 const message = append(activePane, item.role, item.role === 'user' ? 'You' : 'Agent', captured && send ? send.text : item.text, {
-                    at: stamp || seenAt,
-                    sent: Boolean(stamp),
+                    sentAt: originalTime || send?.at,
+                    seenAt,
                     observed: true
                 });
                 renderActivityImages(message, activityByPane.get(activePane)?.session, item.images);
@@ -1259,21 +1351,15 @@ const workspaceScript = `
                 const text = activeQuestionText(data);
                 const prompt = data.interaction?.input === 'multi_choice' ? activityPromptKey(data) : (data.interaction?.id || text);
                 const key = JSON.stringify([data.pane_id, prompt]);
-                if (key !== questionKey) {
-                    questionKey = key;
-                    setConversationTime(questionTime, new Date());
-                }
                 if (questionText.dataset.copyText !== text) {
                     renderConversationText(questionText, text);
+                }
+                if (key !== questionKey) {
+                    questionKey = key;
+                    setConversationTime(questionTime, new Date(), 'Seen');
                     questionPanel.scrollTop = 0;
                 }
                 if (controls.parentElement !== questionPanel) questionPanel.insertBefore(controls, questionFooter);
-            },
-            show() {
-                if (!unseenPrompt) return;
-                unseenPrompt = false;
-                const pending = pendingByPane.get(activePane);
-                if (pending) scrollToLatestMessage(container, pending.message);
             },
             disconnect(expired = false) {
                 setEmptyState(expired ? 'expired' : 'reconnecting');
@@ -1288,7 +1374,6 @@ const workspaceScript = `
                 if (!activePane || !data.waiting) {
                     markLiveQuestion(null);
                     pendingByPane.delete(activePane);
-                    unseenPrompt = false;
                     controls.remove();
                     const state = data.herdr_online === false ? 'offline' : !activePane ? 'noPane' :
                         data.agent_state === 'working' || data.agent_state === 'running' ? 'working' :
@@ -1300,7 +1385,6 @@ const workspaceScript = `
                 if (data.prompt_type === 'terminal_review') {
                     markLiveQuestion(null);
                     pendingByPane.delete(activePane);
-                    unseenPrompt = false;
                     empty.hidden = true;
                     return;
                 }
@@ -1315,7 +1399,7 @@ const workspaceScript = `
                         data.prompt_type === 'pending_question' ? 'Agent · Pending question' :
                         standalone ? 'Agent · Question' : 'Agent · Approval';
                     const text = activeQuestionText(data);
-                    pending = { key, message: append(activePane, 'agent', label, text) };
+                    pending = { key, message: append(activePane, 'agent', label, text, { seenAt: new Date() }) };
                     pendingByPane.set(activePane, pending);
                 }
                 if (data.question_id) pending.message.dataset.questionId = data.question_id;
@@ -1328,10 +1412,6 @@ const workspaceScript = `
                     }
                 }
                 updateEmpty();
-                if (isNew && !standalone) {
-                    unseenPrompt = !container.clientHeight;
-                    return pending.message;
-                }
             },
             sent(text, pane, { questionID, at, composer }) {
                 if (composer) {
@@ -1342,12 +1422,12 @@ const workspaceScript = `
                     if (echo) {
                         echo.sentAt = at;
                         if (!activityByPane.get(pane)?.native) renderConversationText(echo.message.querySelector('.conversation-text'), text);
-                        if (!echo.originalTime) setConversationTime(echo.message.querySelector('time'), at, true);
+                        if (!echo.originalTime) setConversationTime(echo.message.querySelector('[data-time="sent"]'), at, 'Sent');
                         return;
                     }
 
                 }
-                const message = append(pane, 'user', 'You', text, { questionID, at, sent: true });
+                const message = append(pane, 'user', 'You', text, { questionID, sentAt: at });
                 if (composer) {
                     const recent = recentSends(pane, at);
                     recent.push({ text, at, message });
@@ -1472,6 +1552,7 @@ const workspaceScript = `
         const drafts = new Map();
         const draftsToReview = new Map();
         const reviewSubmission = 'The agent did not confirm the response. Review Terminal. Your draft is still here.';
+        const pendingSubmission = 'Sent to terminal. Check Activity or Terminal for confirmation.';
         const staleDraft = 'This draft belongs to an earlier prompt. Copy anything you want to keep, then clear the field.';
         const createForm = panel.querySelector('.session-create');
         const agent = createForm.elements.namedItem('agent');
@@ -1486,6 +1567,7 @@ const workspaceScript = `
         let pendingSelection = null;
         let selectionTimer;
         let sending = false;
+        let sendingDraftPane = '';
         let openingQuestion = '';
         let queuedChoice = null;
         let listSignature = '';
@@ -1493,6 +1575,7 @@ const workspaceScript = `
         let activeQuestion = '';
         let acceptsQuestionReply = false;
         let confirmsSubmission = false;
+        let latestMessages;
 
         function report(message, error = false) {
             status.textContent = message;
@@ -1508,12 +1591,25 @@ const workspaceScript = `
             return draft && review?.text === draft.text && review.questionID === draft.questionID;
         }
 
+        function confirmReviewedDraft() {
+            const review = draftsToReview.get(active);
+            if (!review || review.draft.questionID || !latestMessages?.some(item => item.role === 'user' &&
+                item.text.trim() === review.draft.text.trim() && Date.parse(item.timestamp) >= review.at.getTime())) return;
+            draftsToReview.delete(active);
+            if (drafts.get(active) === review.draft) {
+                drafts.delete(active);
+                showDraft();
+                report('Accepted by Codex');
+            }
+        }
+
         function draftContextChanged(draft) {
             return draft && draft.questionID !== replyTarget();
         }
 
         function updateSendButton() {
             const draft = drafts.get(active);
+            sendButton.textContent = sendingDraftPane && sendingDraftPane === active ? 'Sending…' : 'Send';
             sendButton.disabled = !connected || !active || (Boolean(activeQuestion) && !acceptsQuestionReply) || pendingSelection !== null ||
                 sending || changingSessions || !input.value.trim() || needsReview(draft) || draftContextChanged(draft);
             agent.disabled = createButton.disabled = !connected || !herdrAvailable || !agent.value ||
@@ -1542,6 +1638,12 @@ const workspaceScript = `
         function resizeDraft() {
             input.style.height = 'auto';
             input.style.height = (input.scrollHeight || 38) + 'px';
+        }
+
+        function showDraft() {
+            input.readOnly = Boolean(sendingDraftPane && sendingDraftPane === active && !drafts.get(active)?.questionID);
+            input.value = input.readOnly ? '' : drafts.get(active)?.text || '';
+            resizeDraft();
         }
         panel.addEventListener('keydown', event => {
             if (event.key === 'Escape' && panel.classList.contains('is-open')) {
@@ -1748,7 +1850,8 @@ const workspaceScript = `
                 return;
             }
             if (composer && needsReview(draft)) {
-                report(reviewSubmission, true);
+                const pending = draftsToReview.get(active).pending;
+                report(pending ? pendingSubmission : reviewSubmission, !pending);
                 return;
             }
             if (sending) {
@@ -1777,12 +1880,24 @@ const workspaceScript = `
             if (composer) params.set('message', '1');
             if (composer && action.includes('\n')) params.set('multiline', '1');
             sending = true;
+            if (composer) {
+                sendingDraftPane = target;
+                if (!questionID) showDraft();
+            }
             openingQuestion = !composer && action === 'open' ? questionID : '';
             report(openingQuestion ? 'Opening question…' : 'Sending…');
             updateSendButton();
             try {
                 const at = new Date();
                 const response = await fetch('/action', { method: 'POST', body: params });
+                if (composer && response.status === 202) {
+                    draftsToReview.set(target, { draft, at, pending: true });
+                    if (active === target && pendingSelection === null) {
+                        report(pendingSubmission);
+                        confirmReviewedDraft();
+                    }
+                    return;
+                }
                 if (!response.ok) {
                     if (composer && response.status === 504) draftsToReview.set(target, { draft, at });
                     const messages = {
@@ -1801,10 +1916,6 @@ const workspaceScript = `
                 if (composer && drafts.get(target) === draft) {
                     draftsToReview.delete(target);
                     drafts.delete(target);
-                    if (active === target) {
-                        input.value = '';
-                        resizeDraft();
-                    }
                 }
                 if (!terminalKey && (composer || !questionID || action !== 'open')) {
                     onSend(composer ? action : (label || action.toUpperCase()), target, { questionID, at, composer });
@@ -1819,6 +1930,9 @@ const workspaceScript = `
                 if (active === target && pendingSelection === null) report(error.message || 'Could not send.', true);
             } finally {
                 sending = false;
+                sendingDraftPane = '';
+                if (composer && active === target &&
+                    (!questionID || !drafts.has(target))) showDraft();
                 openingQuestion = '';
                 const next = queuedChoice;
                 queuedChoice = null;
@@ -1870,16 +1984,17 @@ const workspaceScript = `
                 }
                 const next = data.pane_id || '';
                 selected = data.selected_pane || '';
+                latestMessages = data.activity?.messages;
                 if (next !== active) {
                     active = next;
-                    input.value = drafts.get(active)?.text || '';
-                    resizeDraft();
+                    showDraft();
                     for (const row of activity.querySelectorAll('[data-message-pane]')) {
                         row.hidden = row.dataset.messagePane !== active;
                     }
                     if (pendingSelection === null) {
                         const review = needsReview(drafts.get(active));
-                        report(review ? reviewSubmission : '', review);
+                        const pending = draftsToReview.get(active)?.pending;
+                        report(!review ? '' : pending ? pendingSubmission : reviewSubmission, Boolean(review && !pending));
                     }
                     onSessionChange();
                 }
@@ -1894,17 +2009,7 @@ const workspaceScript = `
                 const panes = data.panes || [];
                 const activeSession = panes.find(pane => pane.pane_id === active);
                 confirmsSubmission = Boolean(data.codex_activity && activeSession?.backend === 'herdr');
-                const review = draftsToReview.get(active);
-                if (review && !review.draft.questionID && data.activity?.messages?.some(item => item.role === 'user' &&
-                    item.text.trim() === review.draft.text.trim() && Date.parse(item.timestamp) >= review.at.getTime())) {
-                    draftsToReview.delete(active);
-                    if (drafts.get(active) === review.draft) {
-                        drafts.delete(active);
-                        input.value = '';
-                        resizeDraft();
-                        report('Accepted by Codex');
-                    }
-                }
+                confirmReviewedDraft();
                 if (!sending && draftContextChanged(drafts.get(active))) report(staleDraft, true);
                 else if (status.textContent === staleDraft) report('');
                 sourcePane = activeSession?.backend === 'herdr' ? active : '';

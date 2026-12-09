@@ -482,92 +482,7 @@ const mobileTemplate = `<!DOCTYPE html>
     const btnJumpRawMobile = document.getElementById('btnJumpRawMobile');
     let wasWaiting = false;
 
-    function createScrollTracker(el, jumpBtn) {
-        let pinned = true;
-        let isTouching = false;
-        let pendingMutate = null;
-
-        const checkPinned = () => {
-            if (!el) return true;
-            // 15px tolerance buffer: prevents subpixel rounding issues while ensuring
-            // that user scrolling up (> 15px) immediately unpins and prevents rubber-banding down.
-            const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-            return dist <= 15;
-        };
-
-        const updateJumpBtn = () => {
-            if (jumpBtn) {
-                jumpBtn.style.display = pinned ? 'none' : 'block';
-            }
-        };
-
-        if (el) {
-            el.addEventListener('touchstart', () => {
-                isTouching = true;
-            }, { passive: true });
-
-            const endTouch = () => {
-                isTouching = false;
-                if (pendingMutate) {
-                    const fn = pendingMutate;
-                    pendingMutate = null;
-                    tracker.update(fn);
-                }
-            };
-
-            el.addEventListener('touchend', endTouch, { passive: true });
-            el.addEventListener('touchcancel', endTouch, { passive: true });
-
-            el.addEventListener('wheel', () => {
-                pinned = checkPinned();
-                updateJumpBtn();
-            }, { passive: true });
-
-            el.addEventListener('scroll', () => {
-                pinned = checkPinned();
-                updateJumpBtn();
-            }, { passive: true });
-        }
-
-        if (jumpBtn && el) {
-            jumpBtn.addEventListener('click', () => {
-                pinned = true;
-                el.scrollTop = el.scrollHeight;
-                updateJumpBtn();
-            });
-        }
-
-        const tracker = {
-            isPinned: () => pinned,
-            update: (mutateFn) => {
-                if (!el) { mutateFn(); return; }
-                if (isTouching) {
-                    // Do not mutate DOM or disturb user gesture while their finger is touching/swiping
-                    pendingMutate = mutateFn;
-                    return;
-                }
-                const wasPinned = pinned;
-                const prevTop = el.scrollTop;
-                const message = mutateFn();
-                if (wasPinned) {
-                    scrollToLatestMessage(el, message);
-                } else {
-                    el.scrollTop = prevTop;
-                }
-                pinned = checkPinned();
-                updateJumpBtn();
-            },
-            scrollToBottom: () => {
-                if (!el) return;
-                pinned = true;
-                el.scrollTop = el.scrollHeight;
-                updateJumpBtn();
-            }
-        };
-        return tracker;
-    }
-
-    const chatTracker = createScrollTracker(chatContainer, btnJumpTermMobile);
+    const chatTracker = createScrollTracker(chatContainer, btnJumpTermMobile, true);
     const rawTracker = createScrollTracker(rawTerminal, btnJumpRawMobile);
 
     const activity = createConversation(chatContainer, approvalCard, document.getElementById('mobileActiveQuestion'));
@@ -577,7 +492,7 @@ const mobileTemplate = `<!DOCTYPE html>
         feedback: 'mobileFeedback', form: mobileForm, input: userInputEl,
         activity: chatContainer,
         onSessionChange: () => chatTracker.scrollToBottom(),
-        onSend: (text, paneID, details) => chatTracker.update(() => activity.sent(text, paneID, details)),
+        onSend: (text, paneID, details) => chatTracker.update(() => activity.sent(text, paneID, details), false),
         onSuccess: () => { if (navigator.vibrate) navigator.vibrate(50); }
     });
 
@@ -638,7 +553,7 @@ const mobileTemplate = `<!DOCTYPE html>
             else rawTerminal.style.display = 'block';
         }
         terminal.show(mode === 'terminal');
-        if (mode === 'chat') activity.show();
+        if (mode === 'chat') chatTracker.show();
     }
     document.getElementById('reviewTerminalMobile').addEventListener('click', () => {
         switchView('terminal');
@@ -1628,90 +1543,8 @@ const adminTemplate = `<!DOCTYPE html>
     const clientCountTab = document.getElementById('clientCountTab');
     const chatBody = document.getElementById('adminChatBody');
 
-    function createAdminScrollTracker(el, jumpBtn) {
-        let pinned = true;
-        let isTouching = false;
-        let pendingMutate = null;
-
-        const checkPinned = () => {
-            if (!el) return true;
-            const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-            return dist <= 15;
-        };
-
-        const updateJumpBtn = () => {
-            if (jumpBtn) {
-                jumpBtn.style.display = pinned ? 'none' : 'block';
-            }
-        };
-
-        if (el) {
-            el.addEventListener('touchstart', () => {
-                isTouching = true;
-            }, { passive: true });
-
-            const endTouch = () => {
-                isTouching = false;
-                if (pendingMutate) {
-                    const fn = pendingMutate;
-                    pendingMutate = null;
-                    tracker.update(fn);
-                }
-            };
-
-            el.addEventListener('touchend', endTouch, { passive: true });
-            el.addEventListener('touchcancel', endTouch, { passive: true });
-
-            el.addEventListener('wheel', () => {
-                pinned = checkPinned();
-                updateJumpBtn();
-            }, { passive: true });
-
-            el.addEventListener('scroll', () => {
-                pinned = checkPinned();
-                updateJumpBtn();
-            }, { passive: true });
-        }
-
-        if (jumpBtn && el) {
-            jumpBtn.addEventListener('click', () => {
-                pinned = true;
-                el.scrollTop = el.scrollHeight;
-                updateJumpBtn();
-            });
-        }
-
-        const tracker = {
-            isPinned: () => pinned,
-            update: (mutateFn) => {
-                if (!el) { mutateFn(); return; }
-                if (isTouching) {
-                    pendingMutate = mutateFn;
-                    return;
-                }
-                const wasPinned = pinned;
-                const prevTop = el.scrollTop;
-                const message = mutateFn();
-                if (wasPinned) {
-                    scrollToLatestMessage(el, message);
-                } else {
-                    el.scrollTop = prevTop;
-                }
-                pinned = checkPinned();
-                updateJumpBtn();
-            },
-            scrollToBottom: () => {
-                if (!el) return;
-                pinned = true;
-                el.scrollTop = el.scrollHeight;
-                updateJumpBtn();
-            }
-        };
-        return tracker;
-    }
-
-    const adminChatTracker = createAdminScrollTracker(chatBody, btnJumpTermAdmin);
-    const adminRawTracker = createAdminScrollTracker(rawBodyAdmin, document.getElementById('btnJumpRawAdmin'));
+    const adminChatTracker = createScrollTracker(chatBody, btnJumpTermAdmin, true);
+    const adminRawTracker = createScrollTracker(rawBodyAdmin, document.getElementById('btnJumpRawAdmin'));
 
     const activity = createConversation(chatBody, approvalBanner, document.getElementById('adminActiveQuestion'));
     const terminal = createTerminalHistory(rawBodyAdmin, adminRawTracker);
@@ -1720,7 +1553,7 @@ const adminTemplate = `<!DOCTYPE html>
         feedback: 'adminFeedback', form: adminInputPill, input: adminInputEl,
         activity: chatBody,
         onSessionChange: () => adminChatTracker.scrollToBottom(),
-        onSend: (text, paneID, details) => adminChatTracker.update(() => activity.sent(text, paneID, details))
+        onSend: (text, paneID, details) => adminChatTracker.update(() => activity.sent(text, paneID, details), false)
     });
 
     function switchAdminSection(section) {
@@ -1741,7 +1574,7 @@ const adminTemplate = `<!DOCTYPE html>
         document.getElementById('adminActivity').style.display = mode === 'chat' ? 'flex' : 'none';
         document.getElementById('adminRawWrap').style.display = mode === 'term' ? 'flex' : 'none';
         terminal.show(mode === 'term');
-        if (mode === 'chat') activity.show();
+        if (mode === 'chat') adminChatTracker.show();
     }
     document.getElementById('reviewTerminalAdmin').addEventListener('click', () => {
         switchAdminView('term');

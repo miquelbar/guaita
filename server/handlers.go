@@ -1499,6 +1499,11 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 		default:
 			err = s.sendCoordinatedAction(paneID, clean)
 		}
+		if errors.Is(err, herdr.ErrSubmissionPending) {
+			s.RecordAudit(s.effectiveRemoteIP(r), "ACTION", fmt.Sprintf("[%s] Message dispatched; confirmation pending", paneID))
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
 		if err != nil {
 			if errors.Is(err, herdr.ErrMultilineUnsupported) {
 				http.Error(w, "This pane does not support multiline input", http.StatusUnprocessableEntity)

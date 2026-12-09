@@ -751,7 +751,7 @@ func TestHandleWebSocket_StreamsPromptForConversation(t *testing.T) {
 	if strings.Contains(adminHTML, "%!") {
 		t.Errorf("adminHTML contains broken fmt.Sprintf verb")
 	}
-	for _, needle := range []string{"createConversation", "adminRawBody", "questionActionsAdmin", "createAdminScrollTracker"} {
+	for _, needle := range []string{"createConversation", "adminRawBody", "questionActionsAdmin", "createScrollTracker(chatBody"} {
 		if !strings.Contains(adminHTML, needle) {
 			t.Errorf("expected adminHTML to contain %q", needle)
 		}

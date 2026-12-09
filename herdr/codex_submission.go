@@ -13,6 +13,9 @@ import (
 // ErrSubmissionUnconfirmed indicates that the draft must be retained for review.
 var ErrSubmissionUnconfirmed = errors.New("Codex did not confirm the submission")
 
+// ErrSubmissionPending means the terminal write succeeded but acceptance is not visible yet.
+var ErrSubmissionPending = errors.New("message sent to terminal; awaiting confirmation")
+
 // ErrSubmissionInProgress prevents overlapping browser submissions to the same pane.
 var ErrSubmissionInProgress = errors.New("a message is already being sent to this pane")
 
@@ -90,6 +93,9 @@ func observeCodexSubmission(output, message string) codexSubmissionFrame {
 		hasComposer: true,
 		draft:       codexSubmissionText(lines, composer, footer, "› ", "  "),
 	}
+	if strings.TrimSpace(lines[composer]) == "›" {
+		frame.draft = strings.TrimPrefix(frame.draft, "›")
+	}
 	expected := normalizedSubmission(message)
 	queued := false
 	for i, line := range lines[:composer] {
@@ -112,7 +118,7 @@ func observeCodexSubmission(output, message string) codexSubmissionFrame {
 	return frame
 }
 
-func codexSubmittedItems(ref NativeSession, message string) map[string]bool {
+func codexSubmittedItems(ref NativeSession, message string, since time.Time) map[string]bool {
 	if ref.Value == "" {
 		return nil
 	}
@@ -123,7 +129,10 @@ func codexSubmittedItems(ref NativeSession, message string) map[string]bool {
 	matching := make(map[string]bool)
 	for _, item := range items {
 		if item.Role == "user" && strings.TrimSpace(item.Text) == strings.TrimSpace(message) {
-			matching[item.ID] = true
+			stamp, _ := time.Parse(time.RFC3339Nano, item.Timestamp)
+			if since.IsZero() || !stamp.Before(since) {
+				matching[item.ID] = true
+			}
 		}
 	}
 	return matching
@@ -172,7 +181,8 @@ func sendCodexMessage(bin, paneID, message string, ref NativeSession) error {
 		return observeCodexSubmission(string(terminalEscapes.ReplaceAll(out, nil)), message)
 	}
 	before := read()
-	originalItems := codexSubmittedItems(ref, message)
+	originalItems := codexSubmittedItems(ref, message, time.Time{})
+	sentAt := time.Now()
 	exact := strings.Trim(message, "\n")
 	pastePlaceholder := fmt.Sprintf("[Pasted Content %d chars]", utf8.RuneCountInString(message))
 	if before.hasComposer && before.draft == pastePlaceholder {
@@ -197,8 +207,12 @@ func sendCodexMessage(bin, paneID, message string, ref NativeSession) error {
 		if before.hasComposer && frame.hasComposer && frame.accepted > before.accepted {
 			return nil
 		}
-		if originalItems != nil && time.Now().After(nextNative) {
-			for id := range codexSubmittedItems(ref, message) {
+		if ref.Value != "" && time.Now().After(nextNative) {
+			var since time.Time
+			if originalItems == nil {
+				since = sentAt
+			}
+			for id := range codexSubmittedItems(ref, message, since) {
 				if !originalItems[id] {
 					return nil
 				}
@@ -208,10 +222,15 @@ func sendCodexMessage(bin, paneID, message string, ref NativeSession) error {
 		if !retried && time.Since(start) >= codexPasteSettle && before.hasComposer && frame.hasComposer &&
 			(frame.draft == exact || frame.draft == pastePlaceholder) {
 			if err := enterCodexDraft(bin, paneID); err != nil {
-				return err
+				return ErrSubmissionPending
 			}
 			retried = true
+			nextNative = time.Time{}
+		}
+		if time.Since(start) >= 2*codexPasteSettle && before.hasComposer && frame.hasComposer &&
+			(frame.draft == "" || (frame.draft == before.draft && frame.draft != exact)) {
+			return ErrSubmissionPending
 		}
 	}
-	return ErrSubmissionUnconfirmed
+	return ErrSubmissionPending
 }

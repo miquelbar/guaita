@@ -1,9 +1,14 @@
 package herdr
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os/exec"
+	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 )
 
 const fixtureComposerFooter = "\n\n  Fixture default · /fixture\n  ← for agents · ? for shortcuts\n"
@@ -24,6 +29,59 @@ func TestCodexSubmissionKeepsDraftAndAcceptancesSeparate(t *testing.T) {
 	frame = observeCodexSubmission(fixtureDraft+"\n\n• Working", fixtureSubmission)
 	if frame.hasComposer || frame.accepted != 0 {
 		t.Fatalf("the active composer must be identified before inferring acceptance: %+v", frame)
+	}
+}
+
+func TestCodexLongSubmissionUsesNewNativeHistory(t *testing.T) {
+	oldExec := execCommand
+	t.Cleanup(func() { execCommand = oldExec })
+	message := strings.Repeat("Long fixture line with café and a symbol ✨.\n", 120)
+	for _, withHistory := range []bool{true, false} {
+		name := "keep an unverified terminal write pending"
+		if withHistory {
+			name = "confirm from a newly created transcript"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("CODEX_HOME", dir)
+			ref := NativeSession{Agent: "codex", Kind: "id", Value: "fixture-session"}
+			output := "› Ask Codex to do anything" + fixtureComposerFooter
+			pastes := 0
+			execCommand = func(_ string, args ...string) *exec.Cmd {
+				switch strings.Join(args[:2], " ") {
+				case "pane read":
+					return exec.Command("/usr/bin/printf", "%s", output)
+				case "agent prompt":
+					if args[3] != message {
+						t.Fatal("terminal did not receive the intact message")
+					}
+					pastes++
+					output = fmt.Sprintf("› [Pasted Content %d chars]\n\n• Working\n\n›", utf8.RuneCountInString(message)) + fixtureComposerFooter
+					if withHistory {
+						row, err := json.Marshal(map[string]any{
+							"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
+							"type":      "event_msg",
+							"payload":   map[string]string{"type": "user_message", "message": message},
+						})
+						if err != nil {
+							t.Fatal(err)
+						}
+						writeActivityFixture(t, dir, "sessions/2026/01/02/rollout-2026-01-02T12-00-00-fixture-session.jsonl", string(row)+"\n")
+					}
+					return exec.Command("/usr/bin/true")
+				default:
+					t.Fatalf("unexpected command %v", args[:2])
+					return nil
+				}
+			}
+			var want error
+			if !withHistory {
+				want = ErrSubmissionPending
+			}
+			if err := sendCodexMessage("fixture-herdr", "w1:p2", message, ref); !errors.Is(err, want) || pastes != 1 {
+				t.Fatalf("got %v and %d pastes, want %v and one paste", err, pastes, want)
+			}
+		})
 	}
 }
 
