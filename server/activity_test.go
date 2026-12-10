@@ -125,3 +125,32 @@ func TestCodexActivityFallsBackWhileSessionReferenceIsStale(t *testing.T) {
 		t.Fatalf("the current native conversation did not replace the fallback: %+v", recovered)
 	}
 }
+
+func TestCodexCaptureRetainsVerifiedHistoryAcrossStatusSnapshots(t *testing.T) {
+	srv := New(Config{})
+	status := herdr.AgentStatus{PaneID: "fixture-pane", TerminalID: "fixture-terminal", CodexActivity: true}
+	const older = "› Draft the example release notes.\n\n• The release notes are ready.\n\n"
+	const overlap = "› Add the final migration warning.\n\n• The warning now describes the affected versions.\n\n"
+	const newer = "› Review the headings and links.\n\n• The headings and links are correct.\n"
+	frame := func(capture string) string {
+		t.Helper()
+		status.Output = capture
+		_, history := srv.activitySnapshot(status, func(string) string { return capture })
+		return history
+	}
+	frame(older + overlap)
+	if got := frame(overlap + newer); got != older+overlap+newer {
+		t.Fatalf("new snapshot lost verified lines:\n%s", got)
+	}
+	if got := frame(overlap + newer); got != older+overlap+newer {
+		t.Fatalf("a new client could not load the earlier history:\n%s", got)
+	}
+	const other = "› Start a different example conversation.\n\n• This is a new thread with different content.\n"
+	if got := frame(other); got != other {
+		t.Fatalf("unrelated threads were combined:\n%s", got)
+	}
+	status.TerminalID = "another-fixture-terminal"
+	if got := frame(overlap + newer); got != overlap+newer {
+		t.Fatalf("history from a different terminal was reused:\n%s", got)
+	}
+}

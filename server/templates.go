@@ -447,6 +447,7 @@ const mobileTemplate = `<!DOCTYPE html>
         </div>
         <form id="mobileInputForm" class="input-pill-box">
             <textarea id="userInput" class="chat-input session-draft" rows="1" aria-label="Message to agent" placeholder="Message to agent" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+            <button type="button" class="session-clear" aria-label="Clear draft" disabled>Clear</button>
             <button type="submit" class="btn-send-round session-send">Send</button>
         </form>
         <div class="composer-meta">
@@ -1383,6 +1384,7 @@ const adminTemplate = `<!DOCTYPE html>
                 </div>
                 <form id="adminInputPill" class="chat-input-pill">
                     <textarea id="adminInput" class="txt-chat session-draft" rows="1" aria-label="Message to agent" placeholder="Message to agent" autocomplete="off" spellcheck="false"></textarea>
+                    <button type="button" class="session-clear" aria-label="Clear draft" disabled>Clear</button>
                     <button type="submit" class="btn-arrow-send session-send">Send</button>
                 </form>
                 <div class="composer-meta"><span id="adminFeedback" role="status"></span><span>Enter adds a line · Ctrl / ⌘ + Enter sends</span></div>

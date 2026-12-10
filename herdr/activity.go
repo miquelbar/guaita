@@ -70,8 +70,9 @@ type activityCache struct {
 
 // ActivityReader shares bounded transcript snapshots across dashboard clients.
 type ActivityReader struct {
-	mu    sync.Mutex
-	cache map[string]activityCache
+	mu       sync.Mutex
+	cache    map[string]activityCache
+	captures map[string]codexCaptureHistory
 
 	codexTimesMu sync.Mutex
 	codexTimes   map[string]codexCaptureTimes

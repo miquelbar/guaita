@@ -4,10 +4,13 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"time"
 
 	"guaita/herdr"
 	"guaita/notify"
 )
+
+const approvalRedrawWindow = 4 * time.Second
 
 var promptStatusSuffix = regexp.MustCompile(`\s+\[\d{1,2}:\d{2}\]\s+·\s+\d+\s*tokens$`)
 var promptOptionCursor = regexp.MustCompile(`^[❯›»]\s*(\d+[.)]\s+)`)
@@ -24,6 +27,7 @@ type observedPrompt struct {
 	id          string
 	fingerprint promptFingerprint
 	status      herdr.AgentStatus
+	lastSeen    time.Time
 	outcome     string
 	unavailable bool
 }
@@ -59,17 +63,28 @@ func (s *Server) pollStatusLocked() (herdr.AgentStatus, []herdr.AgentStatus, str
 	if err != nil {
 		return status, waiting, preferred, err
 	}
+	now := time.Now()
 	completion := make(map[string]uint64, len(status.Panes))
 	next := make(map[string]observedPrompt, len(waiting))
 	notifications := make([]herdr.AgentStatus, 0, len(waiting))
 	for _, pane := range status.Panes {
 		completion[pane.PaneID] = pane.CompletionSeq
-		if old, ok := s.prompts[pane.PaneID]; ok && pane.CaptureMissing &&
-			old.fingerprint.terminal == pane.TerminalID && old.fingerprint.stateChange == pane.StateSeq &&
-			old.fingerprint.completion == pane.CompletionSeq {
+		old, ok := s.prompts[pane.PaneID]
+		if !ok || old.fingerprint.terminal != pane.TerminalID || old.fingerprint.stateChange != pane.StateSeq ||
+			old.fingerprint.completion != pane.CompletionSeq {
+			continue
+		}
+		redrawingApproval := old.status.PromptType == herdr.PromptCodexApproval &&
+			pane.TerminalID != "" && pane.StateSeq != 0 && !pane.Waiting &&
+			now.Sub(old.lastSeen) <= approvalRedrawWindow
+		if pane.CaptureMissing || redrawingApproval {
+			// A terminal redraw can hide the picker without changing its lifecycle.
+			// Keep its identity, but require a new matching capture before acting.
 			old.unavailable = true
 			next[pane.PaneID] = old
-			notifications = append(notifications, old.status)
+			if pane.CaptureMissing {
+				notifications = append(notifications, old.status)
+			}
 		}
 	}
 	for i, pane := range waiting {
@@ -92,6 +107,7 @@ func (s *Server) pollStatusLocked() (herdr.AgentStatus, []herdr.AgentStatus, str
 		waiting[i] = pane
 		notifications = append(notifications, pane)
 		prompt.status = pane
+		prompt.lastSeen = now
 		prompt.unavailable = false
 		next[pane.PaneID] = prompt
 	}

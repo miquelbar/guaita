@@ -1210,11 +1210,12 @@ func (s *Server) activitySnapshot(status herdr.AgentStatus, readCapture func(str
 		status.NativeSession = herdr.NativeSession{}
 		activity = s.activityReader.Snapshot(status)
 	}
-	evidence := capture
-	if strings.TrimSpace(evidence) == "" {
-		evidence = status.Output
+	if strings.TrimSpace(capture) == "" {
+		s.activityReader.AddCodexCaptureTimes(activity, status.WorkingDir, status.Output)
+		return activity, ""
 	}
-	s.activityReader.AddCodexCaptureTimes(activity, status.WorkingDir, evidence)
+	capture = s.activityReader.RetainCodexCapture(activity, capture)
+	s.activityReader.AddCodexCaptureTimes(activity, status.WorkingDir, capture)
 	return activity, capture
 }
 

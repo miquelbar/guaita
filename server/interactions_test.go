@@ -154,3 +154,38 @@ func TestContinuationSharesWebAndNotificationLifecycle(t *testing.T) {
 		t.Fatalf("missing shared acknowledgement: %+v", got)
 	}
 }
+
+func TestCodexApprovalSurvivesRedrawWithoutAcceptingStaleClicks(t *testing.T) {
+	const pane = "fixture-pane"
+	srv := New(Config{Dispatcher: notify.NewDispatcher()})
+	state := herdr.AgentStatus{
+		Waiting: true, PaneID: pane, TerminalID: "fixture-terminal", StateSeq: 4,
+		PromptType: herdr.PromptCodexApproval, PromptText: "Allow the example operation?",
+		PromptOptions: []herdr.PromptOption{{Key: "1", Label: "Yes, proceed"}, {Key: "2", Label: "No"}},
+		Panes:         []herdr.PaneSummary{{PaneID: pane, TerminalID: "fixture-terminal", StateSeq: 4, Waiting: true}},
+	}
+	srv.statusProvider = func() (herdr.AgentStatus, error) { return state, nil }
+	calls := 0
+	srv.interactionSender = func(_, _, _ string, _ bool, _ herdr.AgentStatus) error {
+		calls++
+		return nil
+	}
+
+	first, _, _, _ := srv.pollStatus()
+	state.Waiting, state.Panes[0].Waiting = false, false
+	if err := srv.sendObservedQuestion(pane, first.PromptID, "1", false); !errors.Is(err, herdr.ErrQuestionChanged) || calls != 0 {
+		t.Fatalf("redraw accepted an unverified approval: %v, %d writes", err, calls)
+	}
+	state.Waiting, state.Panes[0].Waiting = true, true
+	if err := srv.sendObservedQuestion(pane, first.PromptID, "1", false); err != nil || calls != 1 {
+		t.Fatalf("restored picker rejected the original approval: %v, %d writes", err, calls)
+	}
+	if err := srv.sendObservedQuestion(pane, first.PromptID, "1", false); !errors.Is(err, herdr.ErrQuestionChanged) || calls != 1 {
+		t.Fatalf("consumed approval was sent twice: %v, %d writes", err, calls)
+	}
+	state.StateSeq++
+	state.Panes[0].StateSeq++
+	if err := srv.sendObservedQuestion(pane, first.PromptID, "1", false); !errors.Is(err, herdr.ErrQuestionChanged) || calls != 1 {
+		t.Fatalf("new picker accepted its predecessor's approval: %v, %d writes", err, calls)
+	}
+}

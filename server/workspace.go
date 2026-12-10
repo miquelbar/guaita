@@ -550,16 +550,26 @@ const workspaceCSS = `
             line-height: 1.35;
             caret-color: var(--accent);
         }
-        .session-send {
+        .session-send, .session-clear {
             width: auto;
             min-width: 58px;
-            height: 40px;
+            height: 44px;
             padding: 0 10px;
             border-radius: 8px;
             font-size: 0.8125rem;
             flex-shrink: 0;
         }
-        .session-send:disabled { opacity: 0.5; cursor: default; }
+        .session-clear {
+            min-width: 44px;
+            border: 0;
+            background: transparent;
+            color: var(--text-dim);
+            font-family: inherit;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .session-clear:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
+        :is(.session-send, .session-clear):disabled { opacity: 0.5; cursor: default; }
         :is(.mobile-session, .chat-panel):not(.terminal-mode) :is(.quick-chips, .quick-actions) { display: none; }
         .composer-meta {
             display: flex;
@@ -571,7 +581,7 @@ const workspaceCSS = `
             font-size: 0.7rem;
         }
         .composer-meta [data-error="true"] { color: #fca5a5; }
-        :is(.session-choice, .session-icon-button, .session-send, .activity-scroll, .raw-output):focus-visible {
+        :is(.session-choice, .session-icon-button, .session-send, .session-clear, .activity-scroll, .raw-output):focus-visible {
             outline: 2px solid var(--accent);
             outline-offset: -2px;
         }
@@ -653,7 +663,20 @@ const workspaceScript = `
         const lastVisible = visible.findLast(item => item.role === 'agent');
         const lastRecent = recent.findLast(item => item.role === 'agent');
         const normalize = text => text.trim().replace(/\s+/g, ' ');
-        return lastVisible && !normalize(lastRecent?.text || '').startsWith(normalize(lastVisible.text)) ? visible : recent;
+        if (!lastVisible || normalize(lastRecent?.text || '').startsWith(normalize(lastVisible.text))) return recent;
+
+        // A fresh answer may be on screen before it reaches the passive capture.
+        const same = (left, right) => left?.role === right?.role && normalize(left.text) === normalize(right.text);
+        const first = visible.findIndex((item, index) => {
+            const next = visible[index + 1];
+            if (!next) return false;
+            const shared = recent.findIndex((candidate, at) => same(item, candidate) && same(next, recent[at + 1]));
+            return shared >= 0 && !recent.slice(shared + 1).some((candidate, at, rest) =>
+                same(item, candidate) && same(next, rest[at + 1]));
+        });
+        if (first === -1) return visible;
+        const seam = recent.findIndex((item, index) => same(visible[first], item) && same(visible[first + 1], recent[index + 1]));
+        return recent.slice(0, seam).concat(visible.slice(first));
     }
 
     function reconcileCapture(previous, captured, nextID) {
@@ -1187,6 +1210,18 @@ const workspaceScript = `
             }
         }
 
+        function findQuestion(pane, id) {
+            if (!id) return null;
+            return Array.from(container.querySelectorAll('[data-message-pane][data-question-id]')).find(
+                row => row.dataset.messagePane === pane && row.dataset.questionId === id
+            );
+        }
+
+        function pendingConversationMessage(pane) {
+            const message = pendingByPane.get(pane)?.message;
+            return message?.hasAttribute('data-answered') ? null : message || null;
+        }
+
         function setEmptyState(state) {
             if (empty.dataset.state === state) return;
             const states = {
@@ -1218,11 +1253,9 @@ const workspaceScript = `
             message.append(createConversationMeta(role, label), content, footer);
             if (observed && role === 'agent') renderObservedReply(content, text);
             else renderConversationText(content, text);
-            const question = questionID && Array.from(container.querySelectorAll('[data-question-id]')).find(
-                row => row.dataset.messagePane === pane && row.dataset.questionId === questionID
-            );
-            const before = question ? question.nextSibling : observed ? pendingByPane.get(pane)?.message : null;
-            container.insertBefore(message, before || null);
+            const question = findQuestion(pane, questionID);
+            const before = question ? question.nextSibling : observed ? pendingConversationMessage(pane) : null;
+            container.insertBefore(message, before);
             return message;
         }
 
@@ -1291,18 +1324,18 @@ const workspaceScript = `
                 const sentIndex = item.role === 'user' ? recent.findIndex(send => matchesEcho(item.text, send.text, captured) &&
                     (!originalTime || originalTime >= send.at - 2000)) : -1;
                 const send = sentIndex === -1 ? null : recent.splice(sentIndex, 1)[0];
-                send?.message?.remove();
+                if (!send?.questionID) send?.message.remove();
                 const message = append(activePane, item.role, item.role === 'user' ? 'You' : 'Agent', captured && send ? send.text : item.text, {
                     sentAt: originalTime || send?.at,
                     seenAt,
                     observed: true
                 });
+                if (send?.questionID) send.message.replaceWith(message);
                 renderActivityImages(message, activityByPane.get(activePane)?.session, item.images);
                 observed.push({ ...item, message, seenAt, originalTime, sentAt: send?.at });
             }
             for (const item of previous.values()) item.message.remove();
-            const pending = pendingByPane.get(activePane)?.message;
-            let before = pending || null;
+            let before = pendingConversationMessage(activePane);
             for (let i = observed.length - 1; i >= 0; i--) {
                 const message = observed[i].message;
                 if (before && (message.compareDocumentPosition(before) & Node.DOCUMENT_POSITION_PRECEDING)) {
@@ -1349,7 +1382,9 @@ const workspaceScript = `
 
         return {
             updateQuestion(data) {
-                const visible = hasActiveQuestion(data);
+                const pendingID = data.question_id || '';
+                questionPanel.dataset.pendingQuestion = pendingID;
+                const visible = hasActiveQuestion(data) && !findQuestion(data.pane_id, pendingID)?.hasAttribute('data-answered');
                 questionPanel.hidden = !visible;
                 if (!visible) {
                     questionKey = '';
@@ -1396,7 +1431,7 @@ const workspaceScript = `
                     return;
                 }
 
-                const key = activityPromptKey(data);
+                const key = data.question_id || activityPromptKey(data);
                 let pending = pendingByPane.get(activePane);
                 const isNew = !pending || key !== pending.key;
                 const standalone = hasActiveQuestion(data);
@@ -1406,12 +1441,14 @@ const workspaceScript = `
                         data.prompt_type === 'pending_question' ? 'Agent · Pending question' :
                         standalone ? 'Agent · Question' : 'Agent · Approval';
                     const text = activeQuestionText(data);
-                    pending = { key, message: append(activePane, 'agent', label, text, { seenAt: new Date() }) };
+                    const message = findQuestion(activePane, data.question_id) ||
+                        append(activePane, 'agent', label, text, { seenAt: new Date() });
+                    pending = { key, message };
                     pendingByPane.set(activePane, pending);
                 }
                 if (data.question_id) pending.message.dataset.questionId = data.question_id;
                 if (standalone) {
-                    markLiveQuestion(pending.message);
+                    markLiveQuestion(pending.message.hasAttribute('data-answered') ? null : pending.message);
                 } else {
                     markLiveQuestion(null);
                     if (controls.parentElement !== pending.message) {
@@ -1421,15 +1458,25 @@ const workspaceScript = `
                 updateEmpty();
             },
             sent(text, pane, { questionID, at, composer }) {
+                const question = findQuestion(pane, questionID);
+                if (question) {
+                    question.dataset.answered = '';
+                    if (question === liveQuestion) markLiveQuestion(null);
+                    if (pane === activePane && questionPanel.dataset.pendingQuestion === questionID) questionPanel.hidden = true;
+                }
                 if (composer) {
                     // A terminal echo may arrive before the action response.
                     const echo = observedByPane.get(pane)?.find(item => item.role === 'user' &&
                         !item.sentAt && item.seenAt >= at && (!item.originalTime || item.originalTime >= at - 2000) &&
                         matchesEcho(item.text, text, !activityByPane.get(pane)?.native));
                     if (echo) {
+                        if (question && (echo.message.compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+                            container.insertBefore(question, echo.message);
+                        }
                         echo.sentAt = at;
                         if (!activityByPane.get(pane)?.native) renderConversationText(echo.message.querySelector('.conversation-text'), text);
                         if (!echo.originalTime) setConversationTime(echo.message.querySelector('[data-time="sent"]'), at, 'Sent');
+                        updateEmpty();
                         return;
                     }
 
@@ -1437,7 +1484,7 @@ const workspaceScript = `
                 const message = append(pane, 'user', 'You', text, { questionID, sentAt: at });
                 if (composer) {
                     const recent = recentSends(pane, at);
-                    recent.push({ text, at, message });
+                    recent.push({ text, at, message, questionID });
                     recentByPane.set(pane, recent);
                 }
                 updateEmpty();
@@ -1556,11 +1603,12 @@ const workspaceScript = `
         const paneTitle = document.getElementById(title);
         const status = document.getElementById(feedback);
         const sendButton = form.querySelector('button[type="submit"]');
+        const clearButton = form.querySelector('.session-clear');
         const drafts = new Map();
         const draftsToReview = new Map();
         const reviewSubmission = 'The agent did not confirm the response. Review Terminal. Your draft is still here.';
         const pendingSubmission = 'Sent to terminal. Check Activity or Terminal for confirmation.';
-        const staleDraft = 'This draft belongs to an earlier prompt. Copy anything you want to keep, then clear the field.';
+        const staleDraft = 'This draft belongs to an earlier prompt. Copy anything you want to keep, then use Clear.';
         const createForm = panel.querySelector('.session-create');
         const agent = createForm.elements.namedItem('agent');
         const createButton = createForm.querySelector('button');
@@ -1616,6 +1664,7 @@ const workspaceScript = `
 
         function updateSendButton() {
             const draft = drafts.get(active);
+            clearButton.disabled = !active || !draft || input.readOnly || pendingSelection !== null || changingSessions;
             sendButton.textContent = sendingDraftPane && sendingDraftPane === active ? 'Sending…' : 'Send';
             sendButton.disabled = !connected || !active || (Boolean(activeQuestion) && !acceptsQuestionReply) || pendingSelection !== null ||
                 sending || changingSessions || !input.value.trim() || needsReview(draft) || draftContextChanged(draft);
@@ -1648,8 +1697,9 @@ const workspaceScript = `
         }
 
         function showDraft() {
-            input.readOnly = Boolean(sendingDraftPane && sendingDraftPane === active && !drafts.get(active)?.questionID);
-            input.value = input.readOnly ? '' : drafts.get(active)?.text || '';
+            input.readOnly = Boolean(sendingDraftPane && sendingDraftPane === active);
+            const text = drafts.get(active)?.text || '';
+            if (input.value !== text) input.value = text;
             resizeDraft();
         }
         panel.addEventListener('keydown', event => {
@@ -1889,7 +1939,7 @@ const workspaceScript = `
             sending = true;
             if (composer) {
                 sendingDraftPane = target;
-                if (!questionID) showDraft();
+                showDraft();
             }
             openingQuestion = !composer && action === 'open' ? questionID : '';
             report(openingQuestion ? 'Opening question…' : 'Sending…');
@@ -1938,8 +1988,7 @@ const workspaceScript = `
             } finally {
                 sending = false;
                 sendingDraftPane = '';
-                if (composer && active === target &&
-                    (!questionID || !drafts.has(target))) showDraft();
+                if (composer && active === target) showDraft();
                 openingQuestion = '';
                 const next = queuedChoice;
                 queuedChoice = null;
@@ -1950,11 +1999,23 @@ const workspaceScript = `
             }
         }
 
+        clearButton.addEventListener('click', () => {
+            drafts.delete(active);
+            showDraft();
+            report('');
+            updateSendButton();
+            input.focus();
+        });
         input.addEventListener('input', () => {
             resizeDraft();
             if (input.value) {
                 const questionID = drafts.get(active)?.questionID ?? replyTarget();
-                drafts.set(active, { text: input.value, questionID });
+                const draft = { text: input.value, questionID };
+                drafts.set(active, draft);
+                if (!sending && needsReview(draft)) {
+                    const pending = draftsToReview.get(active).pending;
+                    report(pending ? pendingSubmission : reviewSubmission, !pending);
+                }
             } else {
                 drafts.delete(active);
                 if (status.textContent === staleDraft) report('');

@@ -87,6 +87,13 @@ assert.deepEqual(codexActivityCapture(visibleThread, previousThread).map(item =>
     ['New request', 'I checked the example configuration.\nThe new test passed.']);
 assert.deepEqual(codexActivityCapture(visibleThread, visibleThread).map(item => item.text),
     ['New request', 'I checked the example configuration.\nThe new test passed.']);
+const earlier = '› Inspect the example report.\n\n• The report is ready.\n\n';
+const overlap = '› Check the totals.\n\n• Both totals match.\n\n';
+const newTail = '› Include the matching totals in the notes.\n\n• The notes now include both totals.';
+assert.deepEqual(codexActivityCapture(overlap + newTail, earlier + overlap).map(item => item.text), [
+    'Inspect the example report.', 'The report is ready.', 'Check the totals.', 'Both totals match.',
+    'Include the matching totals in the notes.', 'The notes now include both totals.'
+]);
 `
 	command := exec.Command(node, "-")
 	command.Stdin = strings.NewReader(script)
