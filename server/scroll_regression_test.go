@@ -189,11 +189,14 @@ const jump = { style: {}, addEventListener(event, callback) { this[event] = call
 const tracker = createScrollTracker(el, jump, true);
 tracker.update(() => { el.scrollHeight += 100; });
 assert.equal(el.scrollTop, 800);
-
+el.fire('wheel', { deltaY: -6 });
+assert.equal(jump.style.display, 'none', 'wheel intent alone does not expose the shortcut');
 el.scrollTop = 794;
+el.fire('scroll');
+assert.equal(jump.style.display, 'none', 'hide the shortcut when the last message is still in view');
 tracker.update(() => { el.scrollHeight += 100; });
 assert.equal(el.scrollTop, 794, 'an upward scroll of even six pixels releases the bottom');
-assert.equal(jump.style.display, 'block');
+assert.equal(jump.style.display, 'block', 'show the shortcut when content grows below the viewport');
 
 el.scrollTop = 500;
 el.fire('scroll');
@@ -219,6 +222,13 @@ assert.deepEqual(rendered, []);
 el.fire('touchend', { touches: [] });
 assert.deepEqual(rendered, ['latest', 'sent', 'next']);
 assert.equal(el.scrollTop, 460);
+
+el.clientHeight = el.scrollHeight - el.scrollTop;
+tracker.show();
+assert.equal(jump.style.display, 'none', 'showing a resized conversation at the bottom hides the shortcut');
+el.clientHeight = 300;
+tracker.show();
+assert.equal(jump.style.display, 'block', 'a smaller viewport exposes the shortcut again');
 
 jump.click();
 assert.equal(el.scrollTop, el.scrollHeight - el.clientHeight);

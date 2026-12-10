@@ -944,16 +944,25 @@ const workspaceScript = `
         let lastTop = el.scrollTop;
         let touching = false;
         const pendingMutate = [];
+        const bottomPadding = anchorMessages && typeof getComputedStyle === 'function'
+            ? Number.parseFloat(getComputedStyle(el).paddingBottom) || 0 : 0;
+        const jumpThreshold = Math.max(15, bottomPadding + 1);
+
+        function remainingScroll() {
+            return el.scrollHeight - Math.max(0, el.scrollTop) - el.clientHeight;
+        }
 
         function updateJumpButton() {
-            if (jumpButton) jumpButton.style.display = pinned ? 'none' : 'block';
+            if (jumpButton) jumpButton.style.display = el.clientHeight && remainingScroll() > jumpThreshold ? 'block' : 'none';
         }
 
         function trackUserScroll() {
-            if (!el.clientHeight || lastTop === el.scrollTop) return;
+            if (!el.clientHeight) return;
             const top = Math.max(0, el.scrollTop);
-            pinned = top >= lastTop && el.scrollHeight - top - el.clientHeight <= 15;
-            lastTop = top;
+            if (top !== lastTop) {
+                pinned = top >= lastTop && remainingScroll() <= 15;
+                lastTop = top;
+            }
             updateJumpButton();
         }
 
@@ -988,13 +997,22 @@ const workspaceScript = `
                 if (Math.abs(el.scrollTop - nextTop) >= 1) el.scrollTop = nextTop;
             }
             lastTop = el.scrollTop;
+            updateJumpButton();
+        }
+
+        function show() {
+            if (pinned && !touching && el.clientHeight) {
+                scrollToBottom();
+            } else {
+                lastTop = el.scrollTop;
+                updateJumpButton();
+            }
         }
 
         el.addEventListener('scroll', trackUserScroll, { passive: true });
         el.addEventListener('wheel', event => {
             if (event.deltaY >= 0 || !el.scrollTop) return;
             pinned = false;
-            updateJumpButton();
         }, { passive: true });
         el.addEventListener('touchstart', () => { touching = true; }, { passive: true });
         const endTouch = event => {
@@ -1007,6 +1025,7 @@ const workspaceScript = `
         el.addEventListener('touchend', endTouch, { passive: true });
         el.addEventListener('touchcancel', endTouch, { passive: true });
         jumpButton?.addEventListener('click', scrollToBottom);
+        if (typeof ResizeObserver === 'function') new ResizeObserver(show).observe(el);
 
         return {
             update(mutate, coalesce = true) {
@@ -1018,10 +1037,7 @@ const workspaceScript = `
                     pendingMutate.push({ mutate, coalesce });
                 }
             },
-            show() {
-                if (pinned) scrollToBottom();
-                else lastTop = el.scrollTop;
-            },
+            show,
             scrollToBottom
         };
     }
