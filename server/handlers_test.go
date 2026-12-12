@@ -65,7 +65,8 @@ func TestHandleIndex_LocalhostAdmin(t *testing.T) {
 }
 
 func TestAdminRoute_LocalOnly(t *testing.T) {
-	srv := New(Config{LocalIP: "192.168.1.50", Port: "8085", SessionToken: "pair-secret", AdminToken: "admin-secret"})
+	const version = "v1.2.3"
+	srv := New(Config{LocalIP: "192.168.1.50", Port: "8085", SessionToken: "pair-secret", AdminToken: "admin-secret", Version: version})
 	handler := srv.Routes()
 	request := func(path, addr string, cookie *http.Cookie, forwarded bool) *httptest.ResponseRecorder {
 		t.Helper()
@@ -89,6 +90,9 @@ func TestAdminRoute_LocalOnly(t *testing.T) {
 	if login.Code != http.StatusOK || !strings.Contains(login.Body.String(), "LOCALHOST ADMIN") {
 		t.Fatalf("local admin login returned %d", login.Code)
 	}
+	if !strings.Contains(login.Body.String(), ">Version "+version+"</span>") {
+		t.Fatal("admin dashboard did not display the build version")
+	}
 	adminCookies := login.Result().Cookies()
 	if len(adminCookies) != 1 || adminCookies[0].Name != "guaita_admin" {
 		t.Fatal("expected an admin session cookie")
@@ -101,6 +105,11 @@ func TestAdminRoute_LocalOnly(t *testing.T) {
 	if pair.Code != http.StatusOK || len(remoteCookies) != 1 || remoteCookies[0].Name != "guaita_session" ||
 		!strings.Contains(pair.Body.String(), `id="mobileActivity"`) || strings.Contains(pair.Body.String(), `id="pairingURL"`) {
 		t.Fatalf("remote root did not return the mobile interface, status %d", pair.Code)
+	}
+	for _, response := range []*httptest.ResponseRecorder{pair, request("/", remote, remoteCookies[0], false)} {
+		if !strings.Contains(response.Body.String(), ">Guaita "+version+"</p>") {
+			t.Fatal("mobile interface did not display the build version")
+		}
 	}
 	for _, path := range []string{"/admin", "/admin/"} {
 		if rec := request(path, local, adminCookies[0], false); rec.Code != http.StatusOK {

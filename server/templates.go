@@ -3,12 +3,14 @@ package server
 import (
 	"encoding/base64"
 	"fmt"
+	"html"
 
 	"github.com/skip2/go-qrcode"
 )
 
 // AdminPageData contains parameters needed to render the Localhost Admin Control Center.
 type AdminPageData struct {
+	Version        string
 	PairingURL     string
 	QRCodeBase64   string
 	SessionDays    int
@@ -38,7 +40,18 @@ func RenderMobileHTML(sessionDays int) string {
 
 // RenderMobileHTMLWithNonce renders the mobile-optimized Sentinel Gate interface with a CSP script nonce.
 func RenderMobileHTMLWithNonce(sessionDays int, nonce string) string {
-	return fmt.Sprintf(mobileTemplate, sessionDays, nonce)
+	return renderMobileHTML(sessionDays, nonce, "")
+}
+
+func renderMobileHTML(sessionDays int, nonce, version string) string {
+	return fmt.Sprintf(mobileTemplate, versionText(version), sessionDays, nonce)
+}
+
+func versionText(version string) string {
+	if version == "" {
+		return "dev"
+	}
+	return html.EscapeString(version)
 }
 
 // RenderAdminHTML renders the full Localhost Admin & Control Center interface in English.
@@ -51,6 +64,7 @@ func RenderAdminHTML(data AdminPageData) string {
 	return fmt.Sprintf(adminTemplate,
 		data.LocalIP,
 		data.Port,
+		versionText(data.Version),
 		data.SessionDays,
 		data.QRCodeBase64,
 		data.PairingURL,
@@ -400,6 +414,7 @@ const mobileTemplate = `<!DOCTYPE html>
                     <span>Telegram notifications</span>
                 </label>
                 <p id="mobileTelegramStatus" class="session-preference-status" role="status"></p>
+                <p class="session-preference-status">Guaita %s</p>
             </div>
         </nav>
         <main class="mobile-session">
@@ -1311,6 +1326,7 @@ const adminTemplate = `<!DOCTYPE html>
             <h1>🛡️ Guaita Control Center</h1>
             <span class="badge badge-admin">LOCALHOST ADMIN</span>
             <span class="badge">LAN: %s:%s</span>
+            <span class="badge">Version %s</span>
         </div>
         <nav class="top-nav" aria-label="Primary sections">
             <button id="navSentinel" class="nav-tab active" data-section="sentinel" aria-controls="sectionSentinel" aria-pressed="true">Monitor</button>

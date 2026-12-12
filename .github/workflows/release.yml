@@ -47,9 +47,10 @@ jobs:
           go vet ./...
 
       - name: Build cross-platform release archives
+        env:
+          VERSION: ${{ steps.version.outputs.tag }}
         run: |
           mkdir -p dist
-          VERSION="${{ steps.version.outputs.tag }}"
           targets=(
             "darwin amd64"
             "darwin arm64"
@@ -62,7 +63,7 @@ jobs:
             GOARCH="$2"
             PKG_DIR="guaita_${VERSION}_${GOOS}_${GOARCH}"
             mkdir -p "dist/${PKG_DIR}"
-            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" go build -trimpath -ldflags="-s -w" -o "dist/${PKG_DIR}/guaita" .
+            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" make build VERSION="${VERSION}" BINARY="dist/${PKG_DIR}/guaita"
             cp LICENSE README.md "dist/${PKG_DIR}/"
             tar -C dist -czf "dist/${PKG_DIR}.tar.gz" "${PKG_DIR}"
             rm -rf "dist/${PKG_DIR}"

@@ -26,6 +26,8 @@ import (
 	"guaita/server"
 )
 
+var version = "dev"
+
 func generateToken() string {
 	bytes := make([]byte, 16)
 	if _, err := rand.Read(bytes); err != nil {
@@ -176,6 +178,7 @@ func main() {
 		return
 	}
 	defaultCfgPath, _ := config.DefaultPath()
+	showVersion := flag.Bool("version", false, "Print the Guaita version and exit")
 	configFlag := flag.String("config", defaultCfgPath, "Path to persistent JSON configuration file")
 	port := flag.String("port", "8085", "Web server port")
 	bind := flag.String("bind", "", "Listener IP address (defaults to loopback for a plaintext tunnel origin)")
@@ -193,6 +196,10 @@ func main() {
 	telegramToken := flag.String("telegram-token", "", "Telegram Bot Token for iOS alerts")
 	telegramChatID := flag.String("telegram-chat-id", "", "Telegram Chat ID for iOS alerts")
 	flag.Parse()
+	if *showVersion {
+		fmt.Printf("Guaita %s\n", version)
+		return
+	}
 	if *backend != "auto" && *backend != "tmux" {
 		log.Fatal("Invalid backend: use auto or tmux")
 	}
@@ -310,6 +317,7 @@ func main() {
 
 	srv := server.New(server.Config{
 		Backend:         *backend,
+		Version:         version,
 		SessionToken:    sessionToken,
 		AdminToken:      adminToken,
 		SessionDays:     *days,
@@ -328,7 +336,7 @@ func main() {
 		SessionStore:    profileStore,
 	})
 	pairingURL := srv.PairingURL()
-	fmt.Printf("\n🛡️ [Guaita 2026] Sentinel active with %d-day session persistence.\n", *days)
+	fmt.Printf("\n🛡️ [Guaita %s] Sentinel active with %d-day session persistence.\n", version, *days)
 	fmt.Printf("🖥️  Localhost Admin:   %s\n", adminURL)
 	fmt.Printf("📱 Mobile Pairing URL: %s\n", pairingURL)
 	fmt.Printf("🔔 ntfy.sh iOS Push:   %s/%s\n", *ntfyServer, ntfyTopic)

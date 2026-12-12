@@ -34,6 +34,7 @@ const (
 // Config specifies runtime parameters for the server.
 type Config struct {
 	Backend         string
+	Version         string
 	SessionToken    string
 	AdminToken      string
 	SessionDays     int
@@ -728,6 +729,7 @@ func (s *Server) HandleAdmin(w http.ResponseWriter, r *http.Request) {
 	pairingURL := s.PairingURL()
 	ntfyURL := fmt.Sprintf("%s/%s", strings.TrimSuffix(s.cfg.NtfyServer, "/"), s.cfg.NtfyTopic)
 	data := AdminPageData{
+		Version:        s.cfg.Version,
 		PairingURL:     pairingURL,
 		QRCodeBase64:   GenerateQRBase64(pairingURL),
 		SessionDays:    s.cfg.SessionDays,
@@ -783,7 +785,7 @@ func (s *Server) HandleIndex(w http.ResponseWriter, r *http.Request) {
 		setCSPWithNonce(w, nonce)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(RenderMobileHTMLWithNonce(s.cfg.SessionDays, nonce)))
+		_, _ = w.Write([]byte(renderMobileHTML(s.cfg.SessionDays, nonce, s.cfg.Version)))
 		return
 	}
 
@@ -808,7 +810,7 @@ func (s *Server) HandleIndex(w http.ResponseWriter, r *http.Request) {
 			setCSPWithNonce(w, nonce)
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(RenderMobileHTMLWithNonce(s.cfg.SessionDays, nonce)))
+			_, _ = w.Write([]byte(renderMobileHTML(s.cfg.SessionDays, nonce, s.cfg.Version)))
 			return
 		}
 		if !errors.Is(err, errInvalidPairing) {

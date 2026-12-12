@@ -165,6 +165,8 @@ make build
 make install   # Installs `guaita` to ~/.local/bin
 ```
 
+Check the installed version with `guaita --version`, in the dashboard header, or under **Sessions** on mobile. Builds from untagged source display `dev`.
+
 ### Run (Encrypted HTTPS/WSS — Default)
 ```bash
 ./bin/guaita -port 8085 -days 7
