@@ -268,16 +268,16 @@ func IsQuestionProgressLine(line string) bool {
 	return questionProgress.MatchString(line)
 }
 
-func questionOverlay(lines []string) (string, []PromptOption, bool) {
+func questionOverlay(lines []string, blockStarts []bool) (string, []PromptOption, bool) {
 	for i := len(lines) - 1; i >= 0 && i >= len(lines)-8; i-- {
 		if lines[i] == asyncQuestionReadHint ||
 			(asyncQuestionSubmit.MatchString(lines[i]) && asyncQuestionNavigation.MatchString(strings.Join(lines[i:], " "))) {
 			for j := i - 1; j >= 0; j-- {
 				if asyncQuestionProgress.MatchString(lines[j]) {
-					return parseQuestionChoices(lines[j:i], lines[i:], true)
+					return parseQuestionChoices(lines[j:i], blockStarts[j:i], lines[i:], true)
 				}
 				if strings.TrimLeft(lines[j], "•● ") == "Queued follow-up inputs" && j+1 < i {
-					return parseQuestionChoices(lines[j+1:i], lines[i:], true)
+					return parseQuestionChoices(lines[j+1:i], blockStarts[j+1:i], lines[i:], true)
 				}
 			}
 			break
@@ -287,7 +287,7 @@ func questionOverlay(lines []string) (string, []PromptOption, bool) {
 		}
 		for j := i - 1; j >= 0; j-- {
 			if IsQuestionProgressLine(lines[j]) {
-				return parseQuestionChoices(lines[j:i], lines[i:], false)
+				return parseQuestionChoices(lines[j:i], blockStarts[j:i], lines[i:], false)
 			}
 		}
 		break
@@ -589,14 +589,7 @@ func analyzePrompt(outputText, agentState string, initiallyWaiting bool) (bool, 
 		return false, "", "", nil
 	}
 
-	rawLines := strings.Split(strings.ReplaceAll(outputText, "\r\n", "\n"), "\n")
-	nonEmpty := make([]string, 0, len(rawLines))
-	for _, l := range rawLines {
-		t := strings.TrimSpace(l)
-		if t != "" {
-			nonEmpty = append(nonEmpty, t)
-		}
-	}
+	nonEmpty, blockStarts := promptLines(outputText)
 	if len(nonEmpty) == 0 {
 		if initiallyWaiting {
 			return true, "confirm", "", nil
@@ -630,7 +623,7 @@ func analyzePrompt(outputText, agentState string, initiallyWaiting bool) (bool, 
 	contentTail := tailSliceJoin(contentLines, 6)
 	contentTail5 := tailSliceJoin(contentLines, 5)
 
-	if question, options, editable := questionOverlay(contentLines); question != "" {
+	if question, options, editable := questionOverlay(contentLines, blockStarts[:contentEnd]); question != "" {
 		if editable {
 			return true, PromptCodexReply, question, nil
 		}

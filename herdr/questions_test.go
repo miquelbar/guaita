@@ -2,11 +2,73 @@ package herdr
 
 import (
 	"errors"
+	"fmt"
 	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestCodexQuestionnaireKeepsNumberedInstructionsOutOfChoices(t *testing.T) {
+	const pane = "w1:questionnaire"
+	knownPanes[pane] = paneMeta{isAgent: true, backend: "herdr", agent: "codex"}
+	t.Cleanup(func() { delete(knownPanes, pane) })
+	original := execCommand
+	t.Cleanup(func() { execCommand = original })
+
+	step := 1
+	var sent []string
+	execCommand = func(_ string, args ...string) *exec.Cmd {
+		if args[1] == "send-keys" {
+			sent = append(sent, args[3:]...)
+			step++
+			return exec.Command("true")
+		}
+		if step > 4 {
+			return exec.Command("printf", "%s", "Questionnaire complete.")
+		}
+		question := fmt.Sprintf("Question %d/4 (%d unanswered)\nChoose a color.", step, 5-step)
+		choices := "\n\n› 1. Blue\n  2. Green"
+		if step == 2 {
+			question += "\n1. Keep the border.\n2. Keep the background."
+			choices = "\n\n  1. Blue\n› 2. Green"
+		}
+		footer := "enter to submit answer"
+		if step == 4 {
+			footer = "enter to submit all"
+		}
+		return exec.Command("printf", "%s", question+choices+"\n\n"+footer+" | ←/→ to navigate questions")
+	}
+
+	var previousID string
+	for index := 1; index <= 4; index++ {
+		output := readPane("", pane)
+		waiting, kind, prompt, options := observeTerminalPrompt(output, "codex", "blocked", "herdr", 1, true)
+		if !waiting || kind != PromptCodexChoice {
+			t.Fatalf("question %d fell back to %q", index, kind)
+		}
+		if index == 2 && !strings.HasSuffix(prompt, "1. Keep the border.\n2. Keep the background.") {
+			t.Fatalf("question lost its instructions: %q", prompt)
+		}
+		want := []PromptOption{{Key: "1", Label: "Blue"}, {Key: "2", Label: "Green"}}
+		if !reflect.DeepEqual(options, want) {
+			t.Fatalf("question %d options = %+v, want %+v", index, options, want)
+		}
+		id := QuestionActionID(kind, prompt, options)
+		if previousID != "" {
+			if err := SendQuestionAction(pane, previousID, "1"); !errors.Is(err, ErrQuestionChanged) {
+				t.Fatalf("previous question was accepted at step %d: %v", index, err)
+			}
+		}
+		if err := SendQuestionAction(pane, id, "2"); err != nil {
+			t.Fatalf("answering question %d: %v", index, err)
+		}
+		previousID = id
+	}
+	if !reflect.DeepEqual(sent, []string{"2", "2", "2", "2"}) {
+		t.Fatalf("terminal received %+v", sent)
+	}
+}
 
 func TestCodexQuestionActions(t *testing.T) {
 	const pane = "w1:test-question"

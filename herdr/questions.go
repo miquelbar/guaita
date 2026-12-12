@@ -28,7 +28,25 @@ func readPane(bin, id string) string {
 	return string(raw)
 }
 
-func parseQuestionChoices(lines, footer []string, asynchronous bool) (string, []PromptOption, bool) {
+func promptLines(output string) ([]string, []bool) {
+	raw := strings.Split(output, "\n")
+	lines := make([]string, 0, len(raw))
+	blockStarts := make([]bool, 0, len(raw))
+	startsBlock := true
+	for _, row := range raw {
+		line := strings.TrimSpace(row)
+		if line == "" {
+			startsBlock = true
+			continue
+		}
+		lines = append(lines, line)
+		blockStarts = append(blockStarts, startsBlock)
+		startsBlock = false
+	}
+	return lines, blockStarts
+}
+
+func parseQuestionChoices(lines []string, blockStarts []bool, footer []string, asynchronous bool) (string, []PromptOption, bool) {
 	canSubmit := false
 	for _, line := range footer {
 		canSubmit = canSubmit || codexReplySubmit.MatchString(line)
@@ -40,11 +58,25 @@ func parseQuestionChoices(lines, footer []string, asynchronous bool) (string, []
 	lines = append([]string(nil), lines...)
 	lines[0], _, _ = strings.Cut(lines[0], " · auto-resolves in ")
 	full := strings.Join(lines, "\n")
+
+	// Codex renders a blank row before the option list. Use the block with the
+	// picker cursor so numbered instructions above it remain part of the question.
+	firstOption := 1
+	blockStart := 0
+	for i := 1; i < len(lines); i++ {
+		if blockStarts[i] {
+			blockStart = i
+		}
+		if blockStart > 1 && strings.HasPrefix(lines[i], "› ") &&
+			numberedOptionLineRegex.MatchString(lines[i]) && numberedOptionLineRegex.MatchString(lines[blockStart]) {
+			firstOption = blockStart
+		}
+	}
 	var options []PromptOption
 	start := len(lines)
 	previous := 0
 	selected := 0
-	for i, line := range lines[1:] {
+	for i, line := range lines[firstOption:] {
 		if match := numberedOptionLineRegex.FindStringSubmatch(line); match != nil {
 			key := match[1] + match[2]
 			number, _ := strconv.Atoi(key)
@@ -56,7 +88,7 @@ func parseQuestionChoices(lines, footer []string, asynchronous bool) (string, []
 				selected = number
 			}
 			if len(options) == 0 {
-				start = i + 1
+				start = i + firstOption
 			}
 			options = append(options, PromptOption{Key: key, Label: match[3]})
 		} else if len(options) > 0 {
@@ -453,10 +485,7 @@ func codexWriteInKeys(output string, options []PromptOption) []string {
 }
 
 func questionFormVisible(output string) bool {
-	lines := strings.FieldsFunc(output, func(ch rune) bool { return ch == '\r' || ch == '\n' })
-	for i := range lines {
-		lines[i] = strings.TrimSpace(lines[i])
-	}
-	prompt, _, _ := questionOverlay(lines)
+	lines, blockStarts := promptLines(output)
+	prompt, _, _ := questionOverlay(lines, blockStarts)
 	return prompt != ""
 }
