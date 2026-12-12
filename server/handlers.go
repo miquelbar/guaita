@@ -20,6 +20,7 @@ import (
 	"guaita/config"
 	"guaita/herdr"
 	"guaita/notify"
+	"guaita/request"
 )
 
 const (
@@ -53,6 +54,7 @@ type Config struct {
 	TelegramEnabled bool
 	ConfigPath      string
 	SessionStore    *config.ProfileStore
+	RequestSources  []string
 }
 
 type authFailureRecord struct {
@@ -177,6 +179,10 @@ type Server struct {
 	promptMu          sync.Mutex
 	prompts           map[string]observedPrompt
 	telegramActionMu  sync.Mutex
+	requests          *request.Store
+	notificationMu    sync.Mutex
+	terminalEvents    []notify.NotificationEvent
+	requestEvents     []notify.NotificationEvent
 }
 
 // New creates and configures a new Server instance.
@@ -209,6 +215,9 @@ func New(cfg Config) *Server {
 		auditLog:          make([]AuditEntry, 0, maxAuditEntries),
 		hub:               NewHub(),
 		limiter:           newAuthRateLimiter(),
+	}
+	if len(cfg.RequestSources) > 0 {
+		s.requests = request.NewStore(cfg.RequestSources, s.updateRequestNotifications)
 	}
 	session, err := cfg.SessionStore.LoadSession()
 	if err != nil {
@@ -342,6 +351,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/admin/{$}", s.HandleAdmin)
 	mux.HandleFunc("/ws", s.HandleWebSocket)
 	mux.HandleFunc("/api/status", s.HandleStatus)
+	mux.HandleFunc("GET /requests", s.handleRequestsPage)
+	mux.HandleFunc("GET /api/requests", s.handleRequests)
+	mux.HandleFunc("POST /api/requests/{id}/reply", s.handleRequestReply)
 	mux.HandleFunc("GET /api/activity/image/{session}/{image}", s.HandleActivityImage)
 	mux.HandleFunc("/api/terminal", s.HandleTerminal)
 	mux.HandleFunc("/action", s.HandleAction)
@@ -745,7 +757,7 @@ func (s *Server) HandleAdmin(w http.ResponseWriter, r *http.Request) {
 	setCSPWithNonce(w, nonce)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(RenderAdminHTML(data)))
+	_, _ = w.Write([]byte(s.withRequestLink(RenderAdminHTML(data))))
 }
 
 // HandleIndex serves the mobile interface and preserves the local dashboard entry point.
@@ -785,7 +797,7 @@ func (s *Server) HandleIndex(w http.ResponseWriter, r *http.Request) {
 		setCSPWithNonce(w, nonce)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(renderMobileHTML(s.cfg.SessionDays, nonce, s.cfg.Version)))
+		_, _ = w.Write([]byte(s.withRequestLink(renderMobileHTML(s.cfg.SessionDays, nonce, s.cfg.Version))))
 		return
 	}
 
@@ -810,7 +822,7 @@ func (s *Server) HandleIndex(w http.ResponseWriter, r *http.Request) {
 			setCSPWithNonce(w, nonce)
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(renderMobileHTML(s.cfg.SessionDays, nonce, s.cfg.Version)))
+			_, _ = w.Write([]byte(s.withRequestLink(renderMobileHTML(s.cfg.SessionDays, nonce, s.cfg.Version))))
 			return
 		}
 		if !errors.Is(err, errInvalidPairing) {
@@ -1086,7 +1098,7 @@ func (s *Server) dispatchWaitingStatuses(waiting []herdr.AgentStatus) {
 	for _, st := range waiting {
 		// An idle agent can end a response with a conversational question. Only notify when
 		// the orchestrator or terminal output identifies a pending interaction.
-		if !shouldNotifyInteraction(st) {
+		if st.NativeRequest || !shouldNotifyInteraction(st) {
 			continue
 		}
 
@@ -1139,7 +1151,10 @@ func (s *Server) dispatchWaitingStatuses(waiting []herdr.AgentStatus) {
 			ReviewOnly: reviewOnly,
 		})
 	}
-	s.cfg.Dispatcher.SyncWaitingPanes(events)
+	s.notificationMu.Lock()
+	defer s.notificationMu.Unlock()
+	s.terminalEvents = events
+	s.syncRequestNotifications()
 }
 
 // HandleStatus returns a session snapshot when the mobile WebSocket is unavailable.

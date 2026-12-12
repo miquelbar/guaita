@@ -88,6 +88,13 @@ func (s *Server) pollStatusLocked() (herdr.AgentStatus, []herdr.AgentStatus, str
 		}
 	}
 	for i, pane := range waiting {
+		if s.isNativeRequest(pane.NativeSession) {
+			pane.NativeRequest = true
+			pane.PromptType = herdr.PromptTerminalReview
+			pane.PromptInput = herdr.InteractionReview
+			pane.PromptText = "Open Requests to answer this request."
+			pane.PromptOptions = nil
+		}
 		if pane.PaneID == "" || !shouldNotifyInteraction(pane) {
 			continue
 		}
@@ -115,6 +122,12 @@ func (s *Server) pollStatusLocked() (herdr.AgentStatus, []herdr.AgentStatus, str
 	if prompt := next[status.PaneID]; !prompt.unavailable {
 		status.PromptID = prompt.id
 		status.PromptOutcome = prompt.outcome
+		if prompt.status.NativeRequest {
+			status.PromptType = prompt.status.PromptType
+			status.PromptInput = prompt.status.PromptInput
+			status.PromptText = prompt.status.PromptText
+			status.PromptOptions = nil
+		}
 	}
 	s.dispatchWaitingStatuses(notifications)
 	return status, waiting, preferred, nil
@@ -160,7 +173,7 @@ func (s *Server) sendTerminalKey(paneID, requestID, key string) error {
 		return herdr.ErrQuestionChanged
 	}
 	prompt := s.prompts[paneID]
-	if prompt.unavailable {
+	if prompt.unavailable || prompt.status.NativeRequest {
 		return herdr.ErrQuestionChanged
 	}
 	if interaction := snapshotInteraction(prompt.status); interaction != nil {

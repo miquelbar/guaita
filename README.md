@@ -189,6 +189,43 @@ Or with your own trusted certificate (e.g., generated via `mkcert`):
 
 The paired device can reconnect after Guaita restarts using the same configuration file and address. The original session deadline still applies. Regenerating the pairing token revokes the existing pairing across restarts.
 
+### Event-based Requests inbox
+
+The **Requests** link opens the same inbox on desktop and paired mobile devices. Each request stays associated with its originating session. Concurrent responses can claim a pending request only once, and the inbox waits for the source to close it. Notifications link to the inbox.
+
+For native Codex questions and single-use command decisions, start a loopback app server, connect Guaita to it, and start the terminal client against that same server.
+
+```bash
+codex app-server --listen ws://127.0.0.1:4500
+guaita -codex-app-server ws://127.0.0.1:4500
+codex --remote ws://127.0.0.1:4500
+```
+
+Run each command in its own terminal. If the app server requires a capability token, supply it to Guaita in `GUAITA_CODEX_TOKEN` and to the terminal client with its remote authentication options.
+
+For native OpenCode questions and single-use permission decisions, run its local server from the target workspace and attach the terminal client.
+
+```bash
+opencode serve --hostname 127.0.0.1 --port 4096
+guaita -opencode-server http://127.0.0.1:4096 -opencode-directory "$PWD"
+opencode attach http://127.0.0.1:4096
+```
+
+Use the same workspace directory for both connections. If the server requires authentication, export `OPENCODE_SERVER_PASSWORD` in the Guaita process with the same password. Both native sources can be enabled in the same Guaita command. Guaita recovers live requests from the agent server after a disconnect. If the agent server itself stops, the agent determines whether an outstanding turn can resume.
+
+For Agy, Vibe, and Claude Code, register the shared `ask_user` MCP tool. Run these setup commands using the same installed `guaita` binary as the dashboard.
+
+```bash
+bridge_dir="$(mktemp -d)"
+request_socket="$bridge_dir/requests.sock"
+guaita -request-mcp-socket "$request_socket" &
+agy mcp add guaita-requests guaita request-mcp Agy "$request_socket"
+vibe mcp add --transport stdio --command guaita --arg request-mcp --arg Vibe --arg "$request_socket" guaita-requests
+claude mcp add --scope user guaita-requests -- guaita request-mcp Claude "$request_socket"
+```
+
+Use a stable owner-only directory and socket path when keeping this configuration across logins. Start a fresh agent session and ask it to use the Guaita `ask_user` tool for decisions or clarifications. The tool can send several questions together and supports choices and write-in responses. Built-in permission dialogs for these agents are handled by their existing client or terminal flow.
+
 ---
 
 ## Configuration & CLI Flags

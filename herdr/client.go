@@ -58,6 +58,7 @@ type AgentStatus struct {
 	PromptID      string           `json:"-"`
 	PromptOutcome string           `json:"-"`
 	PromptInput   InteractionInput `json:"-"`
+	NativeRequest bool             `json:"-"`
 	StateSeq      uint64           `json:"-"`
 }
 
@@ -882,6 +883,7 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 				HerdrOnline:   true,
 				TerminalID:    panes[i].TerminalID,
 				StateSeq:      panes[i].StateSeq,
+				NativeSession: nativeSessions[panes[i].PaneID],
 			})
 		}
 	}

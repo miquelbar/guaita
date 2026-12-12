@@ -1,0 +1,74 @@
+package request
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+)
+
+func TestRequestsRecoverAndClaimIndependently(t *testing.T) {
+	store := NewStore([]string{"fixture"}, nil)
+	store.SetOnline("fixture", true)
+	question := Question{ID: "color", Text: "Choose a color", Options: []Option{{Value: "blue", Label: "Blue"}}}
+	first := Request{ID: ID("first"), Source: "fixture", Session: "first", Questions: []Question{question}}
+	second := Request{ID: ID("second"), Source: "fixture", Session: "second", Questions: []Question{question}}
+	answers := Answers{"color": {"blue"}}
+	var submitted []string
+	var mu sync.Mutex
+	open := func(r Request) {
+		store.Open(r, func(_ context.Context, _ Answers) error {
+			mu.Lock()
+			defer mu.Unlock()
+			submitted = append(submitted, r.ID)
+			return nil
+		})
+	}
+	open(first)
+	open(second)
+	_, changed := store.Watch()
+	store.SetOnline("fixture", false)
+	select {
+	case <-changed:
+	default:
+		t.Fatal("disconnect did not wake the inbox")
+	}
+	if err := store.Submit(t.Context(), first.ID, answers); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("disconnected source accepted response: %v", err)
+	}
+
+	store.SetOnline("fixture", true)
+	open(first)
+	open(first)
+	open(second)
+	snapshot, _ := store.Watch()
+	if len(snapshot.Requests) != 2 {
+		t.Fatalf("inventory did not recover both requests: %+v", snapshot)
+	}
+	if err := store.Submit(t.Context(), first.ID, Answers{"color": {"invalid"}}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("unoffered option was accepted: %v", err)
+	}
+	var wg sync.WaitGroup
+	results := make(chan error, 3)
+	for _, id := range []string{first.ID, first.ID, second.ID} {
+		wg.Go(func() { results <- store.Submit(t.Context(), id, answers) })
+	}
+	wg.Wait()
+	close(results)
+	conflicts := 0
+	for err := range results {
+		if errors.Is(err, ErrUnavailable) {
+			conflicts++
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if conflicts != 1 || len(submitted) != 2 {
+		t.Fatalf("wanted one conflict and two replies, got %d conflicts and %v", conflicts, submitted)
+	}
+	store.Resolve(first.ID)
+	snapshot, _ = store.Watch()
+	if len(snapshot.Requests) != 1 || snapshot.Requests[0].ID != second.ID {
+		t.Fatalf("resolution changed the other session: %+v", snapshot)
+	}
+}

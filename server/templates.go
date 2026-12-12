@@ -398,6 +398,7 @@ const mobileTemplate = `<!DOCTYPE html>
             <h1 id="mobilePaneTitle" class="active-session-name">Guaita</h1>
         </div>
         <div class="session-toolbar" role="group" aria-label="Session views">
+            <!-- request-inbox-link -->
             <button type="button" id="tabChat" aria-pressed="true" class="session-icon-button" aria-label="Activity" title="Activity" data-view="chat">` + activityIcon + `</button>
             <button type="button" id="tabTerminal" aria-pressed="false" class="session-icon-button" aria-label="Terminal" title="Terminal" data-view="terminal">` + terminalIcon + `</button>
         </div>
@@ -1329,6 +1330,7 @@ const adminTemplate = `<!DOCTYPE html>
             <span class="badge">Version %s</span>
         </div>
         <nav class="top-nav" aria-label="Primary sections">
+            <!-- request-inbox-link -->
             <button id="navSentinel" class="nav-tab active" data-section="sentinel" aria-controls="sectionSentinel" aria-pressed="true">Monitor</button>
             <button id="navClients" class="nav-tab" data-section="clients" aria-controls="sectionClients" aria-pressed="false">Device access (<span id="clientCountTab">0</span>)</button>
             <button id="navSettings" class="nav-tab" data-section="settings" aria-controls="sectionSettings" aria-pressed="false">Settings</button>

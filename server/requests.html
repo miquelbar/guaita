@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Requests · Guaita</title>
+<style nonce="__NONCE__">
+    :root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #090d16; color: #e2e8f0; }
+    body { margin: 0; }
+    main { max-width: 46rem; margin: auto; padding: 1.25rem 1rem 3rem; }
+    header { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+    h1 { margin: .25rem 0; font-size: 1.75rem; }
+    a { color: #7dd3fc; }
+    article { margin: 1rem 0; padding: 1rem; background: #131c31; border: 1px solid #334155; border-radius: .75rem; }
+    h2 { font-size: 1rem; color: #7dd3fc; margin: 0; }
+    form > fieldset { border: 0; padding: 0; margin: 1rem 0; min-width: 0; }
+    legend { white-space: pre-wrap; overflow-wrap: anywhere; padding: 0; font-weight: 600; }
+    fieldset label { display: flex; gap: .75rem; align-items: flex-start; margin: .5rem 0; padding: .65rem; background: #090d16; border-radius: .4rem; overflow-wrap: anywhere; }
+    small { display: block; color: #cbd5e1; }
+    input { accent-color: #38bdf8; }
+    textarea { box-sizing: border-box; width: 100%; padding: .6rem; font: inherit; border-radius: .4rem; resize: vertical; }
+    button { min-height: 44px; padding: .55rem .9rem; border: 0; border-radius: .4rem; background: #38bdf8; color: #071321; font: 600 1rem system-ui; }
+    button:disabled { opacity: .5; }
+    .status { margin: .65rem 0 0; color: #cbd5e1; }
+</style>
+</head>
+<body>
+<main>
+<header><h1>Requests</h1><a href="/">Monitor</a></header>
+<p id="sourceStatus" role="status">Connecting…</p>
+<p id="feedback" role="status"></p>
+<div id="requests"></div>
+</main>
+<script nonce="__NONCE__">
+    const sourceStatus = document.getElementById('sourceStatus');
+    const feedback = document.getElementById('feedback');
+    const list = document.getElementById('requests');
+    const cards = new Map();
+    const messages = {
+        pending: '', disconnected: 'Disconnected from agent. Waiting to reconnect.',
+        submitting: 'Waiting for the agent to confirm…', unconfirmed: 'Delivery could not be confirmed.'
+    };
+    let version = 0;
+    let connected = false;
+
+    function el(tag, text = '') {
+        const node = document.createElement(tag);
+        node.textContent = text;
+        return node;
+    }
+
+    function createCard(request) {
+        const article = el('article');
+        const title = el('h2', request.source + ' · ' + request.session.slice(-10));
+        const form = el('form');
+        const fields = [];
+        for (const [index, question] of request.questions.entries()) {
+            const field = el('fieldset');
+            field.append(el('legend', question.header && question.header !== question.text ?
+                question.header + '\n' + question.text : question.text));
+            const inputType = question.multiple ? 'checkbox' : 'radio';
+            const options = [];
+            for (const option of question.options || []) {
+                const input = el('input');
+                input.type = inputType;
+                input.name = 'question-' + index;
+                const copy = el('span', option.label);
+                if (option.detail) copy.append(el('small', option.detail));
+                const label = el('label');
+                label.append(input, copy);
+                field.append(label);
+                options.push([input, option.value]);
+            }
+            const custom = question.custom ? el('textarea') : null;
+            if (custom) {
+                custom.rows = 2;
+                custom.maxLength = 8000;
+                custom.placeholder = options.length ? 'Other answer' : 'Your answer';
+                custom.setAttribute('aria-label', custom.placeholder);
+                field.append(custom);
+                if (!question.multiple) {
+                    custom.addEventListener('input', () => {
+                        if (custom.value.trim()) for (const [input] of options) input.checked = false;
+                    });
+                    field.addEventListener('change', event => {
+                        if (event.target.type === 'radio') custom.value = '';
+                    });
+                }
+            }
+            fields.push({id: question.id, field, options, custom});
+            form.append(field);
+        }
+        const button = el('button', 'Send response');
+        button.type = 'submit';
+        const status = el('p');
+        status.className = 'status';
+        status.setAttribute('role', 'status');
+        form.append(button, status);
+        article.append(title, form);
+        const card = {article, request, button, status, fields, sending: false, error: ''};
+        form.addEventListener('submit', event => {
+            event.preventDefault();
+            submit(card);
+        });
+        return card;
+    }
+
+    function updateCard(card) {
+        const disabled = !connected || card.sending || card.request.state !== 'pending';
+        card.button.disabled = disabled;
+        for (const entry of card.fields) entry.field.disabled = disabled;
+        card.status.textContent = card.error || messages[card.request.state] || '';
+        card.status.hidden = !card.status.textContent;
+    }
+
+    async function submit(card) {
+        if (card.button.disabled) return;
+        const answers = Object.create(null);
+        for (const entry of card.fields) {
+            const values = entry.options.filter(([input]) => input.checked).map(([, value]) => value);
+            if (entry.custom?.value.trim()) values.push(entry.custom.value.trim());
+            if (!values.length) {
+                card.error = 'Answer each question before sending.';
+                entry.field.querySelector('input, textarea')?.focus();
+                updateCard(card);
+                return;
+            }
+            answers[entry.id] = values;
+        }
+        card.error = '';
+        card.sending = true;
+        updateCard(card);
+        try {
+            const response = await fetch('/api/requests/' + encodeURIComponent(card.request.id) + '/reply', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(answers)
+            });
+            if (response.status === 202) {
+                if (cards.has(card.request.id) && card.request.state === 'pending') card.request.state = 'submitting';
+                feedback.textContent = 'Response sent. The agent will confirm when the request closes.';
+            } else {
+                card.error = (await response.text()).trim();
+            }
+        } catch {
+            card.error = 'Connection lost while sending. Check the current request.';
+        } finally {
+            card.sending = false;
+            updateCard(card);
+        }
+    }
+
+    function render(data) {
+        const active = new Set(data.requests.map(request => request.id));
+        for (const [id, card] of cards) {
+            if (!active.has(id)) {
+                card.article.remove();
+                cards.delete(id);
+            }
+        }
+        for (const request of data.requests) {
+            let card = cards.get(request.id);
+            if (!card) {
+                card = createCard(request);
+                cards.set(request.id, card);
+                list.append(card.article);
+            }
+            if (card.request.state !== request.state) card.error = '';
+            card.request = request;
+            updateCard(card);
+        }
+        const offline = Object.entries(data.sources).filter(([, online]) => !online).map(([name]) => name);
+        sourceStatus.textContent = offline.length ? 'Reconnecting to ' + offline.join(', ') + '…' :
+            (cards.size ? cards.size + (cards.size === 1 ? ' pending request' : ' pending requests') : 'No pending requests.');
+    }
+
+    async function watch() {
+        while (true) {
+            try {
+                const response = await fetch('/api/requests?after=' + version, {cache: 'no-store', signal: AbortSignal.timeout(20000)});
+                if (response.status === 401 || response.status === 403) {
+                    sourceStatus.textContent = 'Session expired. Open Guaita to sign in again.';
+                    connected = false;
+                    for (const card of cards.values()) updateCard(card);
+                    return;
+                }
+                if (!response.ok) throw new Error();
+                const data = await response.json();
+                connected = true;
+                version = data.version;
+                render(data);
+            } catch {
+                connected = false;
+                sourceStatus.textContent = 'Reconnecting to Guaita…';
+                for (const card of cards.values()) updateCard(card);
+                await new Promise(resolve => setTimeout(resolve, 1200));
+            }
+        }
+    }
+    watch();
+</script>
+</body>
+</html>

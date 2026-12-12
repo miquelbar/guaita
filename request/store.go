@@ -1,0 +1,212 @@
+package request
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+var (
+	ErrUnavailable = errors.New("request is unavailable")
+	ErrInvalid     = errors.New("invalid request response")
+)
+
+type Option struct {
+	Value  string `json:"value"`
+	Label  string `json:"label"`
+	Detail string `json:"detail,omitempty"`
+}
+
+type Question struct {
+	ID       string   `json:"id"`
+	Header   string   `json:"header,omitempty"`
+	Text     string   `json:"text"`
+	Options  []Option `json:"options,omitempty"`
+	Multiple bool     `json:"multiple,omitempty"`
+	Custom   bool     `json:"custom,omitempty"`
+}
+
+type Request struct {
+	ID        string     `json:"id"`
+	Source    string     `json:"source"`
+	Session   string     `json:"session"`
+	Questions []Question `json:"questions"`
+	State     string     `json:"state"`
+}
+
+type Answers map[string][]string
+type Respond func(context.Context, Answers) error
+
+type entry struct {
+	request Request
+	respond Respond
+}
+
+type Snapshot struct {
+	Version  uint64          `json:"version"`
+	Sources  map[string]bool `json:"sources"`
+	Requests []Request       `json:"requests"`
+}
+
+// Store projects native request events into a shared inbox and claims replies atomically.
+type Store struct {
+	mu       sync.Mutex
+	entries  map[string]*entry
+	sources  map[string]bool
+	version  uint64
+	changed  chan struct{}
+	onChange func(Snapshot)
+}
+
+func NewStore(sources []string, onChange func(Snapshot)) *Store {
+	s := &Store{entries: make(map[string]*entry), sources: make(map[string]bool), version: uint64(time.Now().UnixMilli()), changed: make(chan struct{}), onChange: onChange}
+	for _, source := range sources {
+		s.sources[source] = false
+	}
+	return s
+}
+
+// HasSession reports whether the inbox already owns a live request for a known session.
+func (s *Store) HasSession(source, session string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, item := range s.entries {
+		if item.request.Source == source && item.request.Session == session {
+			return true
+		}
+	}
+	return false
+}
+
+func ID(parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(sum[:])
+}
+
+// SetOnline clears the old projection on a healthy connection. The source then replays its live requests.
+func (s *Store) SetOnline(source string, online bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sources[source] = online
+	if online {
+		for id, item := range s.entries {
+			if item.request.Source == source {
+				delete(s.entries, id)
+			}
+		}
+	}
+	s.signalLocked()
+}
+
+func (s *Store) Open(r Request, respond Respond) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.entries[r.ID] != nil {
+		return
+	}
+	r.State = "pending"
+	s.entries[r.ID] = &entry{request: r, respond: respond}
+	s.signalLocked()
+}
+
+func (s *Store) Resolve(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.entries[id] != nil {
+		delete(s.entries, id)
+		s.signalLocked()
+	}
+}
+
+func (s *Store) Submit(ctx context.Context, id string, answers Answers) error {
+	s.mu.Lock()
+	item := s.entries[id]
+	if item == nil || !s.sources[item.request.Source] || item.request.State != "pending" {
+		s.mu.Unlock()
+		return ErrUnavailable
+	}
+	if !validAnswers(item.request.Questions, answers) {
+		s.mu.Unlock()
+		return ErrInvalid
+	}
+	item.request.State = "submitting"
+	s.signalLocked()
+	s.mu.Unlock()
+
+	if err := item.respond(ctx, answers); err != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.entries[id] == item {
+			item.request.State = "unconfirmed"
+			s.signalLocked()
+		}
+		return err
+	}
+	return nil
+}
+
+func validAnswers(questions []Question, answers Answers) bool {
+	if len(questions) == 0 || len(questions) != len(answers) {
+		return false
+	}
+	for _, q := range questions {
+		values := answers[q.ID]
+		if len(values) == 0 || (!q.Multiple && len(values) != 1) {
+			return false
+		}
+		seen := make(map[string]bool, len(values))
+		for _, value := range values {
+			if strings.TrimSpace(value) == "" || seen[value] || len(value) > 8000 {
+				return false
+			}
+			seen[value] = true
+			if q.Custom {
+				continue
+			}
+			found := false
+			for _, option := range q.Options {
+				found = found || option.Value == value
+			}
+			if !found {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (s *Store) Watch() (Snapshot, <-chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.snapshotLocked(), s.changed
+}
+
+func (s *Store) signalLocked() {
+	s.version++
+	close(s.changed)
+	s.changed = make(chan struct{})
+	if s.onChange != nil {
+		s.onChange(s.snapshotLocked())
+	}
+}
+
+func (s *Store) snapshotLocked() Snapshot {
+	snapshot := Snapshot{Version: s.version, Sources: make(map[string]bool, len(s.sources)), Requests: make([]Request, 0, len(s.entries))}
+	for source, online := range s.sources {
+		snapshot.Sources[source] = online
+	}
+	for _, item := range s.entries {
+		r := item.request
+		if !snapshot.Sources[r.Source] {
+			r.State = "disconnected"
+		}
+		snapshot.Requests = append(snapshot.Requests, r)
+	}
+	sort.Slice(snapshot.Requests, func(i, j int) bool { return snapshot.Requests[i].ID < snapshot.Requests[j].ID })
+	return snapshot
+}

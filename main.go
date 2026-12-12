@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -15,6 +16,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -23,6 +25,7 @@ import (
 	"guaita/config"
 	"guaita/herdr"
 	"guaita/notify"
+	"guaita/request"
 	"guaita/server"
 )
 
@@ -165,6 +168,15 @@ func localTLSCertificate(store *config.ProfileStore, localIP string) (tls.Certif
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "request-mcp" {
+		if len(os.Args) != 4 {
+			log.Fatal("Usage: guaita request-mcp AGENT SOCKET")
+		}
+		if err := request.ServeMCP(context.Background(), os.Args[2], os.Args[3], os.Stdin, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 3 && os.Args[1] == "activity-tmux" {
 		if err := herdr.ReportTmuxActivity(os.Args[2], os.Stdin); err != nil {
 			log.Printf("tmux Activity: %v", err)
@@ -183,6 +195,10 @@ func main() {
 	port := flag.String("port", "8085", "Web server port")
 	bind := flag.String("bind", "", "Listener IP address (defaults to loopback for a plaintext tunnel origin)")
 	backend := flag.String("backend", "auto", "Terminal backend: auto or tmux")
+	codexEndpoint := flag.String("codex-app-server", "", "Loopback WebSocket URL for native requests")
+	openCodeEndpoint := flag.String("opencode-server", "", "Loopback HTTP URL for native requests")
+	openCodeDirectory := flag.String("opencode-directory", "", "Workspace directory served by the native OpenCode connection")
+	requestSocket := flag.String("request-mcp-socket", "", "Private local socket for agent question tools")
 	days := flag.Int("days", 7, "Persistent mobile session lifetime in days")
 	useTLS := flag.Bool("tls", true, "Enable HTTPS/WSS with an auto-generated self-signed certificate (use -tls=false for plain HTTP)")
 	tlsCert := flag.String("tls-cert", "", "Path to TLS certificate file (implies -tls)")
@@ -196,6 +212,28 @@ func main() {
 	telegramToken := flag.String("telegram-token", "", "Telegram Bot Token for iOS alerts")
 	telegramChatID := flag.String("telegram-chat-id", "", "Telegram Chat ID for iOS alerts")
 	flag.Parse()
+	var codexURL, openCodeURL *url.URL
+	var sources []string
+	if *requestSocket != "" {
+		sources = append(sources, request.MCPAgents...)
+	}
+	for _, spec := range []struct {
+		value, scheme, name string
+		target              **url.URL
+	}{
+		{*codexEndpoint, "ws", request.Codex, &codexURL},
+		{*openCodeEndpoint, "http", request.OpenCode, &openCodeURL},
+	} {
+		if spec.value == "" {
+			continue
+		}
+		endpoint, err := request.LoopbackURL(spec.value, spec.scheme)
+		if err != nil {
+			log.Fatalf("Invalid %s endpoint: %v", spec.name, err)
+		}
+		*spec.target = endpoint
+		sources = append(sources, spec.name)
+	}
 	if *showVersion {
 		fmt.Printf("Guaita %s\n", version)
 		return
@@ -334,7 +372,36 @@ func main() {
 		TelegramEnabled: telegramActive,
 		ConfigPath:      cfgPath,
 		SessionStore:    profileStore,
+		RequestSources:  sources,
 	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if codexURL != nil {
+		go request.RunCodex(ctx, codexURL, os.Getenv("GUAITA_CODEX_TOKEN"), srv.RequestStore())
+	}
+	if openCodeURL != nil {
+		go request.RunOpenCode(ctx, openCodeURL, *openCodeDirectory, os.Getenv("OPENCODE_SERVER_PASSWORD"), srv.RequestStore())
+	}
+	if *requestSocket != "" {
+		listener, closeListener, err := request.ListenMCP(*requestSocket)
+		if err != nil {
+			log.Fatalf("Could not start the local question tools: %v", err)
+		}
+		defer closeListener()
+		broker := &http.Server{Handler: request.MCPHandler(srv.RequestStore()), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second}
+		defer broker.Close()
+		for _, agent := range request.MCPAgents {
+			srv.RequestStore().SetOnline(agent, true)
+		}
+		go func() {
+			if err := broker.Serve(listener); err != nil && err != http.ErrServerClosed {
+				log.Print("The local question tools stopped")
+				for _, agent := range request.MCPAgents {
+					srv.RequestStore().SetOnline(agent, false)
+				}
+			}
+		}()
+	}
 	pairingURL := srv.PairingURL()
 	fmt.Printf("\n🛡️ [Guaita %s] Sentinel active with %d-day session persistence.\n", version, *days)
 	fmt.Printf("🖥️  Localhost Admin:   %s\n", adminURL)
@@ -356,7 +423,7 @@ func main() {
 	}
 
 	addr := net.JoinHostPort(*bind, *port)
-	go srv.StartMonitor(nil)
+	go srv.StartMonitor(ctx.Done())
 	httpServer := &http.Server{
 		Addr:              addr,
 		Handler:           srv.Routes(),

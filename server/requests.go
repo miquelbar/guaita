@@ -1,0 +1,135 @@
+package server
+
+import (
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"guaita/herdr"
+	"guaita/notify"
+	"guaita/request"
+)
+
+//go:embed requests.html
+var requestsPage string
+
+func (s *Server) RequestStore() *request.Store {
+	return s.requests
+}
+
+func (s *Server) isNativeRequest(session herdr.NativeSession) bool {
+	if s.requests == nil || session.Value == "" {
+		return false
+	}
+	switch strings.ToLower(session.Agent) {
+	case "codex":
+		return s.requests.HasSession(request.Codex, session.Value)
+	case "opencode":
+		return s.requests.HasSession(request.OpenCode, session.Value)
+	default:
+		return false
+	}
+}
+
+func (s *Server) withRequestLink(page string) string {
+	if s.requests == nil {
+		return page
+	}
+	return strings.ReplaceAll(page, "<!-- request-inbox-link -->",
+		`<a href="/requests" style="color:inherit;padding:8px">Requests</a>`)
+}
+
+func (s *Server) requestAccess(w http.ResponseWriter, r *http.Request) bool {
+	if !s.checkRemoteAuth(w, r) {
+		return false
+	}
+	if s.requests == nil {
+		http.NotFound(w, r)
+		return false
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	return true
+}
+
+func (s *Server) handleRequestsPage(w http.ResponseWriter, r *http.Request) {
+	if !s.requestAccess(w, r) {
+		return
+	}
+	nonce := generateRandomHex(16)
+	setCSPWithNonce(w, nonce)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = io.WriteString(w, strings.ReplaceAll(requestsPage, "__NONCE__", nonce))
+}
+
+func (s *Server) handleRequests(w http.ResponseWriter, r *http.Request) {
+	if !s.requestAccess(w, r) {
+		return
+	}
+	snapshot, changed := s.requests.Watch()
+	after, _ := strconv.ParseUint(r.URL.Query().Get("after"), 10, 64)
+	if snapshot.Version == after {
+		timer := time.NewTimer(15 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-r.Context().Done():
+			return
+		case <-timer.C:
+		case <-changed:
+		}
+		if !s.requestAccess(w, r) {
+			return
+		}
+		snapshot, _ = s.requests.Watch()
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(snapshot)
+}
+
+func (s *Server) handleRequestReply(w http.ResponseWriter, r *http.Request) {
+	if !s.requirePostAndSameOrigin(w, r) || !s.requestAccess(w, r) {
+		return
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10))
+	var answers request.Answers
+	if decoder.Decode(&answers) != nil || decoder.Decode(new(any)) != io.EOF {
+		http.Error(w, "Invalid response", http.StatusBadRequest)
+		return
+	}
+	err := s.requests.Submit(r.Context(), r.PathValue("id"), answers)
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusAccepted)
+	case errors.Is(err, request.ErrInvalid):
+		http.Error(w, "Answer each question using an available choice or write-in", http.StatusBadRequest)
+	case errors.Is(err, request.ErrUnavailable):
+		http.Error(w, "Request is already handled or unavailable", http.StatusConflict)
+	default:
+		http.Error(w, "The agent did not confirm delivery", http.StatusBadGateway)
+	}
+}
+
+func (s *Server) updateRequestNotifications(snapshot request.Snapshot) {
+	if s.cfg.Dispatcher == nil {
+		return
+	}
+	s.notificationMu.Lock()
+	defer s.notificationMu.Unlock()
+	s.requestEvents = s.requestEvents[:0]
+	for _, r := range snapshot.Requests {
+		s.requestEvents = append(s.requestEvents, notify.NotificationEvent{
+			PaneID: "request/" + r.ID, PromptKey: r.ID, Title: "Guaita: " + r.Source + " needs input",
+			Body: "Open the Requests inbox to review.", PairingURL: s.BaseURL() + "/requests", ReviewOnly: true,
+		})
+	}
+	s.syncRequestNotifications()
+}
+
+func (s *Server) syncRequestNotifications() {
+	s.cfg.Dispatcher.SyncWaitingPanes(append(slices.Clone(s.terminalEvents), s.requestEvents...))
+}
