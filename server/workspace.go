@@ -27,6 +27,7 @@ const sessionStateIcon = `<svg viewBox="0 0 10 10" aria-hidden="true"><circle cx
 
 const workspaceCSS = `
         .mobile-header { gap: 8px; padding: max(4px, env(safe-area-inset-top)) 10px 4px; }
+        .mobile-version { flex-shrink: 0; color: var(--text-dim); font-size: 0.7rem; }
         .session-identity {
             display: flex;
             align-items: center;
@@ -573,6 +574,8 @@ const workspaceCSS = `
         :is(.mobile-session, .chat-panel):not(.terminal-mode) :is(.quick-chips, .quick-actions) { display: none; }
         .composer-meta {
             display: flex;
+            align-items: baseline;
+            flex-wrap: wrap;
             justify-content: space-between;
             gap: 8px;
             max-width: 820px;
@@ -581,7 +584,16 @@ const workspaceCSS = `
             font-size: 0.7rem;
         }
         .composer-meta [data-error="true"] { color: #fca5a5; }
-        :is(.session-choice, .session-icon-button, .session-send, .session-clear, .activity-scroll, .raw-output):focus-visible {
+        .session-restore {
+            border: 0;
+            padding: 4px 0;
+            background: transparent;
+            color: var(--accent);
+            font: inherit;
+            text-decoration: underline;
+            cursor: pointer;
+        }
+        :is(.session-choice, .session-icon-button, .session-send, .session-clear, .session-restore, .activity-scroll, .raw-output):focus-visible {
             outline: 2px solid var(--accent);
             outline-offset: -2px;
         }
@@ -1620,6 +1632,7 @@ const workspaceScript = `
         const status = document.getElementById(feedback);
         const sendButton = form.querySelector('button[type="submit"]');
         const clearButton = form.querySelector('.session-clear');
+        const restoreButton = status.parentElement.querySelector('.session-restore');
         const drafts = new Map();
         const draftsToReview = new Map();
         const reviewSubmission = 'The agent did not confirm the response. Review Terminal. Your draft is still here.';
@@ -1667,11 +1680,12 @@ const workspaceScript = `
             if (!review || review.draft.questionID || !latestMessages?.some(item => item.role === 'user' &&
                 item.text.trim() === review.draft.text.trim() && Date.parse(item.timestamp) >= review.at.getTime())) return;
             draftsToReview.delete(active);
-            if (drafts.get(active) === review.draft) {
+            const draft = drafts.get(active);
+            if (draft === review.draft) {
                 drafts.delete(active);
                 showDraft();
-                report('Accepted by Codex');
             }
+            if (!draft || draft === review.draft) report('Accepted by Codex');
         }
 
         function draftContextChanged(draft) {
@@ -1680,6 +1694,8 @@ const workspaceScript = `
 
         function updateSendButton() {
             const draft = drafts.get(active);
+            restoreButton.hidden = Boolean(draft) || !draftsToReview.has(active) || pendingSelection !== null || changingSessions;
+            restoreButton.disabled = sending;
             clearButton.disabled = !active || !draft || input.readOnly || pendingSelection !== null || changingSessions;
             sendButton.textContent = sendingDraftPane && sendingDraftPane === active ? 'Sending…' : 'Send';
             sendButton.disabled = !connected || !active || (Boolean(activeQuestion) && !acceptsQuestionReply) || pendingSelection !== null ||
@@ -1965,6 +1981,7 @@ const workspaceScript = `
                 const response = await fetch('/action', { method: 'POST', body: params });
                 if (composer && response.status === 202) {
                     draftsToReview.set(target, { draft, at, pending: true });
+                    if (drafts.get(target) === draft) drafts.delete(target);
                     if (active === target && pendingSelection === null) {
                         report(pendingSubmission);
                         confirmReviewedDraft();
@@ -1987,7 +2004,6 @@ const workspaceScript = `
                     throw new Error(messages[response.status] || 'The agent did not accept the message.');
                 }
                 if (composer && drafts.get(target) === draft) {
-                    draftsToReview.delete(target);
                     drafts.delete(target);
                 }
                 if (!terminalKey && (composer || !questionID || action !== 'open')) {
@@ -2019,6 +2035,15 @@ const workspaceScript = `
             drafts.delete(active);
             showDraft();
             report('');
+            updateSendButton();
+            input.focus();
+        });
+        restoreButton.addEventListener('click', () => {
+            const review = draftsToReview.get(active);
+            if (sending || drafts.has(active) || !review) return;
+            drafts.set(active, review.draft);
+            showDraft();
+            report(review.pending ? pendingSubmission : reviewSubmission, !review.pending);
             updateSendButton();
             input.focus();
         });
@@ -2076,8 +2101,8 @@ const workspaceScript = `
                         row.hidden = row.dataset.messagePane !== active;
                     }
                     if (pendingSelection === null) {
-                        const review = needsReview(drafts.get(active));
-                        const pending = draftsToReview.get(active)?.pending;
+                        const review = draftsToReview.get(active);
+                        const pending = review?.pending;
                         report(!review ? '' : pending ? pendingSubmission : reviewSubmission, Boolean(review && !pending));
                     }
                     onSessionChange();

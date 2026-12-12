@@ -1,6 +1,6 @@
 BINARY := bin/guaita
 INSTALL_DIR ?= $(HOME)/.local/bin
-VERSION ?= $(or $(shell git describe --tags --exact-match --match 'v[0-9]*' --dirty 2>/dev/null),dev)
+VERSION ?= $(or $(shell git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null),dev)
 BUILD_FLAGS := -trimpath -ldflags="-s -w -X main.version=$(VERSION)"
 
 .PHONY: build install install-hooks uninstall test test-privacy lint clean run

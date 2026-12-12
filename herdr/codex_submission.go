@@ -201,9 +201,10 @@ func sendCodexMessage(bin, paneID, message string, ref NativeSession) error {
 
 	start := time.Now()
 	nextNative := start
+	var frame codexSubmissionFrame
 	for time.Since(start) < codexConfirmationTimeout {
 		time.Sleep(110 * time.Millisecond)
-		frame := read()
+		frame = read()
 		if before.hasComposer && frame.hasComposer && frame.accepted > before.accepted {
 			return nil
 		}
@@ -222,7 +223,7 @@ func sendCodexMessage(bin, paneID, message string, ref NativeSession) error {
 		if !retried && time.Since(start) >= codexPasteSettle && before.hasComposer && frame.hasComposer &&
 			(frame.draft == exact || frame.draft == pastePlaceholder) {
 			if err := enterCodexDraft(bin, paneID); err != nil {
-				return ErrSubmissionPending
+				return ErrSubmissionUnconfirmed
 			}
 			retried = true
 			nextNative = time.Time{}
@@ -231,6 +232,9 @@ func sendCodexMessage(bin, paneID, message string, ref NativeSession) error {
 			(frame.draft == "" || (frame.draft == before.draft && frame.draft != exact)) {
 			return ErrSubmissionPending
 		}
+	}
+	if frame.hasComposer && (frame.draft == exact || frame.draft == pastePlaceholder) {
+		return ErrSubmissionUnconfirmed
 	}
 	return ErrSubmissionPending
 }

@@ -62,9 +62,9 @@ func RenderAdminHTML(data AdminPageData) string {
 	}
 
 	return fmt.Sprintf(adminTemplate,
+		versionText(data.Version),
 		data.LocalIP,
 		data.Port,
-		versionText(data.Version),
 		data.SessionDays,
 		data.QRCodeBase64,
 		data.PairingURL,
@@ -396,6 +396,7 @@ const mobileTemplate = `<!DOCTYPE html>
             <button type="button" id="mobileSessionsToggle" class="session-icon-button" aria-label="Sessions" title="Sessions" aria-expanded="false" aria-controls="mobileSessions">` + sessionsIcon + `</button>
             <span id="connStatus" class="session-state" role="status" title="Connecting…">` + sessionStateIcon + `<span>Connecting…</span></span>
             <h1 id="mobilePaneTitle" class="active-session-name">Guaita</h1>
+            <span id="appVersion" class="mobile-version" title="Guaita version">%s</span>
         </div>
         <div class="session-toolbar" role="group" aria-label="Session views">
             <!-- request-inbox-link -->
@@ -415,7 +416,6 @@ const mobileTemplate = `<!DOCTYPE html>
                     <span>Telegram notifications</span>
                 </label>
                 <p id="mobileTelegramStatus" class="session-preference-status" role="status"></p>
-                <p class="session-preference-status">Guaita %s</p>
             </div>
         </nav>
         <main class="mobile-session">
@@ -468,6 +468,7 @@ const mobileTemplate = `<!DOCTYPE html>
         </form>
         <div class="composer-meta">
             <span id="mobileFeedback" role="status"></span>
+            <button type="button" class="session-restore" hidden>Restore draft</button>
             <span>Expires in %d days</span>
         </div>
     </div>
@@ -1325,9 +1326,9 @@ const adminTemplate = `<!DOCTYPE html>
     <header>
         <div class="header-title">
             <h1>🛡️ Guaita Control Center</h1>
+            <span id="appVersion" class="badge">Version %s</span>
             <span class="badge badge-admin">LOCALHOST ADMIN</span>
             <span class="badge">LAN: %s:%s</span>
-            <span class="badge">Version %s</span>
         </div>
         <nav class="top-nav" aria-label="Primary sections">
             <!-- request-inbox-link -->
@@ -1405,7 +1406,11 @@ const adminTemplate = `<!DOCTYPE html>
                     <button type="button" class="session-clear" aria-label="Clear draft" disabled>Clear</button>
                     <button type="submit" class="btn-arrow-send session-send">Send</button>
                 </form>
-                <div class="composer-meta"><span id="adminFeedback" role="status"></span><span>Enter adds a line · Ctrl / ⌘ + Enter sends</span></div>
+                <div class="composer-meta">
+                    <span id="adminFeedback" role="status"></span>
+                    <button type="button" class="session-restore" hidden>Restore draft</button>
+                    <span>Enter adds a line · Ctrl / ⌘ + Enter sends</span>
+                </div>
             </div>
         </div>
     </section>

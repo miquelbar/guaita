@@ -107,9 +107,13 @@ func TestAdminRoute_LocalOnly(t *testing.T) {
 		t.Fatalf("remote root did not return the mobile interface, status %d", pair.Code)
 	}
 	for _, response := range []*httptest.ResponseRecorder{pair, request("/", remote, remoteCookies[0], false)} {
-		if !strings.Contains(response.Body.String(), ">Guaita "+version+"</p>") {
-			t.Fatal("mobile interface did not display the build version")
+		if !strings.Contains(response.Body.String(), `id="appVersion" class="mobile-version" title="Guaita version">`+version+"</span>") {
+			t.Fatal("mobile header did not display the build version")
 		}
+	}
+	if root := request("/", local, adminCookies[0], false); root.Code != http.StatusOK ||
+		!strings.Contains(root.Body.String(), `id="appVersion" class="badge">Version `+version+"</span>") {
+		t.Fatal("local root did not display the build version")
 	}
 	for _, path := range []string{"/admin", "/admin/"} {
 		if rec := request(path, local, adminCookies[0], false); rec.Code != http.StatusOK {

@@ -99,6 +99,7 @@ func TestCodexPastesOnceWhenEnterIsMissed(t *testing.T) {
 		{"recover a missed Enter", false, "idle", 1, 1, nil},
 		{"submit an existing identical draft without pasting again", true, "idle", 0, 1, nil},
 		{"leave a blocked agent alone", true, "blocked", 0, 0, ErrAgentBlocked},
+		{"retain a visible draft when Enter is refused after pasting", false, "blocked", 1, 0, ErrSubmissionUnconfirmed},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			composer := "› Ask Codex to do anything" + fixtureComposerFooter
