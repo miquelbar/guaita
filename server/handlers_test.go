@@ -232,8 +232,8 @@ func TestHandleIndex_RemoteAuthorizedWithQueryToken(t *testing.T) {
 	if !strings.Contains(body, "Guaita // Mobile Sentinel") {
 		t.Errorf("expected body to contain mobile title")
 	}
-	if !strings.Contains(body, "Expires in 5 days") {
-		t.Errorf("expected body to contain 'Expires in 5 days'")
+	if !strings.Contains(body, "5-day session duration") {
+		t.Errorf("expected body to contain '5-day session duration'")
 	}
 }
 
@@ -579,6 +579,7 @@ func TestHandleWebSocket_StreamAndHub(t *testing.T) {
 	srv.statusProvider = func() (herdr.AgentStatus, error) {
 		return herdr.AgentStatus{Output: "Prompt active", Waiting: true}, nil
 	}
+	expiredCookie := pairRemoteClient(t, srv, "secret123")
 
 	listener := newMemoryListener()
 	defer listener.Close()
@@ -606,6 +607,9 @@ func TestHandleWebSocket_StreamAndHub(t *testing.T) {
 		t.Fatalf("unexpected WS dial error: %v (resp: %v)", err, resp)
 	}
 	defer conn.Close()
+	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 
 	var payload wsPayload
 	if err := conn.ReadJSON(&payload); err != nil {
@@ -621,6 +625,40 @@ func TestHandleWebSocket_StreamAndHub(t *testing.T) {
 	// Localhost WS should receive the clients list
 	if len(payload.Clients) != 1 {
 		t.Errorf("expected 1 connected client, got %d", len(payload.Clients))
+	}
+	if payload.PairingURL != srv.PairingURL() || payload.QRBase64 == "" {
+		t.Fatal("local dashboard did not receive its LAN pairing QR")
+	}
+	previousURL := payload.PairingURL
+	srv.mu.Lock()
+	srv.activeSessionEnd = time.Now().Add(-time.Second)
+	srv.mu.Unlock()
+
+	for payload.PairingURL == previousURL || payload.PairingURL == "" {
+		payload = wsPayload{}
+		if err := conn.ReadJSON(&payload); err != nil {
+			t.Fatalf("local dashboard did not receive a fresh QR after expiry: %v", err)
+		}
+	}
+	nextURL, err := url.Parse(payload.PairingURL)
+	if err != nil || payload.QRBase64 != GenerateQRBase64(payload.PairingURL) {
+		t.Fatal("refreshed pairing URL and QR do not match")
+	}
+	nextToken := nextURL.Query().Get("token")
+	if nextToken == "" || nextToken == "secret123" {
+		t.Fatal("dashboard did not rotate the used pairing token")
+	}
+	stale := httptest.NewRequest(http.MethodGet, previousURL, nil)
+	stale.RemoteAddr = "192.0.2.10:12345"
+	stale.AddCookie(expiredCookie)
+	rejected := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rejected, stale)
+	if rejected.Code != http.StatusUnauthorized {
+		t.Fatalf("expired session or spent QR returned %d", rejected.Code)
+	}
+	nextCookie := pairRemoteClient(t, srv, nextToken)
+	if nextCookie.Value == expiredCookie.Value || time.Until(nextCookie.Expires) < 6*24*time.Hour {
+		t.Fatal("re-pairing did not issue a fresh session")
 	}
 }
 

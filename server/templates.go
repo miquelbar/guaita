@@ -469,7 +469,7 @@ const mobileTemplate = `<!DOCTYPE html>
         <div class="composer-meta">
             <span id="mobileFeedback" role="status"></span>
             <button type="button" class="session-restore" hidden>Restore draft</button>
-            <span>Expires in %d days</span>
+            <span>%d-day session duration</span>
         </div>
     </div>
         </main>
@@ -534,7 +534,7 @@ const mobileTemplate = `<!DOCTYPE html>
             if (!response.ok) {
                 if (response.status === 401) {
                     remoteTelegramPreference = undefined;
-                    throw new Error('Session expired. Scan a new pairing QR code.');
+                    throw new Error('Session expired. Scan the current QR code in the local dashboard.');
                 }
                 throw new Error(enabled === undefined ? 'Could not check Telegram status.' : 'Could not save the setting.');
             }

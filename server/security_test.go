@@ -201,6 +201,9 @@ func TestSecurity_ConcurrentRemoteWebSockets_NoFlapping(t *testing.T) {
 	if p1["output"] != "ok" {
 		t.Fatalf("expected output 'ok', got %v", p1["output"])
 	}
+	if p1["pairing_url"] != nil || p1["qr_base64"] != nil {
+		t.Fatal("remote WebSocket received pairing data")
+	}
 
 	time.Sleep(25 * time.Millisecond)
 	if srv.hub.RemoteCount() != 1 {
@@ -359,6 +362,20 @@ func TestRemotePairingSurvivesRestartAndRevocation(t *testing.T) {
 	if _, _, err := restarted.claimPairingToken("new-startup-pairing"); !errors.Is(err, errInvalidPairing) {
 		t.Fatal("the restart QR could replace an active paired device")
 	}
+	restarted.activeSessionEnd = time.Now().Add(-time.Second)
+	pairingURL, err := url.Parse(restarted.PairingURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := pairingURL.Query().Get("token")
+	if token == "" || token == "new-startup-pairing" {
+		t.Fatal("the dashboard kept the blocked startup QR after the restored session expired")
+	}
+	fresh := pairRemoteClient(t, restarted, token)
+	if restarted.IsAuthorized(req) {
+		t.Fatal("re-pairing restored the expired cookie")
+	}
+	req.Header.Set("Cookie", fresh.Name+"="+fresh.Value)
 	if err := restarted.SetToken("rotated-pairing"); err != nil {
 		t.Fatal(err)
 	}

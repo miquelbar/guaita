@@ -397,10 +397,14 @@ func (s *Server) revokeRemoteSessionLocked() error {
 	if err := s.cfg.SessionStore.SaveSession(config.RemoteSession{}); err != nil {
 		return err
 	}
+	s.clearRemoteSessionLocked()
+	return nil
+}
+
+func (s *Server) clearRemoteSessionLocked() {
 	s.activeVerifier = ""
 	s.activeSessionEnd = time.Time{}
 	s.hub.DisconnectRemote()
-	return nil
 }
 
 func (s *Server) scheme() string {
@@ -424,10 +428,15 @@ func (s *Server) PublicURL() string {
 	return s.cfg.PublicURL
 }
 
-// PairingURL constructs the full pairing URL containing the current one-time token.
+// PairingURL returns the current one-time pairing URL, rotating it after session expiry.
 func (s *Server) PairingURL() string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cfg.SessionToken != "" && s.activeVerifier != "" && !time.Now().Before(s.activeSessionEnd) {
+		s.cfg.SessionToken = generateRandomHex(16)
+		s.pairingClaimed = false
+		s.clearRemoteSessionLocked()
+	}
 	if s.cfg.PublicURL != "" {
 		return fmt.Sprintf("%s/?token=%s", s.cfg.PublicURL, s.cfg.SessionToken)
 	}
@@ -659,7 +668,7 @@ func sessionVerifier(credential string) string {
 func (s *Server) claimPairingToken(provided string) (string, time.Time, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if provided == "" || s.pairingClaimed || s.cfg.SessionToken == "" || !constantTimeEqual(provided, s.cfg.SessionToken) {
+	if s.pairingClaimed || !constantTimeEqual(provided, s.cfg.SessionToken) {
 		return "", time.Time{}, errInvalidPairing
 	}
 
@@ -1314,6 +1323,7 @@ func (s *Server) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	var lastPairingURL string
 	writeStatus := func() error {
 		status, _, preferred, _ := s.pollStatus()
 		payload := s.sessionSnapshot(status, preferred)
@@ -1321,9 +1331,10 @@ func (s *Server) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 			payload.Clients = s.hub.ListClients()
 			payload.AuditLog = s.ListAudit()
 			payload.BannedIPs = s.ListBannedIPs()
-			if pub := s.PublicURL(); pub != "" {
-				payload.PairingURL = s.PairingURL()
-				payload.QRBase64 = GenerateQRBase64(payload.PairingURL)
+			if pairingURL := s.PairingURL(); pairingURL != lastPairingURL {
+				payload.PairingURL = pairingURL
+				payload.QRBase64 = GenerateQRBase64(pairingURL)
+				lastPairingURL = pairingURL
 			}
 		}
 
