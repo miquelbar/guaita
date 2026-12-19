@@ -123,3 +123,17 @@ func TestNumberedQuestionWithBoxAndFooterUsesExplicitOptions(t *testing.T) {
 		t.Fatal("a completed terminal frame was still actionable")
 	}
 }
+
+func TestIdleComposerWithSidebar(t *testing.T) {
+	const footer = "\n  │\n› Ask Codex to do anything  │\n  │\n  GPT-example medium · Main\n  ← for agents · ? for shortcuts\n⚠ 1 warning · f2 to view │ focus sidebar"
+	const screen = "› Check totals  │\n• Totals match.  │" + footer
+	if waiting, _, prompt, _ := observeTerminalPrompt(screen, "codex", "blocked", "herdr", 1, true); waiting {
+		t.Fatalf("idle composer requested review: %q", prompt)
+	}
+	if frame := observeCodexSubmission(screen, "Check totals"); !frame.hasComposer || frame.accepted != 1 {
+		t.Fatalf("missed submission: %+v", frame)
+	}
+	if waiting, kind, _, _ := observeTerminalPrompt("? 1 question\n⇧← to answer"+footer, "codex", "blocked", "herdr", 1, true); !waiting || kind != PromptPendingQuestion {
+		t.Fatalf("lost queued question: %v %q", waiting, kind)
+	}
+}

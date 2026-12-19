@@ -184,6 +184,7 @@ func IsCodexQuestion(kind string) bool {
 
 func analyzePanePrompt(output, agent, state string, blocked bool) (bool, string, string, []PromptOption) {
 	if strings.EqualFold(agent, "codex") {
+		output = withoutCodexSidebar(output)
 		if prompt, options, focus := codexApproval(output); prompt != "" {
 			if focus < 0 {
 				return true, PromptTerminalReview, prompt, nil
@@ -213,6 +214,24 @@ func analyzePanePrompt(output, agent, state string, blocked bool) (bool, string,
 				return true, PromptTerminalReview, prompt, nil
 			}
 			return true, PromptNumberedChoice, prompt, options
+		}
+	}
+	// A stale blocked flag can survive the return to an empty composer.
+	// Keep checking for real menus and queued questions above the footer.
+	if blocked && strings.EqualFold(agent, "codex") {
+		lines := strings.Split(lastNonEmptyLines(output, 6), "\n")
+		for i, line := range lines {
+			if line != "› Ask Codex to do anything" || i+1 == len(lines) || !codexScreenModel.MatchString(lines[i+1]) {
+				continue
+			}
+			blocked = false
+			for _, footer := range lines[i+2:] {
+				if !codexQuestionFooter.MatchString(footer) {
+					blocked = true
+					break
+				}
+			}
+			break
 		}
 	}
 	waiting, kind, prompt, options := analyzePrompt(output, state, blocked)

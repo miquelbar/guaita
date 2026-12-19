@@ -324,10 +324,11 @@ func parseActivityLines(agent string, data []byte, offset int64) []ActivityMessa
 				}
 				legacy := agent == "codex" && item.ID == strconv.FormatInt(lineOffset, 10)
 				duplicate := false
-				if agent == "codex" && !paired && len(messages) > 0 && legacy != previousLegacy {
+				completion := agent == "codex" && strings.HasPrefix(item.ID, "completion-")
+				if agent == "codex" && len(messages) > 0 && (completion || !paired && legacy != previousLegacy) {
 					last := &messages[len(messages)-1]
 					if last.Role == item.Role && strings.TrimSpace(last.Text) == strings.TrimSpace(item.Text) {
-						if !legacy {
+						if !legacy && !completion {
 							item.attachments = append(item.attachments, last.attachments...)
 							*last = item
 						} else {
@@ -385,9 +386,10 @@ func parseActivityLine(agent string, row transcriptLine, offset int64) (Activity
 			return ActivityMessage{}, false
 		}
 		var event struct {
-			Type    string `json:"type"`
-			Message string `json:"message"`
-			Item    struct {
+			Type             string `json:"type"`
+			LastAgentMessage string `json:"last_agent_message"`
+			Message          string `json:"message"`
+			Item             struct {
 				ID      string          `json:"id"`
 				Type    string          `json:"type"`
 				Content json.RawMessage `json:"content"`
@@ -411,6 +413,9 @@ func parseActivityLine(agent string, row transcriptLine, offset int64) (Activity
 		} else if event.Type == "user_message" {
 			role = "user"
 			text = event.Message
+		} else if event.Type == "task_complete" {
+			role, text = "assistant", event.LastAgentMessage
+			id = "completion-" + strconv.FormatInt(offset, 10)
 		} else if event.Type == "agent_message" {
 			role = "assistant"
 			text = event.Message

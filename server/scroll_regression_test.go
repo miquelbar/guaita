@@ -14,6 +14,9 @@ func TestCodexTranscriptIgnoresToolRows(t *testing.T) {
 	script := workspaceScript + `
 const assert = require('node:assert/strict');
 const footer = '\n\n› unsent draft\n  GPT-6.2-Sol · Main\n  ← for agents · ? for shortcuts';
+assert.deepEqual(codexMessages('• Totals match.  │\n  │\n  More details.  │' + footer), [
+    {role:'agent', text:'Totals match.\n\nMore details.'}
+]);
 const variants = [
     '\n  + 16 lines (⌃t to expand)',
     '\n  example-ui and example-modules.',

@@ -615,6 +615,9 @@ const workspaceScript = `
 
     function codexMessages(output, logicalLines = false) {
         const lines = terminalLines(output);
+        if (lines.some(line => line.trim() === '│')) {
+            for (let i = 0; i < lines.length; i++) lines[i] = lines[i].replace(/\s*│\s*$/, '');
+        }
         const draftFooter = /^(?:(?:gpt-|codex)\S*[^·]*·|←\s+for agents\b)/i;
         const status = /^(?:[•●]\s+)?(?:Queued follow-up inputs|Working \(|Worked for |Searched |Ran |Edited |Explored |Planning |Called |Reconnecting|Conversation compacted)/;
         const turnBoundary = /^(?:Worked for \d|Working \(|Queued follow-up inputs$)/;

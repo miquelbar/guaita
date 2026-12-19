@@ -148,3 +148,16 @@ INSERT INTO part VALUES
 		t.Fatalf("unexpected OpenCode messages: %+v", items)
 	}
 }
+
+func TestCompletionRecoversMissingFinalReply(t *testing.T) {
+	const completion = `{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Totals match."}}`
+	for _, prefix := range []string{
+		`{"type":"event_msg","payload":{"type":"user_message","message":"Check totals"}}`,
+		`{"type":"event_msg","payload":{"type":"agent_message","message":"Totals match."}}`,
+	} {
+		items := parseActivityLines("codex", []byte(prefix+"\n"+completion), 0)
+		if last := items[len(items)-1]; last.Role != "agent" || last.Text != "Totals match." || len(items) > 1 && items[0].Role == "agent" {
+			t.Fatalf("unexpected completion: %+v", items)
+		}
+	}
+}

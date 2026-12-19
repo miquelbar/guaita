@@ -14,11 +14,21 @@ var codexScreenStatus = regexp.MustCompile(`^(?:Queued follow-up inputs|Working 
 var codexScreenModel = regexp.MustCompile(`(?i)^(?:(?:gpt-|codex)\S*[^·]*·|←\s+for agents\b)`)
 var codexTranscriptMarkup = strings.NewReplacer("`", "", "**", "", "__", "")
 
+var codexSidebarBlank = regexp.MustCompile(`(?m)^[ \t]*│[ \t]*$`)
+var codexSidebarEdge = regexp.MustCompile(`(?m)[ \t]*│[ \t]*$`)
+
+func withoutCodexSidebar(output string) string {
+	if codexSidebarBlank.MatchString(output) {
+		return codexSidebarEdge.ReplaceAllString(output, "")
+	}
+	return output
+}
+
 // CodexActivityAgrees reports whether the most recent visible assistant message
 // also appears near the end of the reported transcript. A terminal without a
 // visible assistant message provides no evidence about the transcript.
 func CodexActivityAgrees(messages []ActivityMessage, capture string) (agrees, observed bool) {
-	lines := strings.Split(capture, "\n")
+	lines := strings.Split(withoutCodexSidebar(capture), "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		bullet := codexScreenBullet.FindStringSubmatch(lines[i])
 		if bullet == nil || codexScreenStatus.MatchString(bullet[1]) {
