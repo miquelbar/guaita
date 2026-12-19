@@ -101,6 +101,14 @@ command = "guaita activity-vibe"
 
 ---
 
+### Voice messages
+
+Open Guaita over trusted HTTPS on your phone or use localhost on the host. Tap the microphone, grant access, speak for up to 60 seconds and tap stop. Review the transcript and tap **Send** to submit it to the selected agent. Switching sessions or hiding the page cancels recording.
+
+For local transcription, install `whisper.cpp` with `whisper-cli` on the server's PATH. Set `GUAITA_VOICE_MODEL` to a multilingual GGML model file or put `ggml-base.bin` in the `guaita` subdirectory of the user cache directory. Reload the page after setup. Guaita streams the recording to the local transcriber through standard input and keeps the text in the draft.
+
+If local transcription is unavailable, the microphone can offer browser dictation with separate consent. The browser may send audio to its own speech service.
+
 ## Publication checks
 
 Run `make install-hooks` in your clone to enable the privacy checks. The pre-commit hook scans staged content. The pre-push hook covers each outgoing commit, including its message and files added and removed across different commits. Run `make test-privacy` to verify the checks in disposable repositories.

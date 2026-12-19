@@ -66,6 +66,50 @@ click();
 assert.ok(focused);
 assert.match(feedback, /HTTPS/);
 assert.equal(input.value, 'Please check the totals.');
+(async () => {
+    window.isSecureContext = true;
+    button.dataset = {local:'true'};
+    let released = 0, uploaded = 0, stopped;
+    const stream = {getTracks: () => [{stop() { released++; }}]};
+    Object.defineProperty(navigator, 'mediaDevices', {value: {getUserMedia: async options => {
+        assert.equal(options.video, false);
+        return stream;
+    }}});
+    window.MediaRecorder = global.MediaRecorder = class {
+        constructor(source) { assert.equal(source, stream); }
+        start() { this.state = 'recording'; }
+        stop() {
+            this.ondataavailable({data:new Blob(['fixture'])});
+            stopped = this.onstop();
+        }
+    };
+    window.OfflineAudioContext = global.OfflineAudioContext = class {
+        async decodeAudioData() {
+            return {length:8000, getChannelData: () => new Float32Array(8000).fill(0.5)};
+        }
+    };
+    global.fetch = async (url, options) => {
+        assert.equal(url, '/api/voice');
+        assert.equal(options.body.byteLength, 16000);
+        assert.equal(new DataView(options.body).getInt16(0,true), 16383);
+        uploaded++;
+        return {ok:true, text: async () => 'Update the report.'};
+    };
+    await click();
+    assert.ok(mic.active());
+    click();
+    await stopped;
+    assert.equal(uploaded, 1);
+    assert.ok(released);
+    assert.equal(input.value, 'Please check the totals. Update the report.');
+    assert.equal(changes, 2);
+    const pending = click();
+    mic.update('third', true);
+    await pending;
+    assert.equal(mic.active(), false);
+    assert.equal(uploaded, 1);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+
 `
 	command := exec.Command(node, "-")
 	command.Stdin = strings.NewReader(script)

@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -158,6 +159,7 @@ type AuditEntry struct {
 
 // Server provides HTTP and WebSocket handlers for Guaita.
 type Server struct {
+	voiceBusy         atomic.Bool
 	mu                sync.RWMutex
 	cfg               Config
 	pairingClaimed    bool
@@ -356,6 +358,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/requests/{id}/reply", s.handleRequestReply)
 	mux.HandleFunc("GET /api/activity/image/{session}/{image}", s.HandleActivityImage)
 	mux.HandleFunc("/api/terminal", s.HandleTerminal)
+	mux.HandleFunc("/api/voice", s.handleVoice)
 	mux.HandleFunc("/action", s.HandleAction)
 	mux.HandleFunc("/manifest.json", s.HandleManifest)
 	mux.HandleFunc("/sw.js", s.HandleServiceWorker)

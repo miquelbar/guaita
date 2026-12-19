@@ -1,6 +1,6 @@
 package server
 
-const dictationButtonHTML = `<button type="button" class="session-mic" aria-label="Dictate message" aria-pressed="false" title="Dictate message" disabled>
+const dictationButtonHTML = `<button type="button" class="session-mic" data-local="%t" aria-label="Dictate message" aria-pressed="false" title="Dictate message" disabled>
     <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
         <g><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M9 22h6"/></g>
         <rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/>
@@ -1649,9 +1649,24 @@ const workspaceScript = `
         };
     }
 
+    async function microphonePCM(blob) {
+        const decoder = new OfflineAudioContext(1, 1, 16000);
+        const audio = await decoder.decodeAudioData(await blob.arrayBuffer());
+        const length = Math.min(audio.length, 60 * 16000);
+        const pcm = new DataView(new ArrayBuffer(length * 2));
+        const samples = audio.getChannelData(0);
+        let peak = 0;
+        for (let i = 0; i < length; i++) {
+            peak = Math.max(peak, Math.abs(samples[i]));
+            pcm.setInt16(i * 2, Math.max(-1, Math.min(1, samples[i])) * 32767, true);
+        }
+        if (peak < 0.001 || length < 4000) return null;
+        return pcm.buffer;
+    }
+
     function createDictation(button, input, report, refresh) {
         let current = null;
-        let consent = false;
+        let consent = '';
         let target = '';
         let stopTimer;
 
@@ -1673,8 +1688,86 @@ const workspaceScript = `
             recognition.abort();
         }
 
+        function appendTranscript(text) {
+            if (!text) return finish('No speech detected. Try again.', true);
+            input.value += (input.value && !/\s$/.test(input.value) ? ' ' : '') + text;
+            finish('Review your message, then tap Send.');
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+
+        async function record() {
+            const controller = new AbortController();
+            let stream, recorder, timer;
+            function release() {
+                clearTimeout(timer);
+                stream?.getTracks().forEach(track => track.stop());
+            }
+            const recording = {
+                local: true,
+                abort() {
+                    controller.abort();
+                    release();
+                },
+                stop() {
+                    if (recorder?.state !== 'recording') return cancel();
+                    recording.busy = true;
+                    stopTimer = setTimeout(cancel, 110000);
+                    recorder.stop();
+                    release();
+                    report('Transcribing on the host…');
+                    refresh();
+                }
+            };
+            current = recording;
+            report('Requesting microphone access…');
+            button.setAttribute('aria-pressed', 'true');
+            button.setAttribute('aria-label', 'Stop recording');
+            button.title = 'Stop recording';
+            refresh();
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1}, video: false});
+                if (current !== recording) return release();
+                recorder = new MediaRecorder(stream);
+                const chunks = [];
+                recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+                recorder.onerror = () => {
+                    release();
+                    if (current === recording) finish('Recording failed. Try again.', true);
+                };
+                recorder.onstop = async () => {
+                    release();
+                    if (current !== recording) return;
+                    try {
+                        const pcm = await microphonePCM(new Blob(chunks, {type: recorder.mimeType}));
+                        if (current !== recording) return;
+                        if (!pcm) return appendTranscript('');
+                        const response = await fetch('/api/voice', {
+                            method: 'POST', body: pcm, signal: controller.signal,
+                            headers: {'Content-Type': 'application/octet-stream'}
+                        });
+                        const text = await response.text();
+                        if (current !== recording) return;
+                        if (response.status === 422) return appendTranscript('');
+                        if (!response.ok) throw new Error();
+                        appendTranscript(text.trim());
+                    } catch {
+                        if (current === recording) finish('Could not transcribe the recording. Try again.', true);
+                    }
+                };
+                recorder.start();
+                report('Recording… Tap stop to transcribe. Limit 60 seconds.');
+                timer = setTimeout(() => {
+                    if (current === recording) recording.stop();
+                }, 60000);
+            } catch {
+                release();
+                if (current === recording) finish('Check microphone access and try again.', true);
+            }
+        }
+
         button.addEventListener('click', () => {
             if (current) {
+                if (current.local) return current.stop();
                 stopTimer = setTimeout(cancel, 5000);
                 button.disabled = true;
                 report('Finishing dictation…');
@@ -1685,6 +1778,12 @@ const workspaceScript = `
                 }
                 return;
             }
+            if (button.dataset?.local === 'true' && window.isSecureContext && navigator.mediaDevices?.getUserMedia &&
+                window.MediaRecorder && window.OfflineAudioContext) {
+                if (consent !== 'local' && !window.confirm('Send up to 60 seconds of microphone audio to your Guaita host for local transcription? Review the text before sending it to the agent.')) return;
+                consent = 'local';
+                return record();
+            }
             const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
             if (!Recognition || !window.isSecureContext) {
                 input.focus();
@@ -1692,8 +1791,8 @@ const workspaceScript = `
                     'Speech recognition unavailable. Use keyboard dictation.', true);
                 return;
             }
-            if (!consent && !window.confirm('Your browser may send audio to its speech service. Guaita only sends the text when you tap Send. Start dictation?')) return;
-            consent = true;
+            if (consent !== 'browser' && !window.confirm('Your browser may send audio to its speech service. Guaita only sends the text when you tap Send. Start dictation?')) return;
+            consent = 'browser';
             try {
                 const recognition = new Recognition();
                 current = recognition;
@@ -1713,10 +1812,7 @@ const workspaceScript = `
                 };
                 recognition.onend = () => {
                     if (current !== recognition) return;
-                    if (!transcript) return finish('No speech detected. Try again.', true);
-                    input.value += (input.value && !/\s$/.test(input.value) ? ' ' : '') + transcript;
-                    finish('Review your message, then tap Send.');
-                    input.dispatchEvent(new Event('input', { bubbles: true }));
+                    appendTranscript(transcript);
                 };
                 button.setAttribute('aria-pressed', 'true');
                 button.setAttribute('aria-label', 'Stop dictation');
@@ -1734,7 +1830,7 @@ const workspaceScript = `
             update(next, enabled) {
                 if (current && (!enabled || next !== target)) cancel();
                 target = next;
-                button.disabled = !enabled || stopTimer !== undefined;
+                button.disabled = !enabled || stopTimer !== undefined || Boolean(current?.busy);
                 return Boolean(current);
             },
             active: () => Boolean(current)

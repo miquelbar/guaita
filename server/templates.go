@@ -44,7 +44,7 @@ func RenderMobileHTMLWithNonce(sessionDays int, nonce string) string {
 }
 
 func renderMobileHTML(sessionDays int, nonce, version string) string {
-	return fmt.Sprintf(mobileTemplate, versionText(version), sessionDays, nonce)
+	return fmt.Sprintf(mobileTemplate, versionText(version), localVoiceAvailable(), sessionDays, nonce)
 }
 
 func versionText(version string) string {
@@ -65,6 +65,7 @@ func RenderAdminHTML(data AdminPageData) string {
 		versionText(data.Version),
 		data.LocalIP,
 		data.Port,
+		localVoiceAvailable(),
 		data.SessionDays,
 		data.QRCodeBase64,
 		data.PairingURL,
