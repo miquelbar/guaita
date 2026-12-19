@@ -1,5 +1,12 @@
 package server
 
+const dictationButtonHTML = `<button type="button" class="session-mic" aria-label="Dictate message" aria-pressed="false" title="Dictate message" disabled>
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+        <g><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M9 22h6"/></g>
+        <rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/>
+    </svg>
+</button>`
+
 const conversationStatusHTML = `<div class="conversation-empty" data-state="connecting" role="status">
     <svg class="conversation-signal" viewBox="0 0 64 64" width="64" height="64" aria-hidden="true">
         <path class="conversation-signal-frame" d="M18 14h28a9 9 0 0 1 9 9v16a9 9 0 0 1-9 9H31l-10 7v-7h-3a9 9 0 0 1-9-9V23a9 9 0 0 1 9-9Z"/>
@@ -569,6 +576,21 @@ const workspaceCSS = `
             font-weight: 600;
             cursor: pointer;
         }
+        .session-mic {
+            flex: 0 0 44px;
+            height: 44px;
+            display: grid;
+            place-items: center;
+            color: var(--accent);
+            background: transparent;
+            border: 0;
+            border-radius: 8px;
+            cursor: pointer;
+        }
+        .session-mic[aria-pressed="true"] { color: #fff; background: #b91c1c; }
+        .session-mic[aria-pressed="false"] svg > rect, .session-mic[aria-pressed="true"] g { display: none; }
+        .session-mic:focus-visible { outline: 2px solid var(--accent); }
+        .session-mic:disabled { opacity: 0.5; cursor: default; }
         .session-clear:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
         :is(.session-send, .session-clear):disabled { opacity: 0.5; cursor: default; }
         :is(.mobile-session, .chat-panel):not(.terminal-mode) :is(.quick-chips, .quick-actions) { display: none; }
@@ -1627,6 +1649,98 @@ const workspaceScript = `
         };
     }
 
+    function createDictation(button, input, report, refresh) {
+        let current = null;
+        let consent = false;
+        let target = '';
+        let stopTimer;
+
+        function finish(message, error = false) {
+            current = null;
+            clearTimeout(stopTimer);
+            stopTimer = undefined;
+            button.setAttribute('aria-pressed', 'false');
+            button.setAttribute('aria-label', 'Dictate message');
+            button.title = 'Dictate message';
+            report(message, error);
+            refresh();
+        }
+
+        function cancel() {
+            if (!current) return;
+            const recognition = current;
+            finish('Dictation stopped.');
+            recognition.abort();
+        }
+
+        button.addEventListener('click', () => {
+            if (current) {
+                stopTimer = setTimeout(cancel, 5000);
+                button.disabled = true;
+                report('Finishing dictation…');
+                try {
+                    current.stop();
+                } catch {
+                    cancel();
+                }
+                return;
+            }
+            const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+            if (!Recognition || !window.isSecureContext) {
+                input.focus();
+                report(!window.isSecureContext ? 'Open Guaita over HTTPS or use keyboard dictation.' :
+                    'Speech recognition unavailable. Use keyboard dictation.', true);
+                return;
+            }
+            if (!consent && !window.confirm('Your browser may send audio to its speech service. Guaita only sends the text when you tap Send. Start dictation?')) return;
+            consent = true;
+            try {
+                const recognition = new Recognition();
+                current = recognition;
+                recognition.lang = navigator.language;
+                recognition.continuous = true;
+                let transcript = '';
+                recognition.onresult = event => {
+                    if (current !== recognition) return;
+                    transcript = Array.from(event.results, result => result[0].transcript.trim()).join(' ').trim();
+                    report('Listening… Tap stop to review.');
+                };
+                recognition.onerror = event => {
+                    if (current !== recognition) return;
+                    const denied = ['not-allowed', 'service-not-allowed'].includes(event.error);
+                    finish(denied ? 'Allow microphone and speech access or use keyboard dictation.' :
+                        'Dictation failed. Try again or use keyboard dictation.', true);
+                };
+                recognition.onend = () => {
+                    if (current !== recognition) return;
+                    if (!transcript) return finish('No speech detected. Try again.', true);
+                    input.value += (input.value && !/\s$/.test(input.value) ? ' ' : '') + transcript;
+                    finish('Review your message, then tap Send.');
+                    input.dispatchEvent(new Event('input', { bubbles: true }));
+                };
+                button.setAttribute('aria-pressed', 'true');
+                button.setAttribute('aria-label', 'Stop dictation');
+                button.title = 'Stop dictation';
+                report('Listening… Tap stop to review.');
+                refresh();
+                recognition.start();
+            } catch {
+                finish('Could not start dictation. Use keyboard dictation.', true);
+            }
+        });
+        window.addEventListener('pagehide', cancel);
+        document.addEventListener('visibilitychange', () => { if (document.hidden) cancel(); });
+        return {
+            update(next, enabled) {
+                if (current && (!enabled || next !== target)) cancel();
+                target = next;
+                button.disabled = !enabled || stopTimer !== undefined;
+                return Boolean(current);
+            },
+            active: () => Boolean(current)
+        };
+    }
+
     function createSessionWorkspace({ sidebar, toggle, title, feedback, form, input, activity, onSessionChange, onSend, onSuccess }) {
         const panel = document.getElementById(sidebar);
         const list = panel.querySelector('.session-list');
@@ -1663,6 +1777,8 @@ const workspaceScript = `
         let acceptsQuestionReply = false;
         let confirmsSubmission = false;
         let latestMessages;
+        let sessionID = '';
+        const dictation = createDictation(form.querySelector('.session-mic'), input, report, updateSendButton);
 
         function report(message, error = false) {
             status.textContent = message;
@@ -1698,10 +1814,14 @@ const workspaceScript = `
         function updateSendButton() {
             const draft = drafts.get(active);
             restoreButton.hidden = Boolean(draft) || !draftsToReview.has(active) || pendingSelection !== null || changingSessions;
-            restoreButton.disabled = sending;
+            const recording = dictation.update(JSON.stringify([active, sessionID, activeQuestion]),
+                connected && active && !sending && !changingSessions && pendingSelection === null &&
+                (!activeQuestion || acceptsQuestionReply) && !draftContextChanged(draft));
+            input.readOnly = recording || Boolean(sendingDraftPane && sendingDraftPane === active);
+            restoreButton.disabled = sending || recording;
             clearButton.disabled = !active || !draft || input.readOnly || pendingSelection !== null || changingSessions;
             sendButton.textContent = sendingDraftPane && sendingDraftPane === active ? 'Sending…' : 'Send';
-            sendButton.disabled = !connected || !active || (Boolean(activeQuestion) && !acceptsQuestionReply) || pendingSelection !== null ||
+            sendButton.disabled = recording || !connected || !active || (Boolean(activeQuestion) && !acceptsQuestionReply) || pendingSelection !== null ||
                 sending || changingSessions || !input.value.trim() || needsReview(draft) || draftContextChanged(draft);
             agent.disabled = createButton.disabled = !connected || !herdrAvailable || !agent.value ||
                 loadingAgents || changingSessions || pendingSelection !== null;
@@ -1935,7 +2055,7 @@ const workspaceScript = `
         });
 
         async function send(action, composer = false, label = '', questionID = '', terminalKey = false) {
-            if (!action.trim()) return;
+            if (!action.trim() || (composer && dictation.active())) return;
             const draft = composer ? drafts.get(active) : null;
             if (composer && (!draft || draftContextChanged(draft))) {
                 report(staleDraft, true);
@@ -2096,6 +2216,7 @@ const workspaceScript = `
                 }
                 const next = data.pane_id || '';
                 selected = data.selected_pane || '';
+                sessionID = data.activity?.session || '';
                 latestMessages = data.activity?.messages;
                 if (next !== active) {
                     active = next;
