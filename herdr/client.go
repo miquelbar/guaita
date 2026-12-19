@@ -833,6 +833,7 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 				})
 				metaMap[p.PaneID] = paneMeta{isAgent: p.Agent != "", backend: "herdr", agent: p.Agent}
 				nativeSessions[p.PaneID] = sessionForAgent(p.NativeSession, p.Agent)
+				paneDirectories[p.PaneID] = p.Directory
 			}
 		}
 	}
@@ -1241,6 +1242,13 @@ func getTmuxStatus(preferredPane string) (AgentStatus, []AgentStatus, bool) {
 	}
 	activePaneMu.Unlock()
 
+	native := tmuxNativeSession(selected.Agent, sessionMarkers[selected.PaneID], metadata[selected.PaneID].panePID)
+	var dir string
+	if native.Value != "" {
+		if raw, err := execCommand(tmuxBin, "display-message", "-p", "-t", selected.PaneID, "#{pane_current_path}").Output(); err == nil {
+			dir = strings.TrimSuffix(string(raw), "\n")
+		}
+	}
 	return AgentStatus{
 		Output:        outputs[selected.PaneID],
 		Waiting:       selected.Waiting,
@@ -1253,7 +1261,8 @@ func getTmuxStatus(preferredPane string) (AgentStatus, []AgentStatus, bool) {
 		HerdrOnline:   true,
 		Panes:         panes,
 		CodexActivity: selected.Agent == "codex",
-		NativeSession: tmuxNativeSession(selected.Agent, sessionMarkers[selected.PaneID], metadata[selected.PaneID].panePID),
+		NativeSession: native,
+		WorkingDir:    dir,
 		TerminalID:    selected.TerminalID,
 	}, waitingStatuses, true
 }

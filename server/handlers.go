@@ -356,6 +356,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /requests", s.handleRequestsPage)
 	mux.HandleFunc("GET /api/requests", s.handleRequests)
 	mux.HandleFunc("POST /api/requests/{id}/reply", s.handleRequestReply)
+	mux.HandleFunc("GET /api/activity/file/{id}", s.handleProjectFile)
 	mux.HandleFunc("GET /api/activity/image/{session}/{image}", s.HandleActivityImage)
 	mux.HandleFunc("/api/terminal", s.HandleTerminal)
 	mux.HandleFunc("/api/voice", s.handleVoice)
@@ -853,6 +854,7 @@ func (s *Server) HandleIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 type wsPayload struct {
+	Files         map[string]projectFile  `json:"files,omitempty"`
 	Output        string                  `json:"output"`
 	Waiting       bool                    `json:"waiting"`
 	PromptType    string                  `json:"prompt_type,omitempty"`
@@ -1197,6 +1199,7 @@ func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsP
 		questionID = interaction.ID
 	}
 	return wsPayload{
+		Files:         projectFiles(status.WorkingDir, activity),
 		Output:        status.Output,
 		Waiting:       status.Waiting,
 		PromptType:    status.PromptType,

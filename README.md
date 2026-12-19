@@ -36,6 +36,12 @@ Open **Sessions** to start an installed agent such as OpenCode, Vibe, Codex, Cla
 
 Activity reads the selected agent's native transcript locally when its integration reports the session. Otherwise it keeps the conversation composer available and shows recent terminal output in Activity. Recognized questions and approvals appear in Activity with the controls Guaita can verify. **Terminal** provides raw output and manual key controls for prompts that need review. Native transcripts with attachment support can show embedded PNG, JPEG, or GIF images. OpenCode history requires `sqlite3` on the Guaita host.
 
+### Project files in replies
+
+When the selected agent reports its native conversation and working directory, Activity links local files mentioned in agent replies, including Markdown tables. Use a relative path such as `[Mobile PDF](exports/mobile.pdf)` or an absolute path inside the project. A terminal capture that only shows a link label cannot provide the file.
+
+Open PDFs and images in the browser, download Office documents and ZIP archives, or tap **Share** in browsers that support file sharing. On a slow connection, tap **Tap to share** once the file is ready. Guaita checks the active conversation again on each request. Up to 32 references are available, starting with recent replies, with a 64 MiB limit per file. Hidden paths and symbolic links are excluded. Anyone with an active paired session can read these linked files.
+
 ### tmux
 
 Run `guaita -backend=tmux` to select tmux when Herdr is also running. Guaita uses the tmux server visible to that process. For a named or custom socket, start Guaita inside a pane on that server. Multiline drafts are pasted as a single block when the active agent enables bracketed paste.

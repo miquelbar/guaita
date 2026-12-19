@@ -433,6 +433,25 @@ const workspaceCSS = `
         }
         .conversation-text a { color: var(--accent); text-decoration: underline; text-underline-offset: 0.14em; }
         .conversation-text a:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+        .project-file {
+            display: inline-flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 4px 12px;
+            max-width: 100%%;
+            overflow-wrap: anywhere;
+        }
+        .project-file img { display: block; max-width: 100%%; max-height: 15rem; border-radius: 8px; margin-block: 4px; }
+        .project-file a { max-width: 100%%; padding-block: 6px; }
+        .project-file a + a, .project-file button { font: inherit; font-size: 0.8rem; }
+        .project-file button {
+            border: 1px solid var(--surface-border);
+            border-radius: 8px;
+            color: var(--accent);
+            background: var(--surface);
+            padding: 8px 10px;
+            cursor: pointer;
+        }
         .conversation-message.has-table {
             width: min(100%%, 72ch);
             max-width: 100%%;
@@ -848,7 +867,91 @@ const workspaceScript = `
         container.replaceChildren(content);
     }
 
-    function renderTerminalTable({ headers, rows }) {
+    function projectFileLink(file, label) {
+        const group = document.createElement('span');
+        group.className = 'project-file';
+        const url = '/api/activity/file/' + file.id;
+        const link = document.createElement('a');
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.title = file.name + ' · ' + Math.ceil(file.size / 1024) + ' KB';
+        link.textContent = label || file.name;
+        group.append(link);
+        const image = file.type.startsWith('image/');
+        if (image) {
+            const preview = document.createElement('img');
+            preview.alt = file.name;
+            preview.loading = 'lazy';
+            preview.src = url;
+            link.prepend(preview);
+        }
+        if (image || file.type === 'application/pdf') {
+            const download = document.createElement('a');
+            download.download = file.name;
+            download.href = url + '?download';
+            download.textContent = 'Download';
+            group.append(download);
+        } else {
+            link.download = file.name;
+        }
+        if (navigator.share && navigator.canShare) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = 'Share';
+            // Keep the final share call inside a fresh tap when a slow fetch
+            // outlives the browser's transient user activation.
+            let ready;
+            button.onclick = async () => {
+                button.disabled = true;
+                try {
+                    if (!ready) {
+                        button.textContent = 'Preparing…';
+                        const response = await fetch(url);
+                        if (!response.ok) throw new Error();
+                        ready = new File([await response.blob()], file.name, {type: file.type});
+                        if (!navigator.canShare({files:[ready]})) {
+                            button.remove();
+                            return;
+                        }
+                        if (!navigator.userActivation?.isActive) {
+                            button.textContent = 'Tap to share';
+                            return;
+                        }
+                    }
+                    await navigator.share({files:[ready]});
+                    button.textContent = 'Share';
+                } catch (error) {
+                    button.textContent = error.name === 'AbortError' ? 'Share' : 'Retry share';
+                } finally {
+                    if (button.textContent !== 'Tap to share') ready = null;
+                    button.disabled = false;
+                }
+            };
+            group.append(button);
+        }
+        return group;
+    }
+
+    function readMarkdownTable(lines, start) {
+        const cells = line => line.trim().replace(/^\||\|$/g, '').split('|').map(cell => cell.trim());
+        const rule = lines[start + 1];
+        if (!rule?.includes('|') || !lines[start].includes('|')) return null;
+        const headers = cells(lines[start]);
+        const separators = cells(rule);
+        if (headers.length < 2 || headers.length !== separators.length || !separators.every(cell => /^:?-{3,}:?$/.test(cell))) return null;
+        const rows = [];
+        let end = start + 2;
+        while (lines[end]?.includes('|')) {
+            const row = cells(lines[end]);
+            if (row.length !== headers.length) break;
+            rows.push(row);
+            end++;
+        }
+        return rows.length ? {headers, rows, end} : null;
+    }
+
+    function renderTerminalTable({ headers, rows }, files) {
         const table = document.createElement('table');
         table.className = 'conversation-table';
         table.dataset.columns = headers.length;
@@ -867,7 +970,7 @@ const workspaceScript = `
                     cell.setAttribute('role', group === head ? 'columnheader' : heading ? 'rowheader' : 'cell');
                     if (heading) cell.scope = group === head ? 'col' : 'row';
                     else if (headers.length > 2) cell.dataset.column = headers[index];
-                    renderConversationText(cell, value);
+                    renderInlineMarkdown(cell, value, files);
                     row.appendChild(cell);
                 });
             }
@@ -875,23 +978,40 @@ const workspaceScript = `
         return table;
     }
 
-    function renderInlineMarkdown(node, text) {
-        const part = /\x60([^\x60\n]+)\x60|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\*([^*\n]+)\*|\[([^\]\n]+)\]\((https?:\/\/[^\s]+?)\)/gi;
+    function renderInlineMarkdown(node, text, files) {
+        const part = /\x60([^\x60\n]+)\x60|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\*([^*\n]+)\*|!?\[([^\]\n]*)\]\(([^\n]*?)\)(?=$|[\s|.,;!*])/gi;
         let offset = 0;
         const appendText = value => {
             const span = document.createElement('span');
-            renderConversationText(span, value);
+            let start = 0;
+            if (files) {
+                for (const token of value.matchAll(/(?:^|\s)([^\s|<>\x60\[\]()]+)/g)) {
+                    const path = token[1].replace(/[.,;!]+$/, '');
+                    const file = files.get(path);
+                    if (!file) continue;
+                    const index = token.index + token[0].length - token[1].length;
+                    renderConversationText(span, value.slice(start, index));
+                    node.append(...span.childNodes, projectFileLink(file, file.name));
+                    start = index + path.length;
+                }
+            }
+            renderConversationText(span, value.slice(start));
             node.append(...span.childNodes);
         };
         for (const match of text.matchAll(part)) {
             appendText(text.slice(offset, match.index));
             let element;
-            if (match[6]) {
+            const file = files?.get(match[6] || match[1]);
+            if (file) {
+                element = projectFileLink(file, match[5]);
+            } else if (match[6] && /^https?:\/\/\S+$/i.test(match[6])) {
                 element = document.createElement('a');
                 element.href = match[6];
                 element.target = '_blank';
                 element.rel = 'noopener noreferrer';
-                element.textContent = match[5];
+                element.textContent = match[5] || match[6];
+            } else if (match[6] !== undefined) {
+                element = document.createTextNode(match[0]);
             } else {
                 element = document.createElement(match[1] ? 'code' : match[4] ? 'em' : 'strong');
                 element.textContent = match[1] || match[2] || match[3] || match[4];
@@ -902,7 +1022,7 @@ const workspaceScript = `
         appendText(text.slice(offset));
     }
 
-    function renderObservedReply(container, text) {
+    function renderObservedReply(container, text, files) {
         container.dataset.copyText = text;
         const lines = terminalLines(text);
         const fragment = document.createDocumentFragment();
@@ -913,7 +1033,7 @@ const workspaceScript = `
         const flush = () => {
             if (!paragraph.length) return;
             const node = document.createElement('p');
-            renderInlineMarkdown(node, paragraph.join('\n'));
+            renderInlineMarkdown(node, paragraph.join('\n'), files);
             fragment.appendChild(node);
             paragraph = [];
         };
@@ -921,7 +1041,7 @@ const workspaceScript = `
             const line = lines[index];
             const opening = fence.exec(line);
             const heading = /^ {0,3}(#{1,6}) (.+)$/.exec(line);
-            const table = readTerminalTable(lines, index);
+            const table = readMarkdownTable(lines, index) || readTerminalTable(lines, index);
             const first = listItem.exec(line);
             if (!line.trim()) {
                 flush();
@@ -942,13 +1062,13 @@ const workspaceScript = `
                 fragment.appendChild(pre);
             } else if (table) {
                 flush();
-                fragment.appendChild(renderTerminalTable(table));
+                fragment.appendChild(renderTerminalTable(table, files));
                 hasTable = true;
                 index = table.end - 1;
             } else if (heading) {
                 flush();
                 const node = document.createElement('h' + heading[1].length);
-                renderInlineMarkdown(node, heading[2]);
+                renderInlineMarkdown(node, heading[2], files);
                 fragment.appendChild(node);
             } else if (first) {
                 flush();
@@ -962,7 +1082,7 @@ const workspaceScript = `
                     while (index + 1 < lines.length && /^ {2,}\S/.test(lines[index + 1]) && !listItem.test(lines[index + 1])) {
                         body.push(lines[++index].slice(2));
                     }
-                    renderInlineMarkdown(entry, body.join('\n'));
+                    renderInlineMarkdown(entry, body.join('\n'), files);
                     list.appendChild(entry);
                 }
                 fragment.appendChild(list);
@@ -1292,7 +1412,7 @@ const workspaceScript = `
             emptyHint.textContent = hint;
         }
 
-        function append(pane, role, label, text, { sentAt, seenAt, observed = false, questionID = '' } = {}) {
+        function append(pane, role, label, text, { sentAt, seenAt, observed = false, files, questionID = '' } = {}) {
             const message = document.createElement('article');
             message.className = 'conversation-message ' + role;
             message.dataset.messagePane = pane;
@@ -1304,7 +1424,7 @@ const workspaceScript = `
             if (seenAt) setConversationTime(footer.querySelector('[data-time="seen"]'), seenAt, 'Seen');
             footer.querySelector('button').hidden = !text.trim();
             message.append(createConversationMeta(role, label), content, footer);
-            if (observed && role === 'agent') renderObservedReply(content, text);
+            if (observed && role === 'agent') renderObservedReply(content, text, files);
             else renderConversationText(content, text);
             const question = findQuestion(pane, questionID);
             const before = question ? question.nextSibling : observed ? pendingConversationMessage(pane) : null;
@@ -1345,7 +1465,9 @@ const workspaceScript = `
             });
         }
 
-        function receiveConversationMessages(messages, captured = false) {
+        function receiveConversationMessages(messages, captured = false, references) {
+            const files = references && new Map(Object.entries(references));
+            const fileKey = files && Array.from(files.values(), file => file.id).join();
             const previous = new Map((observedByPane.get(activePane) || []).map(item => [item.id, item]));
             const seenAt = new Date();
             const recent = recentSends(activePane, seenAt);
@@ -1356,9 +1478,10 @@ const workspaceScript = `
                 const existing = previous.get(item.id);
                 if (existing) {
                     previous.delete(item.id);
-                    if (existing.text !== item.text) {
+                    if (existing.text !== item.text || existing.fileKey !== fileKey) {
+                        existing.fileKey = fileKey;
                         const content = existing.message.querySelector('.conversation-text');
-                        if (item.role === 'agent') renderObservedReply(content, item.text);
+                        if (item.role === 'agent') renderObservedReply(content, item.text, files);
                         else renderConversationText(content, item.text);
                         existing.message.querySelector('.conversation-copy').hidden = !item.text.trim();
                         existing.text = item.text;
@@ -1381,11 +1504,11 @@ const workspaceScript = `
                 const message = append(activePane, item.role, item.role === 'user' ? 'You' : 'Agent', captured && send ? send.text : item.text, {
                     sentAt: originalTime || send?.at,
                     seenAt,
-                    observed: true
+                    files, observed: true
                 });
                 if (send?.questionID) send.message.replaceWith(message);
                 renderActivityImages(message, activityByPane.get(activePane)?.session, item.images);
-                observed.push({ ...item, message, seenAt, originalTime, sentAt: send?.at });
+                observed.push({ ...item, fileKey, message, seenAt, originalTime, sentAt: send?.at });
             }
             for (const item of previous.values()) item.message.remove();
             let before = pendingConversationMessage(activePane);
@@ -1403,7 +1526,7 @@ const workspaceScript = `
             if (!activePane) return;
             syncActivitySession(data);
             if (Array.isArray(data.activity?.messages)) {
-                receiveConversationMessages(data.activity.messages);
+                receiveConversationMessages(data.activity.messages, false, data.files);
                 return;
             }
             if (!data.codex_activity || activityByPane.get(activePane)?.native) return;
