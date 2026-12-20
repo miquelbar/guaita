@@ -1879,7 +1879,14 @@ const workspaceScript = `
 
     function createDictation(button, input, report, refresh) {
         let current = null;
-        let consent = '';
+        const localConsentKey = 'guaita.localDictation.v1';
+        let localConsent = false;
+        let browserConsent = false;
+        try {
+            localConsent = window.localStorage.getItem(localConsentKey) === 'yes';
+        } catch {
+            // Storage may be disabled. Keep consent for this page only.
+        }
         let target = '';
         let stopTimer;
         let stopMeter;
@@ -2003,8 +2010,15 @@ const workspaceScript = `
             }
             if (button.dataset?.local === 'true' && window.isSecureContext && navigator.mediaDevices?.getUserMedia &&
                 window.MediaRecorder && window.OfflineAudioContext) {
-                if (consent !== 'local' && !window.confirm('Send up to 60 seconds of microphone audio to your Guaita host for local transcription? Review the text before sending it to the agent.')) return;
-                consent = 'local';
+                if (!localConsent) {
+                    if (!window.confirm('Send up to 60 seconds of audio to your Guaita host for local transcription? Guaita will remember your choice in this browser. You can review the text before sending.')) return;
+                    localConsent = true;
+                    try {
+                        window.localStorage.setItem(localConsentKey, 'yes');
+                    } catch {
+                        // Recording still works without persistent storage.
+                    }
+                }
                 return record();
             }
             const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -2014,8 +2028,8 @@ const workspaceScript = `
                     'Speech recognition unavailable. Use keyboard dictation.', true);
                 return;
             }
-            if (consent !== 'browser' && !window.confirm('Your browser may send audio to its speech service. Guaita only sends the text when you tap Send. Start dictation?')) return;
-            consent = 'browser';
+            if (!browserConsent && !window.confirm('Your browser may send audio to its speech service. Guaita only sends the text when you tap Send. Start dictation?')) return;
+            browserConsent = true;
             try {
                 const recognition = new Recognition();
                 current = recognition;

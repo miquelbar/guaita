@@ -91,6 +91,11 @@ assert.equal(input.value, 'Please check the totals.');
 (async () => {
     window.isSecureContext = true;
     button.dataset = {local:'true'};
+    const saved = new Map();
+    window.localStorage = {
+        getItem: key => saved.get(key),
+        setItem: (key, value) => saved.set(key, value)
+    };
     let released = 0, uploaded = 0, stopped;
     const stream = {getTracks: () => [{stop() { released++; }}]};
     Object.defineProperty(navigator, 'mediaDevices', {value: {getUserMedia: async options => {
@@ -156,6 +161,29 @@ assert.equal(input.value, 'Please check the totals.');
     await pending;
     assert.equal(mic.active(), false);
     assert.equal(uploaded, 1);
+    let prompts = 0;
+    window.confirm = () => { prompts++; return false; };
+    const reloaded = createDictation(button, input, () => {}, () => {});
+    await click();
+    assert.equal(prompts, 0);
+    assert.ok(reloaded.active());
+    reloaded.update('next', false);
+    button.dataset.local = 'false';
+    reloaded.update('next', true);
+    click();
+    assert.equal(prompts, 1);
+    assert.equal(reloaded.active(), false);
+
+    button.dataset.local = 'true';
+    Object.defineProperty(window, 'localStorage', {get() { throw new Error('Storage blocked'); }});
+    window.confirm = () => { prompts++; return true; };
+    const restricted = createDictation(button, input, () => {}, () => {});
+    await click();
+    assert.ok(restricted.active());
+    restricted.update('new', true);
+    await click();
+    restricted.update('end', false);
+    assert.equal(prompts, 2);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 
 `
