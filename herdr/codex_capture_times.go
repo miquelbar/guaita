@@ -45,7 +45,7 @@ func codexTimeAnchors(output string) []capturedTimeKey {
 			}
 		case codexScreenBullet.MatchString(line):
 			text := codexScreenBullet.FindStringSubmatch(line)[1]
-			if codexScreenStatus.MatchString(text) || (i+1 < end && strings.HasPrefix(strings.TrimSpace(lines[i+1]), "└ ")) {
+			if codexScreenStatus.MatchString(text) || (i+1 < end && codexToolOutput(lines[i+1])) {
 				continue
 			}
 			anchors = append(anchors, capturedTimeKey{role: "agent", line: codexActivityText(text)})

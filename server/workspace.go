@@ -727,7 +727,7 @@ const workspaceScript = `
                 current = {role: match[1] === '›' ? 'user' : 'agent', text: match[2].trimEnd()};
                 messages.push(current);
                 previousWidth = line.trimEnd().length;
-            } else if (turnBoundary.test(body)) {
+            } else if (turnBoundary.test(body) || /^└\s+Tip:/.test(body)) {
                 current = null;
             } else if (current && !blank && /^ {2}[└├│]\s/.test(line)) {
                 // Tool output groups begin with a nested tree row.

@@ -17,6 +17,17 @@ const footer = '\n\n› unsent draft\n  GPT-6.2-Sol · Main\n  ← for agents ·
 assert.deepEqual(codexMessages('• Totals match.  │\n  │\n  More details.  │' + footer), [
     {role:'agent', text:'Totals match.\n\nMore details.'}
 ]);
+const tip = '\n  └ Tip: Press ⌃o to copy the latest agent response as Markdown.';
+const reply = '• Ready.\n\n  Open https://example.org/\n\n  Use the same network.';
+const screen = '› Start the demo\n\n' + reply + tip + '\n\n  1 background terminal running' + footer;
+for (const capture of ['', screen]) {
+    assert.deepEqual(codexActivityCapture(screen, capture), [
+        {role:'user', text:'Start the demo'},
+        {role:'agent', text:reply.slice(2).replaceAll('\n  ', '\n')}
+    ]);
+}
+assert.deepEqual(codexMessages('• Completed.' + tip + footer), [{role:'agent', text:'Completed.'}]);
+assert.deepEqual(codexMessages('• List files\n  └ example.txt' + footer), []);
 const variants = [
     '\n  + 16 lines (⌃t to expand)',
     '\n  example-ui and example-modules.',

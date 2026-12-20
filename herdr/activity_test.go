@@ -161,3 +161,14 @@ func TestCompletionRecoversMissingFinalReply(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexTipPreservesReply(t *testing.T) {
+	capture := "• List files\n  └ example.txt\n• Completed.\n  └ Tip: Copy the latest reply."
+	messages := []ActivityMessage{{Role: "agent", Text: "Completed."}}
+	if agrees, observed := CodexActivityAgrees(messages, capture); !agrees || !observed {
+		t.Fatal("reply above tip was not recognized")
+	}
+	if anchors := codexTimeAnchors(capture); len(anchors) != 1 || anchors[0].line != "Completed." {
+		t.Fatalf("unexpected anchors: %v", anchors)
+	}
+}

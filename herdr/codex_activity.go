@@ -24,6 +24,11 @@ func withoutCodexSidebar(output string) string {
 	return output
 }
 
+func codexToolOutput(line string) bool {
+	line = strings.TrimSpace(line)
+	return strings.HasPrefix(line, "└ ") && !strings.HasPrefix(line, "└ Tip:")
+}
+
 // CodexActivityAgrees reports whether the most recent visible assistant message
 // also appears near the end of the reported transcript. A terminal without a
 // visible assistant message provides no evidence about the transcript.
@@ -34,13 +39,13 @@ func CodexActivityAgrees(messages []ActivityMessage, capture string) (agrees, ob
 		if bullet == nil || codexScreenStatus.MatchString(bullet[1]) {
 			continue
 		}
-		if i+1 < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i+1]), "└ ") {
+		if i+1 < len(lines) && codexToolOutput(lines[i+1]) {
 			continue
 		}
 		visible := codexActivityText(bullet[1])
 		for _, line := range lines[i+1 : min(i+4, len(lines))] {
 			continuation := strings.TrimSpace(line)
-			if continuation == "" || !strings.HasPrefix(line, "  ") ||
+			if strings.HasPrefix(continuation, "└ Tip:") || continuation == "" || !strings.HasPrefix(line, "  ") ||
 				codexScreenModel.MatchString(continuation) || codexScreenStatus.MatchString(continuation) {
 				break
 			}
