@@ -7,7 +7,7 @@ const dictationButtonHTML = `<span class="voice-meter">
 <button type="button" class="session-mic" data-local="%t" aria-label="Dictate message" aria-pressed="false" title="Dictate message" disabled>
     <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
         <g><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M9 22h6"/></g>
-        <rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/>
+        <path d="M3 3.5 22 12 3 20.5 5 13.2 15 12 5 10.8Z" fill="currentColor" stroke="none"/>
     </svg>
 </button>`
 
@@ -644,8 +644,8 @@ const workspaceCSS = `
             border-radius: 8px;
             cursor: pointer;
         }
-        .session-mic[aria-pressed="true"] { color: #fff; background: #b91c1c; border-radius: 50%%; }
-        .session-mic[aria-pressed="false"] svg > rect, .session-mic[aria-pressed="true"] g { display: none; }
+        .session-mic[aria-pressed="true"] { color: #052e25; background: #34d399; border-radius: 50%%; }
+        .session-mic[aria-pressed="false"] svg > path, .session-mic[aria-pressed="true"] g { display: none; }
         .session-mic:focus-visible { outline: 2px solid var(--accent); }
         .session-mic:disabled { opacity: 0.5; cursor: default; }
         .session-clear:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
@@ -1942,8 +1942,8 @@ const workspaceScript = `
             current = recording;
             report('Requesting microphone access…');
             button.setAttribute('aria-pressed', 'true');
-            button.setAttribute('aria-label', 'Stop recording');
-            button.title = 'Stop recording';
+            button.setAttribute('aria-label', 'Finish recording and review text');
+            button.title = 'Finish recording and review text';
             refresh();
             try {
                 stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1}, video: false});
@@ -1977,7 +1977,7 @@ const workspaceScript = `
                 };
                 recorder.start();
                 stopMeter = startVoiceMeter(input.form, stream);
-                report('Recording…');
+                report('Recording… Tap the arrow to review.');
                 timer = setTimeout(() => {
                     if (current === recording) recording.stop();
                 }, 60000);
@@ -2031,7 +2031,7 @@ const workspaceScript = `
                 recognition.onresult = event => {
                     if (current !== recognition) return;
                     transcript = Array.from(event.results, result => result[0].transcript.trim()).join(' ').trim();
-                    report('Listening… Tap stop to review.');
+                    report('Listening… Tap the arrow to review.');
                 };
                 recognition.onerror = event => {
                     if (current !== recognition) return;
@@ -2044,9 +2044,9 @@ const workspaceScript = `
                     appendTranscript(transcript);
                 };
                 button.setAttribute('aria-pressed', 'true');
-                button.setAttribute('aria-label', 'Stop dictation');
-                button.title = 'Stop dictation';
-                report('Listening… Tap stop to review.');
+                button.setAttribute('aria-label', 'Finish dictation and review text');
+                button.title = 'Finish dictation and review text';
+                report('Listening… Tap the arrow to review.');
                 refresh();
                 recognition.start();
             } catch {
