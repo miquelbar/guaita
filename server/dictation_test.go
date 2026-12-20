@@ -18,12 +18,30 @@ const button = {
     addEventListener(name, fn) { click = fn; },
     setAttribute(name, value) { this[name] = value; }
 };
+const bars = [], clock = {};
+const wave = {
+    replaceChildren() { bars.length = 0; },
+    get firstElementChild() { return bars[0]; },
+    append(bar) {
+        if (bar === bars[0]) bars.shift();
+        bars.push(bar);
+    }
+};
+const classes = new Set();
 const input = {
+    form: {
+        classList: {add: name => classes.add(name), remove: name => classes.delete(name)},
+        querySelector: selector => selector === '.voice-wave' ? wave : clock
+    },
     value: 'Please',
     dispatchEvent(event) { assert.equal(event.type, 'input'); changes++; },
     focus() { focused = true; }
 };
-global.document = {addEventListener() {}};
+global.document = {addEventListener() {}, createElement: () => ({style:{}})};
+let tick, now = 0;
+global.setInterval = fn => { tick = fn; return 42; };
+global.clearInterval = id => { assert.equal(id, 42); tick = null; };
+global.performance = {now: () => now};
 global.window = {
     isSecureContext: true,
     addEventListener() {},
@@ -40,9 +58,13 @@ mic.update('first', true);
 click();
 assert.equal(mic.active(), true);
 assert.equal(button['aria-pressed'], 'true');
+speech.onaudiostart();
+assert.equal(clock.textContent, '0:00');
+assert.equal(bars.length, 0);
 speech.onresult({results: [[{transcript: 'check'}]]});
 click();
 assert.ok(speech.stopped);
+assert.equal(tick, null);
 speech.onresult({results: [[{transcript:'check'}], [{transcript:'the totals.'}]]});
 speech.onend();
 assert.equal(input.value, 'Please check the totals.');
@@ -75,6 +97,16 @@ assert.equal(input.value, 'Please check the totals.');
         assert.equal(options.video, false);
         return stream;
     }}});
+    let amplitude = 0, closed = 0;
+    window.AudioContext = class {
+        createMediaStreamSource(source) {
+            assert.equal(source, stream);
+            return {connect() {}};
+        }
+        createAnalyser() { return {getFloatTimeDomainData: data => data.fill(amplitude)}; }
+        async resume() {}
+        async close() { closed++; }
+    };
     window.MediaRecorder = global.MediaRecorder = class {
         constructor(source) { assert.equal(source, stream); }
         start() { this.state = 'recording'; }
@@ -97,12 +129,28 @@ assert.equal(input.value, 'Please check the totals.');
     };
     await click();
     assert.ok(mic.active());
+    assert.ok(classes.has('is-recording'));
+    now = 2100;
+    tick();
+    assert.equal(clock.textContent, '0:02');
+    assert.equal(bars.at(-1).style.height, '3px');
+    amplitude = 0.1;
+    tick();
+    assert.ok(parseInt(bars.at(-1).style.height) > 3);
     click();
+    assert.equal(tick, null);
+    assert.equal(closed, 1);
+    assert.equal(classes.size, 0);
     await stopped;
     assert.equal(uploaded, 1);
     assert.ok(released);
     assert.equal(input.value, 'Please check the totals. Update the report.');
     assert.equal(changes, 2);
+    await click();
+    assert.equal(clock.textContent, '0:00');
+    mic.update('another', true);
+    assert.equal(closed, 2);
+    assert.equal(tick, null);
     const pending = click();
     mic.update('third', true);
     await pending;

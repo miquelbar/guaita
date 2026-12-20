@@ -1,6 +1,10 @@
 package server
 
-const dictationButtonHTML = `<button type="button" class="session-mic" data-local="%t" aria-label="Dictate message" aria-pressed="false" title="Dictate message" disabled>
+const dictationButtonHTML = `<span class="voice-meter">
+    <span role="timer" aria-label="Recording time">0:00</span>
+    <span class="voice-wave" aria-hidden="true"></span>
+</span>
+<button type="button" class="session-mic" data-local="%t" aria-label="Dictate message" aria-pressed="false" title="Dictate message" disabled>
     <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
         <g><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M9 22h6"/></g>
         <rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/>
@@ -595,6 +599,40 @@ const workspaceCSS = `
             font-weight: 600;
             cursor: pointer;
         }
+        .voice-meter, .is-recording :is(.session-draft, .session-clear, .session-send) { display: none; }
+        .is-recording .voice-meter {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex: 1;
+            min-width: 0;
+            height: 44px;
+            font-variant-numeric: tabular-nums;
+            font-weight: 600;
+            color: var(--text);
+        }
+        .voice-meter::before {
+            content: "";
+            flex: 0 0 9px;
+            height: 9px;
+            border-radius: 50%%;
+            background: #ef4444;
+        }
+        .voice-wave {
+            display: flex;
+            align-items: center;
+            justify-content: flex-end;
+            flex: 1;
+            overflow: hidden;
+            gap: 3px;
+            color: var(--accent);
+        }
+        .voice-wave i {
+            flex: 0 0 3px;
+            height: 3px;
+            border-radius: 2px;
+            background: currentColor;
+        }
         .session-mic {
             flex: 0 0 44px;
             height: 44px;
@@ -606,7 +644,7 @@ const workspaceCSS = `
             border-radius: 8px;
             cursor: pointer;
         }
-        .session-mic[aria-pressed="true"] { color: #fff; background: #b91c1c; }
+        .session-mic[aria-pressed="true"] { color: #fff; background: #b91c1c; border-radius: 50%%; }
         .session-mic[aria-pressed="false"] svg > rect, .session-mic[aria-pressed="true"] g { display: none; }
         .session-mic:focus-visible { outline: 2px solid var(--accent); }
         .session-mic:disabled { opacity: 0.5; cursor: default; }
@@ -1787,14 +1825,73 @@ const workspaceScript = `
         return pcm.buffer;
     }
 
+    function startVoiceMeter(form, stream) {
+        const clock = form.querySelector('.voice-meter [role="timer"]');
+        const wave = form.querySelector('.voice-wave');
+        const started = performance.now();
+        form.classList.add('is-recording');
+        clock.textContent = '0:00';
+        wave.replaceChildren();
+        let context, analyser, samples;
+        const Audio = window.AudioContext || window.webkitAudioContext;
+        if (stream && Audio) {
+            try {
+                context = new Audio();
+                const source = context.createMediaStreamSource(stream);
+                const node = context.createAnalyser();
+                node.fftSize = 2048;
+                source.connect(node);
+                samples = new Float32Array(node.fftSize);
+                analyser = node;
+                context.resume().catch(() => {});
+            } catch {
+                // Keep elapsed time available when audio analysis is unsupported.
+            }
+        }
+        if (analyser) {
+            for (let i = 0; i < 140; i++) wave.append(document.createElement('i'));
+        }
+        let elapsed = 0;
+        const interval = setInterval(() => {
+            const seconds = Math.floor((performance.now() - started) / 1000);
+            if (seconds !== elapsed) {
+                elapsed = seconds;
+                const minutes = Math.floor(seconds / 60);
+                clock.textContent = minutes + ':' + String(seconds - minutes * 60).padStart(2, '0');
+            }
+            if (!analyser) return;
+            analyser.getFloatTimeDomainData(samples);
+            let power = 0;
+            for (const sample of samples) power += sample * sample;
+            const rms = Math.sqrt(power / samples.length);
+            const level = Math.min(1, Math.sqrt(Math.max(0, rms - 0.003) * 7));
+            const bar = wave.firstElementChild;
+            bar.style.height = Math.round(3 + 29 * level) + 'px';
+            wave.append(bar);
+        }, analyser ? 60 : 250);
+        return () => {
+            clearInterval(interval);
+            context?.close().catch(() => {});
+            form.classList.remove('is-recording');
+            wave.replaceChildren();
+        };
+    }
+
     function createDictation(button, input, report, refresh) {
         let current = null;
         let consent = '';
         let target = '';
         let stopTimer;
+        let stopMeter;
+
+        function hideMeter() {
+            stopMeter?.();
+            stopMeter = undefined;
+        }
 
         function finish(message, error = false) {
             current = null;
+            hideMeter();
             clearTimeout(stopTimer);
             stopTimer = undefined;
             button.setAttribute('aria-pressed', 'false');
@@ -1822,6 +1919,7 @@ const workspaceScript = `
             const controller = new AbortController();
             let stream, recorder, timer;
             function release() {
+                if (current === recording) hideMeter();
                 clearTimeout(timer);
                 stream?.getTracks().forEach(track => track.stop());
             }
@@ -1878,7 +1976,8 @@ const workspaceScript = `
                     }
                 };
                 recorder.start();
-                report('Recording… Tap stop to transcribe. Limit 60 seconds.');
+                stopMeter = startVoiceMeter(input.form, stream);
+                report('Recording…');
                 timer = setTimeout(() => {
                     if (current === recording) recording.stop();
                 }, 60000);
@@ -1893,6 +1992,7 @@ const workspaceScript = `
                 if (current.local) return current.stop();
                 stopTimer = setTimeout(cancel, 5000);
                 button.disabled = true;
+                hideMeter();
                 report('Finishing dictation…');
                 try {
                     current.stop();
@@ -1921,6 +2021,12 @@ const workspaceScript = `
                 current = recognition;
                 recognition.lang = navigator.language;
                 recognition.continuous = true;
+                recognition.onaudiostart = () => {
+                    if (current === recognition && !stopTimer) stopMeter = startVoiceMeter(input.form);
+                };
+                recognition.onspeechstart = () => {
+                    if (current === recognition && !stopTimer) report('Speech detected.');
+                };
                 let transcript = '';
                 recognition.onresult = event => {
                     if (current !== recognition) return;
