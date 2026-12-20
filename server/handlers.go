@@ -160,6 +160,7 @@ type AuditEntry struct {
 // Server provides HTTP and WebSocket handlers for Guaita.
 type Server struct {
 	voiceBusy         atomic.Bool
+	voiceStreaming    atomic.Bool
 	mu                sync.RWMutex
 	cfg               Config
 	pairingClaimed    bool
@@ -360,6 +361,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/activity/image/{session}/{image}", s.HandleActivityImage)
 	mux.HandleFunc("/api/terminal", s.HandleTerminal)
 	mux.HandleFunc("/api/voice", s.handleVoice)
+	mux.HandleFunc("GET /api/voice/stream", s.handleVoiceStream)
+	mux.HandleFunc("GET /api/voice/pcm.js", s.handleVoiceProcessor)
 	mux.HandleFunc("/action", s.HandleAction)
 	mux.HandleFunc("/manifest.json", s.HandleManifest)
 	mux.HandleFunc("/sw.js", s.HandleServiceWorker)

@@ -1810,10 +1810,88 @@ const workspaceScript = `
         };
     }
 
+    const maxVoiceMinutes = 5;
+
+    // Keep MediaRecorder as a compressed backup until the stream succeeds.
+    async function openVoiceStream(stream, signal) {
+        if (!window.AudioWorkletNode || !window.WebSocket || !window.AudioContext) return null;
+        let context, socket, node, timeout, resolve, closed = false;
+        const result = new Promise(done => { resolve = done; });
+        function close(reply = null) {
+            if (closed) return;
+            closed = true;
+            clearTimeout(timeout);
+            signal.removeEventListener('abort', abort);
+            node?.port.close();
+            if (context?.state !== 'closed') context?.close().catch(() => {});
+            socket?.close();
+            resolve(reply);
+        }
+        const abort = () => close();
+        signal.addEventListener('abort', abort);
+        try {
+            context = new AudioContext({sampleRate: 16000});
+            await Promise.race([
+                Promise.all([context.resume(), context.audioWorklet.addModule('/api/voice/pcm.js')]),
+                new Promise((_, reject) => { timeout = setTimeout(reject, 2500); }),
+                result
+            ]);
+            clearTimeout(timeout);
+            if (signal.aborted || context.sampleRate !== 16000 || context.state !== 'running') return close();
+            node = new AudioWorkletNode(context, 'voice-pcm', {numberOfOutputs: 0});
+            const url = new URL('/api/voice/stream', location.href);
+            url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+            socket = new WebSocket(url);
+            const pending = [];
+            let bytes = 0;
+            const started = performance.now();
+            socket.onopen = () => {
+                for (const frame of pending) socket.send(frame);
+                pending.length = 0;
+            };
+            socket.onclose = abort;
+            socket.onmessage = event => {
+                try { close(JSON.parse(event.data)); } catch { abort(); }
+            };
+            node.port.onmessage = ({data}) => {
+                if (data === null) {
+                    clearTimeout(timeout);
+                    context.close().catch(() => {});
+                    if (socket.readyState !== WebSocket.OPEN || !bytes) return abort();
+                    socket.send('finish');
+                    return;
+                }
+                if (pending.length >= 20 || socket.bufferedAmount > 512000) return abort();
+                const remaining = maxVoiceMinutes * 60 * 32000 - bytes;
+                if (remaining <= 0) return;
+                const frame = data.byteLength > remaining ? data.slice(0, remaining) : data;
+                bytes += frame.byteLength;
+                if (socket.readyState === WebSocket.CONNECTING) pending.push(frame);
+                else if (socket.readyState === WebSocket.OPEN) socket.send(frame);
+            };
+            context.createMediaStreamSource(stream).connect(node);
+            return {
+                finish() {
+                    if (closed) return result;
+                    if (context.state !== 'running' || bytes < (performance.now() - started - 1000) * 32) {
+                        abort();
+                    } else {
+                        timeout = setTimeout(abort, 1500);
+                        node.port.postMessage('finish');
+                    }
+                    return result;
+                }
+            };
+        } catch {
+            close();
+            return null;
+        }
+    }
+
     async function microphonePCM(blob) {
         const decoder = new OfflineAudioContext(1, 1, 16000);
         const audio = await decoder.decodeAudioData(await blob.arrayBuffer());
-        const length = Math.min(audio.length, 60 * 16000);
+        const length = Math.min(audio.length, maxVoiceMinutes * 60 * 16000);
         const pcm = new DataView(new ArrayBuffer(length * 2));
         const samples = audio.getChannelData(0);
         let peak = 0;
@@ -1924,7 +2002,7 @@ const workspaceScript = `
 
         async function record() {
             const controller = new AbortController();
-            let stream, recorder, timer;
+            let stream, recorder, timer, live, reply;
             function release() {
                 if (current === recording) hideMeter();
                 clearTimeout(timer);
@@ -1939,7 +2017,8 @@ const workspaceScript = `
                 stop() {
                     if (recorder?.state !== 'recording') return cancel();
                     recording.busy = true;
-                    stopTimer = setTimeout(cancel, 110000);
+                    stopTimer = setTimeout(cancel, 7 * 60000);
+                    reply = live?.finish();
                     recorder.stop();
                     release();
                     report('Transcribing on the host…');
@@ -1955,17 +2034,30 @@ const workspaceScript = `
             try {
                 stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1}, video: false});
                 if (current !== recording) return release();
+                live = await openVoiceStream(stream, controller.signal);
+                if (current !== recording) return release();
                 recorder = new MediaRecorder(stream);
                 const chunks = [];
                 recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
                 recorder.onerror = () => {
+                    controller.abort();
                     release();
                     if (current === recording) finish('Recording failed. Try again.', true);
                 };
                 recorder.onstop = async () => {
+                    if (current === recording && !recording.busy) {
+                        controller.abort();
+                        release();
+                        return finish('Recording interrupted. Try again.', true);
+                    }
                     release();
                     if (current !== recording) return;
                     try {
+                        const streamed = await reply;
+                        if (current !== recording) return;
+                        if (streamed?.status === 200) return appendTranscript(streamed.text.trim());
+                        if (streamed?.status === 422) return appendTranscript('');
+                        if (streamed && streamed.status !== 400) throw new Error();
                         const pcm = await microphonePCM(new Blob(chunks, {type: recorder.mimeType}));
                         if (current !== recording) return;
                         if (!pcm) return appendTranscript('');
@@ -1987,8 +2079,9 @@ const workspaceScript = `
                 report('Recording… Tap the arrow to review.');
                 timer = setTimeout(() => {
                     if (current === recording) recording.stop();
-                }, 60000);
+                }, maxVoiceMinutes * 60000);
             } catch {
+                controller.abort();
                 release();
                 if (current === recording) finish('Check microphone access and try again.', true);
             }
@@ -2011,7 +2104,7 @@ const workspaceScript = `
             if (button.dataset?.local === 'true' && window.isSecureContext && navigator.mediaDevices?.getUserMedia &&
                 window.MediaRecorder && window.OfflineAudioContext) {
                 if (!localConsent) {
-                    if (!window.confirm('Send up to 60 seconds of audio to your Guaita host for local transcription? Guaita will remember your choice in this browser. You can review the text before sending.')) return;
+                    if (!window.confirm('Stream up to ' + maxVoiceMinutes + ' minutes of audio to your Guaita host as you speak for local transcription? Guaita will remember your choice in this browser. You can review the text before sending.')) return;
                     localConsent = true;
                     try {
                         window.localStorage.setItem(localConsentKey, 'yes');

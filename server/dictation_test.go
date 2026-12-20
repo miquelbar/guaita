@@ -122,17 +122,32 @@ assert.equal(input.value, 'Please check the totals.');
     };
     window.OfflineAudioContext = global.OfflineAudioContext = class {
         async decodeAudioData() {
-            return {length:8000, getChannelData: () => new Float32Array(8000).fill(0.5)};
+            // Include a late recorder frame beyond the five-minute boundary.
+            const length = 300 * 16000 + 320;
+            return {length, getChannelData: () => new Float32Array(length).fill(0.5)};
         }
     };
     global.fetch = async (url, options) => {
         assert.equal(url, '/api/voice');
-        assert.equal(options.body.byteLength, 16000);
+        assert.equal(options.body.byteLength, 9600000);
         assert.equal(new DataView(options.body).getInt16(0,true), 16383);
         uploaded++;
         return {ok:true, text: async () => 'Update the report.'};
     };
+    let autoStop;
+    const schedule = global.setTimeout;
+    global.setTimeout = (fn, delay) => {
+        if (delay === 300000) autoStop = fn;
+        return schedule(fn, delay);
+    };
+    window.confirm = () => false;
     await click();
+    assert.equal(saved.size, 0);
+    assert.equal(mic.active(), false);
+    window.confirm = () => true;
+    await click();
+    assert.equal(saved.size, 1);
+    global.setTimeout = schedule;
     assert.ok(mic.active());
     assert.ok(classes.has('is-recording'));
     now = 2100;
@@ -142,7 +157,10 @@ assert.equal(input.value, 'Please check the totals.');
     amplitude = 0.1;
     tick();
     assert.ok(parseInt(bars.at(-1).style.height) > 3);
-    click();
+    now = 299000;
+    tick();
+    assert.equal(clock.textContent, '4:59');
+    autoStop();
     assert.equal(tick, null);
     assert.equal(closed, 1);
     assert.equal(classes.size, 0);
