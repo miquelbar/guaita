@@ -103,6 +103,14 @@ func sessionPanes(bin string) (paneListOutput, error) {
 // CreateSession opens a Herdr tab with a supported agent in the selected workspace.
 // If the pane was created but the agent did not become ready, the pane ID is still returned.
 func CreateSession(kind, sourcePane string) (string, error) {
+	return CreateSessionWithMode(kind, sourcePane, "", false)
+}
+
+func CreateSessionWithMode(kind, sourcePane, mode string, confirmed bool) (string, error) {
+	flags, err := permissionArgs(kind, mode, confirmed)
+	if err != nil {
+		return "", err
+	}
 	var matched bool
 	for _, tool := range agentTools {
 		if tool.ID == kind {
@@ -172,6 +180,9 @@ func CreateSession(kind, sourcePane string) (string, error) {
 	if kind == "vibe" {
 		// Herdr does not offer a native agent-start kind for Vibe.
 		quoted := "'" + strings.ReplaceAll(executable, "'", "'\"'\"'") + "'"
+		if len(flags) > 0 {
+			quoted += " " + strings.Join(flags, " ")
+		}
 		if err := execCommand(bin, "pane", "run", id, quoted).Run(); err != nil {
 			return id, err
 		}
@@ -192,7 +203,11 @@ func CreateSession(kind, sourcePane string) (string, error) {
 		return id, errors.New("Vibe has not reported readiness")
 	}
 	name := "guaita-" + strings.ToLower(strings.ReplaceAll(id, ":", "-"))
-	err = execCommand(bin, "agent", "start", name, "--kind", kind, "--pane", id).Run()
+	args = []string{"agent", "start", name, "--kind", kind, "--pane", id}
+	if len(flags) > 0 {
+		args = append(append(args, "--"), flags...)
+	}
+	err = execCommand(bin, args...).Run()
 	return id, err
 }
 

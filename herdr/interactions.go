@@ -96,6 +96,10 @@ func SendTerminalKey(paneID, key string) error {
 	default:
 		return ErrQuestionChanged
 	}
+	return dispatchTerminalKey(paneID, key, tmuxKey)
+}
+
+func dispatchTerminalKey(paneID, key, tmuxKey string) error {
 	activePaneMu.RLock()
 	meta, ok := knownPanes[paneID]
 	activePaneMu.RUnlock()

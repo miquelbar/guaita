@@ -378,6 +378,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/panes/create", s.HandleCreatePane)
 	mux.HandleFunc("/api/panes/close", s.HandleClosePane)
 	mux.HandleFunc("/api/agents", s.HandleAgentTools)
+	mux.HandleFunc("/api/panes/permissions", s.handlePermissions)
 	return securityHeadersMiddleware(s.hostValidationMiddleware(mux))
 }
 
@@ -857,28 +858,29 @@ func (s *Server) HandleIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 type wsPayload struct {
-	Files         map[string]projectFile  `json:"files,omitempty"`
-	Output        string                  `json:"output"`
-	Waiting       bool                    `json:"waiting"`
-	PromptType    string                  `json:"prompt_type,omitempty"`
-	PromptText    string                  `json:"prompt_text,omitempty"`
-	PromptOptions []herdr.PromptOption    `json:"prompt_options,omitempty"`
-	QuestionID    string                  `json:"question_id,omitempty"`
-	Interaction   *interactionSnapshot    `json:"interaction,omitempty"`
-	CodexActivity bool                    `json:"codex_activity,omitempty"`
-	Conversation  string                  `json:"conversation_capture,omitempty"`
-	Activity      *herdr.ActivitySnapshot `json:"activity,omitempty"`
-	PaneID        string                  `json:"pane_id,omitempty"`
-	SelectedPane  string                  `json:"selected_pane,omitempty"`
-	Panes         []herdr.PaneSummary     `json:"panes,omitempty"`
-	AgentState    string                  `json:"agent_state,omitempty"`
-	Title         string                  `json:"title,omitempty"`
-	HerdrOnline   bool                    `json:"herdr_online"`
-	Clients       []ClientInfo            `json:"clients,omitempty"`
-	AuditLog      []AuditEntry            `json:"audit_log,omitempty"`
-	BannedIPs     []string                `json:"banned_ips,omitempty"`
-	PairingURL    string                  `json:"pairing_url,omitempty"`
-	QRBase64      string                  `json:"qr_base64,omitempty"`
+	Permissions   *herdr.PermissionControl `json:"permissions,omitempty"`
+	Files         map[string]projectFile   `json:"files,omitempty"`
+	Output        string                   `json:"output"`
+	Waiting       bool                     `json:"waiting"`
+	PromptType    string                   `json:"prompt_type,omitempty"`
+	PromptText    string                   `json:"prompt_text,omitempty"`
+	PromptOptions []herdr.PromptOption     `json:"prompt_options,omitempty"`
+	QuestionID    string                   `json:"question_id,omitempty"`
+	Interaction   *interactionSnapshot     `json:"interaction,omitempty"`
+	CodexActivity bool                     `json:"codex_activity,omitempty"`
+	Conversation  string                   `json:"conversation_capture,omitempty"`
+	Activity      *herdr.ActivitySnapshot  `json:"activity,omitempty"`
+	PaneID        string                   `json:"pane_id,omitempty"`
+	SelectedPane  string                   `json:"selected_pane,omitempty"`
+	Panes         []herdr.PaneSummary      `json:"panes,omitempty"`
+	AgentState    string                   `json:"agent_state,omitempty"`
+	Title         string                   `json:"title,omitempty"`
+	HerdrOnline   bool                     `json:"herdr_online"`
+	Clients       []ClientInfo             `json:"clients,omitempty"`
+	AuditLog      []AuditEntry             `json:"audit_log,omitempty"`
+	BannedIPs     []string                 `json:"banned_ips,omitempty"`
+	PairingURL    string                   `json:"pairing_url,omitempty"`
+	QRBase64      string                   `json:"qr_base64,omitempty"`
 }
 
 func (s *Server) readStatus() (herdr.AgentStatus, []herdr.AgentStatus, string, error) {
@@ -1202,6 +1204,7 @@ func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsP
 		questionID = interaction.ID
 	}
 	return wsPayload{
+		Permissions:   herdr.SessionPermissions(status),
 		Files:         projectFiles(status.WorkingDir, activity),
 		Output:        status.Output,
 		Waiting:       status.Waiting,
@@ -1622,7 +1625,35 @@ func (s *Server) HandleAgentTools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(herdr.AvailableAgentTools())
+	type agentOption struct {
+		herdr.AgentTool
+		Modes []herdr.PermissionMode `json:"modes,omitempty"`
+	}
+	options := []agentOption{}
+	for _, tool := range herdr.AvailableAgentTools() {
+		options = append(options, agentOption{tool, herdr.ModesForAgent(tool.ID)})
+	}
+	_ = json.NewEncoder(w).Encode(options)
+}
+
+func (s *Server) handlePermissions(w http.ResponseWriter, r *http.Request) {
+	if !s.readSessionForm(w, r) {
+		return
+	}
+	s.promptMu.Lock()
+	defer s.promptMu.Unlock()
+	status, _, _, err := s.pollStatusLocked()
+	if err != nil || status.PaneID == "" || status.PaneID != r.PostForm.Get("pane_id") || s.prompts[status.PaneID].unavailable || s.isNativeRequest(status.NativeSession) {
+		http.Error(w, "Session changed", 409)
+		return
+	}
+	action := r.PostForm.Get("action")
+	if err := herdr.ChangePermissions(status, r.PostForm.Get("version"), action); err != nil {
+		http.Error(w, "Check the current agent screen before trying again.", 409)
+		return
+	}
+	s.RecordAudit(s.effectiveRemoteIP(r), "SESSION_PERMISSIONS", status.PaneID+" "+action)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // HandleCreatePane starts a new agent session and selects its pane.
@@ -1630,7 +1661,7 @@ func (s *Server) HandleCreatePane(w http.ResponseWriter, r *http.Request) {
 	if !s.readSessionForm(w, r) {
 		return
 	}
-	paneID, err := herdr.CreateSession(r.PostForm.Get("agent"), r.PostForm.Get("pane_id"))
+	paneID, err := herdr.CreateSessionWithMode(r.PostForm.Get("agent"), r.PostForm.Get("pane_id"), r.PostForm.Get("mode"), r.PostForm.Get("confirmed") == "1")
 	switch {
 	case errors.Is(err, herdr.ErrAgentKind):
 		http.Error(w, "Unsupported agent", http.StatusBadRequest)

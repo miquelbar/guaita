@@ -25,12 +25,31 @@ const conversationStatusHTML = `<div class="conversation-empty" data-state="conn
 const sessionsIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 4v16M13 9h4m-4 6h4"/></svg>`
 const activityIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l1.2-3.2a7.5 7.5 0 1 1 13.8-4.3Z"/><path d="M9 10h7m-7 4h4"/></svg>`
 const terminalIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="3"/><path d="m7.5 9 3 3-3 3m5.5 0h3.5"/></svg>`
+const permissionButton = `<button class="session-icon-button permission-toggle" type="button" aria-label="Session settings" title="Session settings" aria-haspopup="dialog" disabled>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>
+</button>
+<dialog class="permission-dialog" aria-labelledby="permission-heading">
+    <div class="permission-head"><h2 id="permission-heading">Session settings</h2>
+        <button type="button" class="session-icon-button permission-close" aria-label="Close settings" autofocus><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+    </div>
+    <p class="permission-source"></p>
+    <h3>Permissions</h3>
+    <p class="permission-help"></p>
+    <pre class="permission-screen" hidden tabindex="0" aria-label="Agent controls"></pre>
+    <div class="permission-actions"></div>
+    <p class="permission-result" role="status"></p>
+</dialog>`
+
 const sessionControls = `
 <form class="session-create">
     <select name="agent" aria-label="Agent for new session" disabled>
         <option value="">Loading agents…</option>
     </select>
     <button type="submit" disabled>New session</button>
+    <label class="launch-mode" hidden>Permissions
+        <select name="mode" aria-describedby="launch-help"></select>
+    </label>
+    <small id="launch-help" hidden></small>
 </form>
 <p class="session-operation-status" role="status"></p>`
 
@@ -131,7 +150,40 @@ const workspaceCSS = `
             gap: 6px;
             align-items: center;
         }
-        .session-create { padding-inline: 8px; }
+        .session-create { padding:0 8px 10px; flex-wrap:wrap; }
+        .launch-mode:not([hidden]) { display:flex; gap:8px; align-items:center; width:100%%; font-size:0.8rem; }
+        #launch-help { width:100%%; color:var(--text-dim); line-height:1.4; font-size:0.75rem; }
+        #launch-help[data-risk="true"] { color:#fbbf24; }
+        .permission-dialog {
+            box-sizing:border-box; width:min(430px, calc(100vw - 24px)); max-height:88dvh;
+            margin:auto; padding:16px 20px 20px; overflow:auto; overscroll-behavior:contain;
+            color:var(--text); background:var(--surface); border:1px solid var(--surface-border);
+            border-radius:16px; text-align:left; font:inherit; white-space:normal;
+            box-shadow:0 12px 40px rgba(0,0,0,0.35);
+        }
+        .permission-dialog::backdrop { background:rgba(2,6,16,0.68); }
+        .permission-head { display:flex; justify-content:space-between; align-items:center; }
+        .permission-head h2, .permission-dialog h3 { font-weight:600; line-height:1.3; margin:0; color:var(--text); }
+        .permission-head h2 { font-size:1.1rem; }
+        .permission-dialog h3 { font-size:0.94rem; border-top:1px solid var(--surface-border); padding-top:16px; margin:16px 0 5px; }
+        .permission-dialog p { margin:0; font-size:0.85rem; line-height:1.5; color:var(--text-dim); overflow-wrap:anywhere; }
+        .permission-screen { margin:14px 0 0; padding:10px; white-space:pre-wrap; overflow-wrap:anywhere; overflow:auto; max-height:25dvh; font:0.78rem/1.5 monospace; background:var(--bg); border-radius:8px; }
+        .permission-actions { display:grid; gap:8px; margin-top:16px; }
+        .permission-actions button {
+            cursor:pointer; padding:10px 12px; min-height:44px; font:inherit; font-size:0.9rem;
+            color:var(--text); background:var(--bg); border:1px solid var(--surface-border); border-radius:9px;
+        }
+        .permission-actions button:hover, .permission-actions .primary { border-color:var(--accent); color:var(--accent); }
+        .permission-actions button:disabled { opacity:0.6; cursor:default; }
+        .permission-actions .mode-option { text-align:left; font-weight:600; }
+        .mode-option small { display:block; margin-top:4px; font-weight:400; line-height:1.4; color:var(--text-dim); }
+        .permission-actions .current-mode { color:var(--success); border-color:var(--success); }
+        .permission-result:not(:empty) { margin-top:12px; }
+        .permission-result[data-error="true"] { color:#fca5a5; }
+        @media(max-width:520px) {
+            .permission-dialog { margin:auto auto 8px; padding-bottom:max(18px,env(safe-area-inset-bottom)); }
+            .mobile-version { display:none; }
+        }
         .session-create select, .session-create button {
             min-height: 38px;
             min-width: 0;
@@ -2191,6 +2243,24 @@ const workspaceScript = `
         const agent = createForm.elements.namedItem('agent');
         const createButton = createForm.querySelector('button');
         const operationFeedback = panel.querySelector('.session-operation-status');
+        const launchMode = createForm.elements.namedItem('mode');
+        const launchHelp = createForm.querySelector('small');
+        let tools = [];
+        function describeMode() {
+            const option = tools.find(t => t.id === agent.value)?.modes?.find(mode => mode.id === launchMode.value);
+            launchHelp.hidden = !option;
+            launchHelp.textContent = option?.detail || '';
+            launchHelp.dataset.risk = String(Boolean(option?.risk));
+            return option;
+        }
+        function resetModes() {
+            const modes = tools.find(t => t.id === agent.value)?.modes || [];
+            launchMode.closest('label').hidden = !modes.length;
+            launchMode.replaceChildren(new Option('Agent default', ''), ...modes.map(m => new Option(m.name, m.id)));
+            describeMode();
+        }
+        agent.addEventListener('change', resetModes);
+        launchMode.addEventListener('change', describeMode);
         let changingSessions = false;
         let loadingAgents = false;
         let herdrAvailable = false;
@@ -2211,6 +2281,152 @@ const workspaceScript = `
         let latestMessages;
         let sessionID = '';
         const dictation = createDictation(form.querySelector('.session-mic'), input, report, updateSendButton);
+
+        const settingsButton = document.querySelector('.permission-toggle');
+        const settings = document.querySelector('.permission-dialog');
+        const permissionActions = settings.querySelector('.permission-actions');
+        const permissionHelp = settings.querySelector('.permission-help');
+        const permissionResult = settings.querySelector('.permission-result');
+        const permissionScreen = settings.querySelector('.permission-screen');
+        let livePane, liveData, settingsTarget, renderedVersion, pendingPermission;
+        const agentNames = {codex:'Codex', agy:'Antigravity', claude:'Claude Code', vibe:'Vibe', opencode:'OpenCode', kimi:'Kimi'};
+        const modeDescriptions = {
+            'Ask for approval':'Ask before network use and edits outside the workspace.',
+            'Approve for me':'Automatically review actions and ask about risky ones.',
+            'Full Access':'Allow edits outside the workspace and internet access without asking.',
+            'Read Only':'Ask before edits and internet access.'
+        };
+        function updatePermissions(data, pane) {
+            liveData = data;
+            livePane = pane;
+            if (!settings.open) return;
+            if (settingsTarget !== JSON.stringify([active, sessionID, pane?.agent])) return settings.close();
+            renderPermissions();
+        }
+        function permissionButton(label, action, cls = '') {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = cls;
+            button.textContent = label;
+            button.dataset.permission = action;
+            permissionActions.append(button);
+            return button;
+        }
+        function renderPermissions() {
+            const control = liveData?.permissions;
+            const kind = livePane?.agent;
+            const name = agentNames[kind] || kind || 'Terminal';
+            settings.querySelector('.permission-source').textContent = [...new Set([name, livePane?.title, active].filter(Boolean))].join(' · ');
+            const signature = JSON.stringify([control, liveData?.waiting, livePane?.agent_state]);
+            if (renderedVersion === signature) return;
+            renderedVersion = signature;
+            const hadFocus = permissionActions.contains(document.activeElement);
+            permissionActions.replaceChildren();
+            permissionScreen.hidden = true;
+            if (['select','picker','toggle'].includes(control?.action)) permissionResult.textContent = '';
+            if (control?.action === 'select') {
+                permissionHelp.textContent = 'Choose a mode for this Codex session.';
+                control.choices.forEach((choice, index) => {
+                    const current = choice.includes('(current)');
+                    const title = choice.replace(/\s*\(current\)/, '');
+                    const button = permissionButton(title + (current ? ' · Current' : ''), index + 1, 'mode-option' + (current ? ' current-mode' : ''));
+                    const detail = document.createElement('small');
+                    detail.textContent = modeDescriptions[title] || '';
+                    button.append(detail);
+                });
+                permissionButton('Back', 'esc');
+            } else if (control?.action === 'toggle') {
+                permissionHelp.textContent = control.choices[0].startsWith('Enable') ?
+                    'OpenCode currently asks for approval. Auto-approve allows every request unless explicitly denied.' :
+                    'OpenCode currently approves requests automatically. Disable this to restore prompts.';
+                permissionButton(control.choices[0], 'enter', 'primary');
+                permissionButton('Back', 'esc');
+            } else if (control?.action === 'cycle' || control?.action === 'picker') {
+                const cycle = control.action === 'cycle';
+                permissionHelp.textContent = cycle ?
+                    'Each tap sends Shift + Tab once. Check the mode shown by ' + name + ' after each change.' :
+                    'Review the highlighted option in ' + name + ' before applying it.';
+                const lines = terminalLines(liveData.output).map(line => line.trim()).filter(Boolean);
+                const start = lines.findLastIndex(line => /Select permission mode|^Commands$/i.test(line));
+                const visible = lines.slice(cycle ? -5 : start < 0 ? -16 : start);
+                permissionScreen.textContent = visible.filter(line => !/^[─━▁]+$/.test(line)).map(line => line.replace(/\s+/g,' ')).join('\n');
+                permissionScreen.hidden = false;
+                if (cycle) permissionButton('Next permission mode', 'cycle', 'primary');
+                else {
+                    permissionButton('↑ Previous', 'up');
+                    permissionButton('↓ Next', 'down');
+                    permissionButton('Apply highlighted option', 'enter', 'primary');
+                    permissionButton('Back', 'esc');
+                }
+            } else if (control) {
+                permissionHelp.textContent = control.action === 'palette' ?
+                    'Find the auto-approve toggle in the OpenCode command palette.' :
+                    'Review the available modes and current selection in ' + name + '.';
+                permissionButton(control.action === 'palette' ? 'Find auto-approve' : 'Open ' + name + ' permissions', control.action, 'primary');
+            } else {
+                permissionHelp.textContent = livePane?.agent_state === 'working' ? 'Wait for this turn to finish before changing permissions.' :
+                    liveData?.waiting ? 'Resolve the current prompt before changing permissions.' :
+                    'No permission control detected. Check the agent prompt and any unsent text in Terminal.';
+            }
+            permissionButton('View terminal', 'terminal');
+            if (hadFocus) permissionActions.querySelector('button')?.focus({preventScroll:true});
+        }
+        settingsButton.addEventListener('click', () => {
+            if (!active || !connected) return;
+            settingsTarget = JSON.stringify([active, sessionID, livePane?.agent]);
+            renderedVersion = '';
+            permissionResult.textContent = '';
+            renderPermissions();
+            settings.showModal();
+        });
+        function dismissPermissions() {
+            const back = permissionActions.querySelector('[data-permission="esc"]');
+            if (back && !pendingPermission) back.click();
+            else settings.close();
+        }
+        settings.querySelector('.permission-close').addEventListener('click', dismissPermissions);
+        settings.addEventListener('cancel', event => { event.preventDefault(); dismissPermissions(); });
+        permissionActions.addEventListener('click', async event => {
+            const button = event.target.closest('[data-permission]');
+            if (!button || pendingPermission) return;
+            const action = button.dataset.permission;
+            if (action === 'terminal') {
+                settings.close();
+                document.querySelector('[data-view="terminal"], [data-admin-view="term"]').click();
+                return;
+            }
+            const control = liveData.permissions;
+            if (!connected || !control) return;
+            if (button.textContent.startsWith('Enable auto-approve') && !window.confirm('Allow all requests except explicitly denied actions in OpenCode?')) return;
+            if (button.textContent.startsWith('Full Access') && !window.confirm('Allow Codex to edit outside this workspace and use the internet without approval?')) return;
+            const target = settingsTarget;
+            pendingPermission = true;
+            for (const item of permissionActions.children) item.disabled = true;
+            permissionResult.dataset.error = 'false';
+            permissionResult.textContent = 'Waiting for the agent…';
+            try {
+                const response = await fetch('/api/panes/permissions', {method:'POST',
+                    body:new URLSearchParams({pane_id:active, version:control.version, action})});
+                if (target !== settingsTarget) return;
+                if (!response.ok) throw new Error();
+                permissionResult.textContent = action === 'cycle' ? 'Shortcut sent. Check the agent status above.' :
+                    (action === 'open' || action === 'palette') && liveData.permissions?.version === control.version ? 'Check Terminal if the menu does not appear.' : '';
+                if (['select','picker','toggle'].includes(control.action) && !['up','down'].includes(action)) {
+                    settings.close();
+                    if (button.textContent.startsWith('Full Access')) document.querySelector('[data-view="terminal"], [data-admin-view="term"]').click();
+                    report(action === 'esc' ? '' : 'Selection sent. Check Terminal for any further confirmation.');
+                }
+            } catch {
+                if (target === settingsTarget) {
+                    permissionResult.dataset.error = 'true';
+                    permissionResult.textContent = 'The agent screen changed or was unavailable. Check Terminal before trying again.';
+                }
+            } finally {
+                pendingPermission = false;
+                for (const item of permissionActions.children) item.disabled = false;
+            }
+        });
+
 
         function report(message, error = false) {
             status.textContent = message;
@@ -2246,6 +2462,7 @@ const workspaceScript = `
         function updateSendButton() {
             const draft = drafts.get(active);
             restoreButton.hidden = Boolean(draft) || !draftsToReview.has(active) || pendingSelection !== null || changingSessions;
+            settingsButton.disabled = !connected || !active || sending || changingSessions || pendingSelection !== null || dictation.active();
             const recording = dictation.update(JSON.stringify([active, sessionID, activeQuestion]),
                 connected && active && !sending && !changingSessions && pendingSelection === null &&
                 (!activeQuestion || acceptsQuestionReply) && !draftContextChanged(draft));
@@ -2255,7 +2472,7 @@ const workspaceScript = `
             sendButton.textContent = sendingDraftPane && sendingDraftPane === active ? 'Sending…' : 'Send';
             sendButton.disabled = recording || !connected || !active || (Boolean(activeQuestion) && !acceptsQuestionReply) || pendingSelection !== null ||
                 sending || changingSessions || !input.value.trim() || needsReview(draft) || draftContextChanged(draft);
-            agent.disabled = createButton.disabled = !connected || !herdrAvailable || !agent.value ||
+            launchMode.disabled = agent.disabled = createButton.disabled = !connected || !herdrAvailable || !agent.value ||
                 loadingAgents || changingSessions || pendingSelection !== null;
             for (const close of list.querySelectorAll('.session-close')) {
                 close.disabled = !connected || changingSessions || pendingSelection !== null;
@@ -2391,11 +2608,12 @@ const workspaceScript = `
             try {
                 const response = await fetch('/api/agents');
                 if (!response.ok) throw new Error('Agent discovery failed');
-                const tools = await response.json();
+                tools = await response.json();
                 const previous = agent.value;
                 agent.replaceChildren(...tools.map(tool => new Option(tool.name, tool.id)));
                 if (!tools.length) agent.appendChild(new Option('No supported agents installed', ''));
                 if (tools.some(tool => tool.id === previous)) agent.value = previous;
+                resetModes();
             } catch {
                 if (!agent.value) agent.replaceChildren(new Option('Could not load agents', ''));
             } finally {
@@ -2418,12 +2636,14 @@ const workspaceScript = `
                 if (creating && response.status === 422) {
                     reportOperation('That agent is no longer installed.', true);
                     agent.selectedOptions[0]?.remove();
+                    resetModes();
                     if (!agent.options.length) agent.appendChild(new Option('No supported agents installed', ''));
                     return;
                 }
                 if (!response.ok) throw new Error('Session operation failed');
                 if (creating) {
                     const result = await response.json();
+                    resetModes();
                     if (result.ready) {
                         reportOperation('');
                         setOpen(false);
@@ -2450,7 +2670,9 @@ const workspaceScript = `
         createForm.addEventListener('submit', event => {
             event.preventDefault();
             if (herdrAvailable && agent.value && !loadingAgents) {
-                changeSessions('create', { agent: agent.value, pane_id: sourcePane });
+                const option = describeMode();
+                if (option?.risk && !window.confirm(option.name + ' for this new session? ' + option.detail)) return;
+                changeSessions('create', { agent: agent.value, pane_id: sourcePane, mode: option?.id || '', confirmed: option?.risk ? '1' : '0' });
             }
         });
         list.addEventListener('click', async event => {
@@ -2634,6 +2856,7 @@ const workspaceScript = `
             send,
             disconnect() {
                 connected = false;
+                settings.close();
                 updateSendButton();
             },
             update(data) {
@@ -2673,6 +2896,7 @@ const workspaceScript = `
                 }
                 const panes = data.panes || [];
                 const activeSession = panes.find(pane => pane.pane_id === active);
+                updatePermissions(data,activeSession);
                 confirmsSubmission = Boolean(data.codex_activity && activeSession?.backend === 'herdr');
                 confirmReviewedDraft();
                 if (!sending && draftContextChanged(drafts.get(active))) report(staleDraft, true);

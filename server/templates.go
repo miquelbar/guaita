@@ -400,6 +400,7 @@ const mobileTemplate = `<!DOCTYPE html>
             <span id="appVersion" class="mobile-version" title="Guaita version">%s</span>
         </div>
         <div class="session-toolbar" role="group" aria-label="Session views">
+            ` + permissionButton + `
             <!-- request-inbox-link -->
             <button type="button" id="tabChat" aria-pressed="true" class="session-icon-button" aria-label="Activity" title="Activity" data-view="chat">` + activityIcon + `</button>
             <button type="button" id="tabTerminal" aria-pressed="false" class="session-icon-button" aria-label="Terminal" title="Terminal" data-view="terminal">` + terminalIcon + `</button>
@@ -1350,6 +1351,7 @@ const adminTemplate = `<!DOCTYPE html>
                         <div id="adminPaneTitle" class="active-session-name">Agent output</div>
                     </div>
                     <div class="session-toolbar" role="group" aria-label="Session views">
+                        ` + permissionButton + `
                         <button type="button" id="btnAdminChat" aria-pressed="true" class="session-icon-button" aria-label="Activity" title="Activity" data-admin-view="chat">` + activityIcon + `</button>
                         <button type="button" id="btnAdminTerm" aria-pressed="false" class="session-icon-button" aria-label="Terminal" title="Terminal" data-admin-view="term">` + terminalIcon + `</button>
                     </div>

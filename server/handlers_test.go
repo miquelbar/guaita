@@ -1046,3 +1046,31 @@ func TestCompletedTurnsHandlesLegacyAndIgnoresSessionReplacement(t *testing.T) {
 		t.Fatal("a replaced session must not notify for an old completion")
 	}
 }
+
+func TestSessionPermissionsRequireCurrentAuthorizedPane(t *testing.T) {
+	srv := New(Config{})
+	srv.statusProvider = func() (herdr.AgentStatus, error) {
+		return herdr.AgentStatus{PaneID: "w1:p1", TerminalID: "t1", Output: "Plan mode", Panes: []herdr.PaneSummary{{PaneID: "w1:p1", Agent: "agy", Backend: "herdr"}}}, nil
+	}
+	handler := srv.Routes()
+	for _, tc := range []struct {
+		method, addr, origin, pane string
+		code                       int
+	}{
+		{"GET", "127.0.0.1:8085", "", "w1:p1", 405},
+		{"POST", "192.0.2.7:8085", "", "w1:p1", 401},
+		{"POST", "127.0.0.1:8085", "https://example.invalid", "w1:p1", 403},
+		{"POST", "127.0.0.1:8085", "", "w1:p2", 409},
+		{"POST", "127.0.0.1:8085", "", "w1:p1", 409},
+	} {
+		req := httptest.NewRequest(tc.method, "http://localhost:8085/api/panes/permissions", strings.NewReader("version=stale&action=cycle&pane_id="+tc.pane))
+		req.RemoteAddr = tc.addr
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", tc.origin)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != tc.code {
+			t.Fatalf("expected %d, got %d", tc.code, w.Code)
+		}
+	}
+}

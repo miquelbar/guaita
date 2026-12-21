@@ -34,6 +34,15 @@
 
 Open **Sessions** to start an installed agent such as OpenCode, Vibe, Codex, Claude Code, or Hermes, or close an existing Herdr pane. New sessions use the selected workspace and working directory when available. In Activity, press **Enter** to add a line and **Send** or **Ctrl/Cmd + Enter** to submit the draft. Multiline sending works with Herdr agents and recognized tmux agents that enable bracketed paste.
 
+Choose **Permissions** under **Sessions** before starting an agent. The choice applies to that launch and resets to **Agent default** for the next one. Use **Session settings** in the toolbar for an open session. Finish any pending prompt first. Guaita uses the native controls and does not change global configuration or answer future prompts on your behalf. Account policies and installed versions can limit available modes.
+
+| Agent | Control in the open session |
+| --- | --- |
+| Codex | Open the native permissions menu and select a reported mode, including **Approve for me** when available. |
+| Antigravity, Claude Code, Vibe | Cycle one mode at a time with **Next permission mode** and check the agent status. |
+| Kimi | Open the permission picker and navigate its options. |
+| OpenCode | Find the auto-approve toggle in the command palette and confirm the change. |
+
 Activity reads the selected agent's native transcript locally when its integration reports the session. Otherwise it keeps the conversation composer available and shows recent terminal output in Activity. Recognized questions and approvals appear in Activity with the controls Guaita can verify. **Terminal** provides raw output and manual key controls for prompts that need review. Native transcripts with attachment support can show embedded PNG, JPEG, or GIF images. OpenCode history requires `sqlite3` on the Guaita host.
 
 ### Project files in replies
