@@ -165,6 +165,7 @@ assert.equal(input.value, 'Please check the totals.');
     assert.equal(closed, 1);
     assert.equal(classes.size, 0);
     await stopped;
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(uploaded, 1);
     assert.ok(released);
     assert.equal(input.value, 'Please check the totals. Update the report.');
@@ -202,7 +203,74 @@ assert.equal(input.value, 'Please check the totals.');
     await click();
     restricted.update('end', false);
     assert.equal(prompts, 2);
-})().catch(error => { console.error(error); process.exitCode = 1; });
+    // Keep a selected file and an existing draft while the recorder delays its stop event.
+    const element = () => ({
+        children: [], append(...items) { this.children.push(...items); },
+        replaceChildren() { this.children = []; }, prepend() {}, setAttribute() {}
+    });
+    document.createElement = element;
+    const picker = {}, attach = {};
+    const files = createAttachments({
+        querySelector: selector => selector === '.session-attach' ? attach : picker,
+        before() {}
+    }, {addEventListener() {}}, () => {}, () => {});
+    const voice = createDictation(button, input, text => feedback = text, refresh);
+    function refresh() { files.update('session', !voice.update('pane', true)); }
+    refresh();
+    picker.click = () => {};
+    attach.onclick();
+    picker.files = [{name:'example.txt',size:10}];
+    picker.onchange();
+    assert.ok(files.ready());
+    let reply, lateStop;
+    openVoiceStream = async () => ({finish: () => new Promise(resolve => { reply = resolve; })});
+    MediaRecorder.prototype.stop = function() {
+        this.state = 'inactive';
+        lateStop = this.onstop;
+    };
+    await click();
+    click();
+    reply({status:200, text:'Check the file.'});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(voice.active(), false, 'stream result must not wait for recorder stop');
+    assert.ok(input.value.endsWith('Update the report. Check the file.'));
+    assert.ok(files.ready());
+    lateStop();
+    await click();
+    click();
+    assert.equal(button.disabled, false);
+    assert.equal(button['aria-label'], 'Cancel transcription');
+    click();
+    assert.equal(voice.active(), false);
+    assert.ok(files.ready());
+    await click();
+    reply({status:200, text:'Discard this.'});
+    lateStop();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(voice.active());
+    assert.ok(!input.value.includes('Discard'));
+    click();
+    reply({status:200, text:'Try again.'});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(input.value.endsWith('Check the file. Try again.'));
+    let expire;
+    global.setTimeout = (fn, delay) => {
+        if (delay === 5000) { expire = fn; return; }
+        return schedule(fn, delay);
+    };
+    await click();
+    click();
+    reply(null);
+    await new Promise(resolve => setImmediate(resolve));
+    expire();
+    await new Promise(resolve => setImmediate(resolve));
+    global.setTimeout = schedule;
+    assert.equal(voice.active(), false);
+    assert.ok(files.ready());
+    assert.match(feedback, /Try again/);
+    assert.equal(uploaded, 1);
+
+})().catch(error => { console.error(error); process.exit(1); });
 
 `
 	command := exec.Command(node, "-")

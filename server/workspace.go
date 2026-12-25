@@ -7,7 +7,8 @@ const dictationButtonHTML = `<span class="voice-meter">
 <button type="button" class="session-mic" data-local="%t" aria-label="Dictate message" aria-pressed="false" title="Dictate message" disabled>
     <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
         <g><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M9 22h6"/></g>
-        <path d="M3 3.5 22 12 3 20.5 5 13.2 15 12 5 10.8Z" fill="currentColor" stroke="none"/>
+        <path class="cancel-transcription" d="M6 6l12 12M18 6 6 18"/>
+        <path class="finish-recording" d="M3 3.5 22 12 3 20.5 5 13.2 15 12 5 10.8Z" fill="currentColor" stroke="none"/>
     </svg>
 </button>`
 
@@ -697,6 +698,7 @@ const workspaceCSS = `
             cursor: pointer;
         }
         .session-mic[aria-pressed="true"] { color: #052e25; background: #34d399; border-radius: 50%%; }
+        .session-mic:not([data-busy]) .cancel-transcription, .session-mic[data-busy] .finish-recording,
         .session-mic[aria-pressed="false"] svg > path, .session-mic[aria-pressed="true"] g { display: none; }
         .session-mic:focus-visible { outline: 2px solid var(--accent); }
         .session-mic:disabled { opacity: 0.5; cursor: default; }
@@ -2083,6 +2085,7 @@ const workspaceScript = attachmentScript + `
             hideMeter();
             clearTimeout(stopTimer);
             stopTimer = undefined;
+            if (button.dataset) delete button.dataset.busy;
             button.setAttribute('aria-pressed', 'false');
             button.setAttribute('aria-label', 'Dictate message');
             button.title = 'Dictate message';
@@ -2106,7 +2109,9 @@ const workspaceScript = attachmentScript + `
 
         async function record() {
             const controller = new AbortController();
-            let stream, recorder, timer, live, reply;
+            let stream, recorder, timer, live, resolveBackup;
+            const chunks = [];
+            const backup = new Promise(resolve => { resolveBackup = resolve; });
             function release() {
                 if (current === recording) hideMeter();
                 clearTimeout(timer);
@@ -2116,19 +2121,53 @@ const workspaceScript = attachmentScript + `
                 local: true,
                 abort() {
                     controller.abort();
+                    resolveBackup(false);
                     release();
                 },
                 stop() {
                     if (recorder?.state !== 'recording') return cancel();
                     recording.busy = true;
                     stopTimer = setTimeout(cancel, 7 * 60000);
-                    reply = live?.finish();
+                    button.dataset.busy = 'true';
+                    button.title = 'Cancel transcription';
+                    button.setAttribute('aria-label', button.title);
+                    const reply = live?.finish();
                     recorder.stop();
                     release();
                     report('Transcribing on the host…');
                     refresh();
+                    transcribe(reply);
                 }
             };
+            async function transcribe(reply) {
+                try {
+                    const streamed = await reply;
+                    if (current !== recording) return;
+                    if (streamed?.status === 200) return appendTranscript(streamed.text.trim());
+                    if (streamed?.status === 422) return appendTranscript('');
+                    if (streamed && streamed.status !== 400) throw new Error();
+                    // Only the fallback upload needs the recorder's final data.
+                    const deadline = setTimeout(() => resolveBackup(false), 5000);
+                    const ready = await backup;
+                    clearTimeout(deadline);
+                    if (!ready) throw new Error();
+                    if (current !== recording) return;
+                    const pcm = await microphonePCM(new Blob(chunks, {type: recorder.mimeType}));
+                    if (current !== recording) return;
+                    if (!pcm) return appendTranscript('');
+                    const response = await fetch('/api/voice', {
+                        method: 'POST', body: pcm, signal: controller.signal,
+                        headers: {'Content-Type': 'application/octet-stream'}
+                    });
+                    const text = await response.text();
+                    if (current !== recording) return;
+                    if (response.status === 422) return appendTranscript('');
+                    if (!response.ok) throw new Error();
+                    appendTranscript(text.trim());
+                } catch {
+                    if (current === recording) finish('Could not transcribe the recording. Try again.', true);
+                }
+            }
             current = recording;
             report('Requesting microphone access…');
             button.setAttribute('aria-pressed', 'true');
@@ -2141,14 +2180,13 @@ const workspaceScript = attachmentScript + `
                 live = await openVoiceStream(stream, controller.signal);
                 if (current !== recording) return release();
                 recorder = new MediaRecorder(stream);
-                const chunks = [];
                 recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
                 recorder.onerror = () => {
                     controller.abort();
                     release();
                     if (current === recording) finish('Recording failed. Try again.', true);
                 };
-                recorder.onstop = async () => {
+                recorder.onstop = () => {
                     if (current === recording && !recording.busy) {
                         controller.abort();
                         release();
@@ -2156,27 +2194,7 @@ const workspaceScript = attachmentScript + `
                     }
                     release();
                     if (current !== recording) return;
-                    try {
-                        const streamed = await reply;
-                        if (current !== recording) return;
-                        if (streamed?.status === 200) return appendTranscript(streamed.text.trim());
-                        if (streamed?.status === 422) return appendTranscript('');
-                        if (streamed && streamed.status !== 400) throw new Error();
-                        const pcm = await microphonePCM(new Blob(chunks, {type: recorder.mimeType}));
-                        if (current !== recording) return;
-                        if (!pcm) return appendTranscript('');
-                        const response = await fetch('/api/voice', {
-                            method: 'POST', body: pcm, signal: controller.signal,
-                            headers: {'Content-Type': 'application/octet-stream'}
-                        });
-                        const text = await response.text();
-                        if (current !== recording) return;
-                        if (response.status === 422) return appendTranscript('');
-                        if (!response.ok) throw new Error();
-                        appendTranscript(text.trim());
-                    } catch {
-                        if (current === recording) finish('Could not transcribe the recording. Try again.', true);
-                    }
+                    resolveBackup(true);
                 };
                 recorder.start();
                 stopMeter = startVoiceMeter(input.form, stream);
@@ -2193,6 +2211,7 @@ const workspaceScript = attachmentScript + `
 
         button.addEventListener('click', () => {
             if (current) {
+                if (current.busy) return cancel();
                 if (current.local) return current.stop();
                 stopTimer = setTimeout(cancel, 5000);
                 button.disabled = true;
@@ -2270,7 +2289,7 @@ const workspaceScript = attachmentScript + `
             update(next, enabled) {
                 if (current && (!enabled || next !== target)) cancel();
                 target = next;
-                button.disabled = !enabled || stopTimer !== undefined || Boolean(current?.busy);
+                button.disabled = !enabled || (stopTimer !== undefined && !current?.busy);
                 return Boolean(current);
             },
             active: () => Boolean(current)

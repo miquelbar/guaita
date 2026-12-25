@@ -124,7 +124,7 @@ command = "guaita activity-vibe"
 
 ### Voice messages
 
-Open Guaita over trusted HTTPS on your phone or use localhost on the host. Tap the microphone, grant access, speak and tap the green arrow. Local recording stops automatically after five minutes. Guaita remembers approval for local transcription in this browser when site storage is available. Clear site data to reset this preference. Review the transcript and tap **Send** to submit it to the selected agent. Switching sessions or hiding the page cancels recording.
+Open Guaita over trusted HTTPS on your phone or use localhost on the host. Tap the microphone, grant access, speak and tap the green arrow. Local recording stops automatically after five minutes. Guaita remembers approval for local transcription in this browser when site storage is available. Clear site data to reset this preference. While Guaita transcribes, tap **×** to cancel and keep your draft and selected files. Review the transcript and tap **Send** to submit it to the selected agent. Switching sessions or hiding the page cancels recording.
 
 For local transcription, install `whisper.cpp` with `whisper-cli` on the server's PATH. Set `GUAITA_VOICE_MODEL` to a multilingual GGML model file or put `ggml-base.bin` in the `guaita` subdirectory of the user cache directory. Reload the page after setup. On supported browsers Guaita streams audio to the host over WebSocket while you speak. The host buffers it in memory and starts transcription when you finish. If streaming is unavailable or interrupted, the browser uploads its backup recording when you stop. The transcript stays in the draft until you send it.
 
