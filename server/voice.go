@@ -99,7 +99,8 @@ func transcribeVoice(parent context.Context, cli, model string, pcm []byte) (str
 	}
 	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, cli, "-m", model, "-l", "auto", "-nt", "-np", "-f", "-")
+	// With stdin input, whisper-cli needs an explicit text output. The dash routes it to stdout.
+	cmd := exec.CommandContext(ctx, cli, "-m", model, "-l", "auto", "-nt", "-np", "-otxt", "-of", "-", "-f", "-")
 	cmd.Stdin = voiceWAV(pcm)
 	out, err := cmd.Output()
 	if err != nil {

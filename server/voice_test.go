@@ -2,10 +2,12 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,7 +19,7 @@ import (
 func TestLocalVoice(t *testing.T) {
 	dir := t.TempDir()
 	cli := filepath.Join(dir, "whisper-cli")
-	if err := os.WriteFile(cli, []byte("#!/bin/sh\nfor arg do case $arg in -otxt|-of) exit 1;; esac; done\n/bin/cat >/dev/null\necho 'Check totals.'\n"), 0700); err != nil {
+	if err := os.WriteFile(cli, []byte("#!/bin/sh\n/bin/cat >/dev/null\ncase \" $* \" in *\" -otxt -of - \"*) ;; *) exit 0;; esac\necho 'Check totals.'\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
@@ -115,5 +117,39 @@ func TestVoiceStream(t *testing.T) {
 	data, err := os.ReadFile(capture)
 	if err != nil || len(data) != 8444 || !bytes.Equal(data[44:], append(first, second...)) {
 		t.Fatal("missing or reordered audio")
+	}
+}
+
+// Exercise the installed CLI with synthetic speech when the local model is available.
+func TestWhisperReturnsSpeechOnStdout(t *testing.T) {
+	cli, model, ok := voiceTools()
+	if !ok {
+		t.Skip("local transcription unavailable")
+	}
+	say, err := exec.LookPath("say")
+	if err != nil {
+		t.Skip("system speech synthesizer unavailable")
+	}
+	dir := t.TempDir()
+	input := filepath.Join(dir, "fixture.wav")
+	if err := exec.Command(say, "-o", input, "--data-format=LEI16@16000", "Hello, this is a microphone test. Please check the documents for tomorrow.").Run(); err != nil {
+		t.Fatal(err)
+	}
+	wav, err := os.ReadFile(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := bytes.Index(wav, []byte("data"))
+	if start < 0 || start+8 >= len(wav) {
+		t.Fatal("missing WAV audio")
+	}
+	t.Chdir(dir)
+	text, status := transcribeVoice(context.Background(), cli, model, wav[start+8:])
+	if status != 200 || strings.TrimSpace(text) == "" {
+		t.Fatalf("expected speech on stdout, got %d: %s", status, text)
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 1 || files[0].Name() != "fixture.wav" {
+		t.Fatal("unexpected transcription artifact")
 	}
 }
