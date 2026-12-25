@@ -1,39 +1,44 @@
 package server
 
+const attachmentButtonHTML = `<button type="button" class="session-attach" aria-label="Attach files" title="Attach files · Up to 5 files, 25 MiB total" disabled>
+    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="m20.5 11.5-8.8 8.8a6 6 0 0 1-8.5-8.5l9.1-9.1a4 4 0 0 1 5.7 5.7l-9.1 9.1a2 2 0 0 1-2.8-2.8L14.5 6.3"/>
+    </svg>
+</button><input type="file" multiple hidden>`
+
 const attachmentScript = `
     function createAttachments(form, input, report, refresh) {
-        const bar = form.parentElement.querySelector('.composer-meta');
-        const picker = document.createElement('input');
-        picker.type = 'file';
-        picker.multiple = true;
-        picker.hidden = true;
-        const attach = document.createElement('button');
-        attach.type = 'button';
-        attach.className = 'session-attach';
-        attach.textContent = '+ Attach';
-        attach.title = 'Choose up to 5 files, 25 MiB total';
+        const picker = form.querySelector('input[type=file]');
+        const attach = form.querySelector('.session-attach');
+        const sharing = document.createElement('div');
+        sharing.className = 'session-sharing';
         const selection = document.createElement('div');
         selection.className = 'session-files';
         const progress = document.createElement('span');
         progress.setAttribute('role','status');
         const cancel = document.createElement('button');
         cancel.type = 'button';
-        cancel.className = 'session-attach';
+        cancel.className = 'session-stop';
         cancel.textContent = 'Stop sharing';
         cancel.hidden = true;
-        bar.prepend(attach, picker, selection, progress, cancel);
+        sharing.append(progress, cancel);
+        form.before(selection, sharing);
         let target = '', picking = '', files = [], socket = null;
         function render() {
             selection.replaceChildren();
             files.forEach((file,index) => {
                 const remove = document.createElement('button');
                 remove.type = 'button';
-                remove.className = 'session-attach';
-                remove.textContent = file.name + ' ×';
+                const name = document.createElement('span');
+                name.textContent = file.name;
+                remove.title = file.name;
+                remove.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8m0-8-8 8"/></svg>';
+                remove.prepend(name);
                 remove.setAttribute('aria-label','Remove ' + file.name);
                 remove.onclick = () => {
                     if (socket) return;
                     files.splice(index,1);
+                    if (!files.length) report('');
                     render();
                     refresh();
                 };
@@ -48,7 +53,7 @@ const attachmentScript = `
             if (next.some(f => !f.size)) return report('Cannot share empty files.',true);
             files = next;
             render();
-            report('Keep this page open until the agent reads the files.');
+            report('Keep open while sharing.');
             refresh();
         }
         attach.onclick = () => { picking = target; picker.click(); };
@@ -109,13 +114,14 @@ const attachmentScript = `
                             accepted = true;
                             files = [];
                             render();
-                            progress.textContent = 'Keep open · waiting for the agent (5 min)';
+                            progress.textContent = 'Keep open · waiting for agent';
                             resolve(msg);
                             return;
                         }
                         if (msg.done) {
                             done = true;
-                            progress.textContent = 'Files transferred';
+                            progress.textContent = '';
+                            report('Files transferred');
                             return;
                         }
                         const {index,offset,length} = msg;

@@ -651,7 +651,7 @@ const workspaceCSS = `
             font-weight: 600;
             cursor: pointer;
         }
-        .voice-meter, .is-recording :is(.session-draft, .session-clear, .session-send) { display: none; }
+        .voice-meter, .is-recording :is(.session-attach, .session-draft, .session-clear, .session-send) { display: none; }
         .is-recording .voice-meter {
             display: flex;
             align-items: center;
@@ -703,14 +703,58 @@ const workspaceCSS = `
         .session-clear:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
         :is(.session-send, .session-clear):disabled { opacity: 0.5; cursor: default; }
         :is(.mobile-session, .chat-panel):not(.terminal-mode) :is(.quick-chips, .quick-actions) { display: none; }
-        .session-attach {
-            background: transparent; border: 1px solid currentColor; border-radius: 12px;
-            color: var(--accent); min-height: 34px; padding: 4px 10px; cursor: pointer;
-            max-width: 100%%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+        .session-attach, .session-stop, .session-files button {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            height: 44px;
+            flex: none;
+            background: transparent;
+            color: var(--text-dim);
+            border: 0;
+            border-radius: 8px;
+            cursor: pointer;
+            font: inherit;
         }
-        .session-attach:disabled { opacity: .5; cursor: default; }
-        .session-files { display: flex; flex-wrap: wrap; gap: 4px; max-width: 100%%; max-height: 80px; overflow: auto; }
-        .composer-meta > :empty:not(input) { display:none; }
+        .session-attach { width: 44px; margin-left: -8px; }
+        .session-attach:disabled, .session-files button:disabled { opacity: .5; cursor: default; }
+        :is(.session-attach, .session-stop, .session-files button):hover:not(:disabled) {
+            color: var(--accent);
+            background: var(--surface-hover);
+        }
+        :is(.session-attach, .session-stop, .session-files button):focus-visible {
+            outline: 2px solid var(--accent);
+            outline-offset: -2px;
+        }
+        .session-files, .session-sharing {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            max-width: 820px;
+            min-width: 0;
+            margin: 0 auto 6px;
+            font-size: .8125rem;
+            color: var(--text-dim);
+        }
+        .session-files { overflow-x: auto; }
+        .session-files button {
+            max-width: min(230px, 85%%);
+            gap: 8px;
+            padding: 0 10px;
+            color: var(--text);
+            background: var(--surface);
+        }
+        .session-files span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .session-files svg { flex: none; }
+        .session-sharing { justify-content: space-between; }
+        .session-stop { color: var(--accent); }
+        .session-files:empty, .session-sharing:has(span:empty), .session-stop[hidden] { display: none; }
+        @media (max-width: 520px) {
+            .input-pill-box, .chat-input-pill { gap: 2px; padding-inline: 4px 6px; }
+            .session-attach { margin: 0; }
+            .session-clear:disabled, .session-draft:placeholder-shown ~ .session-clear { display: none; }
+            .session-clear, .session-send { min-width: 48px; padding-inline: 6px; }
+        }
         .composer-meta {
             display: flex;
             align-items: baseline;

@@ -182,3 +182,13 @@ func TestAttachmentDelivery(t *testing.T) {
 		t.Fatal("canceled socket still open")
 	}
 }
+
+func TestAttachmentControlInsideComposer(t *testing.T) {
+	for _, page := range []string{RenderMobileHTML(7), RenderAdminHTML(AdminPageData{})} {
+		_, tail, found := strings.Cut(page, `aria-label="Attach files"`)
+		composer, _, closed := strings.Cut(tail, "</form>")
+		if !found || !closed || !strings.Contains(composer, `aria-label="Message to agent"`) || !strings.Contains(composer, `class="session-mic"`) {
+			t.Fatal("attachment control must precede the draft and microphone in the same form")
+		}
+	}
+}

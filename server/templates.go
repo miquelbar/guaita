@@ -464,6 +464,7 @@ const mobileTemplate = `<!DOCTYPE html>
             <button type="button" class="chip" data-action="n" data-terminal-key>N</button>
         </div>
         <form id="mobileInputForm" class="input-pill-box">
+            ` + attachmentButtonHTML + `
             <textarea id="userInput" class="chat-input session-draft" rows="1" aria-label="Message to agent" placeholder="Message to agent" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
             ` + dictationButtonHTML + `
             <button type="button" class="session-clear" aria-label="Clear draft" disabled>Clear</button>
@@ -1406,6 +1407,7 @@ const adminTemplate = `<!DOCTYPE html>
                     <button type="button" class="btn-quick" data-action="n" data-terminal-key>N</button>
                 </div>
                 <form id="adminInputPill" class="chat-input-pill">
+                    ` + attachmentButtonHTML + `
                     <textarea id="adminInput" class="txt-chat session-draft" rows="1" aria-label="Message to agent" placeholder="Message to agent" autocomplete="off" spellcheck="false"></textarea>
                     ` + dictationButtonHTML + `
                     <button type="button" class="session-clear" aria-label="Clear draft" disabled>Clear</button>
