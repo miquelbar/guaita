@@ -161,6 +161,8 @@ type AuditEntry struct {
 // Server provides HTTP and WebSocket handlers for Guaita.
 type Server struct {
 	voiceBusy         atomic.Bool
+	attachmentBusy    atomic.Bool
+	attachmentSender  func(string, string) error
 	voiceStreaming    atomic.Bool
 	mu                sync.RWMutex
 	cfg               Config
@@ -213,6 +215,7 @@ func New(cfg Config) *Server {
 	}
 
 	s := &Server{
+		attachmentSender:  herdr.SendMessageToPane,
 		cfg:               cfg,
 		activeAdminCookie: adminCookie,
 		bannedIPs:         make(map[string]time.Time),
@@ -364,6 +367,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/voice", s.handleVoice)
 	mux.HandleFunc("GET /api/voice/stream", s.handleVoiceStream)
 	mux.HandleFunc("GET /api/voice/pcm.js", s.handleVoiceProcessor)
+	mux.HandleFunc("GET /api/chat/files", s.handleAttachments)
 	mux.HandleFunc("/action", s.HandleAction)
 	mux.HandleFunc("/manifest.json", s.HandleManifest)
 	mux.HandleFunc("/sw.js", s.HandleServiceWorker)
@@ -859,29 +863,30 @@ func (s *Server) HandleIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 type wsPayload struct {
-	Permissions   *herdr.PermissionControl `json:"permissions,omitempty"`
-	Files         map[string]projectFile   `json:"files,omitempty"`
-	Output        string                   `json:"output"`
-	Waiting       bool                     `json:"waiting"`
-	PromptType    string                   `json:"prompt_type,omitempty"`
-	PromptText    string                   `json:"prompt_text,omitempty"`
-	PromptOptions []herdr.PromptOption     `json:"prompt_options,omitempty"`
-	QuestionID    string                   `json:"question_id,omitempty"`
-	Interaction   *interactionSnapshot     `json:"interaction,omitempty"`
-	CodexActivity bool                     `json:"codex_activity,omitempty"`
-	Conversation  string                   `json:"conversation_capture,omitempty"`
-	Activity      *herdr.ActivitySnapshot  `json:"activity,omitempty"`
-	PaneID        string                   `json:"pane_id,omitempty"`
-	SelectedPane  string                   `json:"selected_pane,omitempty"`
-	Panes         []herdr.PaneSummary      `json:"panes,omitempty"`
-	AgentState    string                   `json:"agent_state,omitempty"`
-	Title         string                   `json:"title,omitempty"`
-	HerdrOnline   bool                     `json:"herdr_online"`
-	Clients       []ClientInfo             `json:"clients,omitempty"`
-	AuditLog      []AuditEntry             `json:"audit_log,omitempty"`
-	BannedIPs     []string                 `json:"banned_ips,omitempty"`
-	PairingURL    string                   `json:"pairing_url,omitempty"`
-	QRBase64      string                   `json:"qr_base64,omitempty"`
+	AttachmentSession string                   `json:"attachment_session,omitempty"`
+	Permissions       *herdr.PermissionControl `json:"permissions,omitempty"`
+	Files             map[string]projectFile   `json:"files,omitempty"`
+	Output            string                   `json:"output"`
+	Waiting           bool                     `json:"waiting"`
+	PromptType        string                   `json:"prompt_type,omitempty"`
+	PromptText        string                   `json:"prompt_text,omitempty"`
+	PromptOptions     []herdr.PromptOption     `json:"prompt_options,omitempty"`
+	QuestionID        string                   `json:"question_id,omitempty"`
+	Interaction       *interactionSnapshot     `json:"interaction,omitempty"`
+	CodexActivity     bool                     `json:"codex_activity,omitempty"`
+	Conversation      string                   `json:"conversation_capture,omitempty"`
+	Activity          *herdr.ActivitySnapshot  `json:"activity,omitempty"`
+	PaneID            string                   `json:"pane_id,omitempty"`
+	SelectedPane      string                   `json:"selected_pane,omitempty"`
+	Panes             []herdr.PaneSummary      `json:"panes,omitempty"`
+	AgentState        string                   `json:"agent_state,omitempty"`
+	Title             string                   `json:"title,omitempty"`
+	HerdrOnline       bool                     `json:"herdr_online"`
+	Clients           []ClientInfo             `json:"clients,omitempty"`
+	AuditLog          []AuditEntry             `json:"audit_log,omitempty"`
+	BannedIPs         []string                 `json:"banned_ips,omitempty"`
+	PairingURL        string                   `json:"pairing_url,omitempty"`
+	QRBase64          string                   `json:"qr_base64,omitempty"`
 }
 
 func (s *Server) readStatus() (herdr.AgentStatus, []herdr.AgentStatus, string, error) {
@@ -1205,24 +1210,25 @@ func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsP
 		questionID = interaction.ID
 	}
 	return wsPayload{
-		Permissions:   herdr.SessionPermissions(status),
-		Files:         projectFiles(status.WorkingDir, activity),
-		Output:        status.Output,
-		Waiting:       status.Waiting,
-		PromptType:    status.PromptType,
-		PromptText:    status.PromptText,
-		PromptOptions: status.PromptOptions,
-		QuestionID:    questionID,
-		Interaction:   interaction,
-		CodexActivity: status.CodexActivity,
-		Conversation:  capture,
-		Activity:      activity,
-		PaneID:        status.PaneID,
-		SelectedPane:  preferred,
-		Panes:         status.Panes,
-		AgentState:    status.AgentState,
-		Title:         status.Title,
-		HerdrOnline:   status.HerdrOnline,
+		AttachmentSession: herdr.ActivitySessionID(status),
+		Permissions:       herdr.SessionPermissions(status),
+		Files:             projectFiles(status.WorkingDir, activity),
+		Output:            status.Output,
+		Waiting:           status.Waiting,
+		PromptType:        status.PromptType,
+		PromptText:        status.PromptText,
+		PromptOptions:     status.PromptOptions,
+		QuestionID:        questionID,
+		Interaction:       interaction,
+		CodexActivity:     status.CodexActivity,
+		Conversation:      capture,
+		Activity:          activity,
+		PaneID:            status.PaneID,
+		SelectedPane:      preferred,
+		Panes:             status.Panes,
+		AgentState:        status.AgentState,
+		Title:             status.Title,
+		HerdrOnline:       status.HerdrOnline,
 	}
 }
 

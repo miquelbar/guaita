@@ -62,14 +62,15 @@ const (
 var nativeSessionID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`)
 
 type activityCache struct {
-	messages   *[]ActivityMessage
-	checked    time.Time
-	images     map[string]activityImage
-	mismatched bool
+	messages    *[]ActivityMessage
+	checked     time.Time
+	imageSource NativeSession
+	mismatched  bool
 }
 
 // ActivityReader shares bounded transcript snapshots across dashboard clients.
 type ActivityReader struct {
+	imageMu  sync.Mutex
 	mu       sync.Mutex
 	cache    map[string]activityCache
 	captures map[string]codexCaptureHistory
@@ -78,14 +79,23 @@ type ActivityReader struct {
 	codexTimes   map[string]codexCaptureTimes
 }
 
-func (reader *ActivityReader) Snapshot(status AgentStatus) *ActivitySnapshot {
+// ActivitySessionID binds a pane to the current terminal and native session.
+func ActivitySessionID(status AgentStatus) string {
 	ref := status.NativeSession
 	if status.PaneID == "" || (ref.Value == "" && status.TerminalID == "") {
-		return nil
+		return ""
 	}
-	key := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join([]string{
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join([]string{
 		status.PaneID, status.TerminalID, ref.Agent, ref.Kind, ref.Value,
 	}, "\x00"))))[:32]
+}
+
+func (reader *ActivityReader) Snapshot(status AgentStatus) *ActivitySnapshot {
+	ref := status.NativeSession
+	key := ActivitySessionID(status)
+	if key == "" {
+		return nil
+	}
 	snapshot := &ActivitySnapshot{Session: key}
 	if status.TerminalID != "" {
 		snapshot.Terminal = fmt.Sprintf("%x", sha256.Sum256([]byte(status.TerminalID)))[:32]
@@ -105,7 +115,11 @@ func (reader *ActivityReader) Snapshot(status AgentStatus) *ActivitySnapshot {
 
 	if messages, ok := readNativeActivity(ref); ok {
 		bounded := limitActivity(messages)
-		entry.images = indexActivityImages(bounded)
+		if len(indexActivityImages(bounded)) > 0 {
+			entry.imageSource = ref
+		} else {
+			entry.imageSource = NativeSession{}
+		}
 		bounded = slices.DeleteFunc(bounded, func(item ActivityMessage) bool {
 			return strings.TrimSpace(item.Text) == "" && len(item.Images) == 0
 		})

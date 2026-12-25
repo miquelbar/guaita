@@ -10,6 +10,7 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"slices"
 	"strings"
 )
 
@@ -79,8 +80,29 @@ func transcriptImages(raw json.RawMessage) []activityImage {
 // Image returns a raster image already admitted to a bounded activity snapshot.
 func (reader *ActivityReader) Image(session, id string) (data []byte, mediaType string) {
 	reader.mu.Lock()
-	defer reader.mu.Unlock()
-	image := reader.cache[session].images[id]
+	entry := reader.cache[session]
+	reader.mu.Unlock()
+	if entry.messages == nil || entry.imageSource.Value == "" {
+		return nil, ""
+	}
+	allowed := false
+	for _, message := range *entry.messages {
+		if slices.Contains(message.Images, id) {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return nil, ""
+	}
+	// Resolve from the agent's own history on demand. Never cache binary payloads.
+	reader.imageMu.Lock()
+	defer reader.imageMu.Unlock()
+	messages, ok := readNativeActivity(entry.imageSource)
+	if !ok {
+		return nil, ""
+	}
+	image := indexActivityImages(limitActivity(messages))[id]
 	return image.data, image.mediaType
 }
 

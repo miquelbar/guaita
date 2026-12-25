@@ -703,6 +703,14 @@ const workspaceCSS = `
         .session-clear:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
         :is(.session-send, .session-clear):disabled { opacity: 0.5; cursor: default; }
         :is(.mobile-session, .chat-panel):not(.terminal-mode) :is(.quick-chips, .quick-actions) { display: none; }
+        .session-attach {
+            background: transparent; border: 1px solid currentColor; border-radius: 12px;
+            color: var(--accent); min-height: 34px; padding: 4px 10px; cursor: pointer;
+            max-width: 100%%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+        }
+        .session-attach:disabled { opacity: .5; cursor: default; }
+        .session-files { display: flex; flex-wrap: wrap; gap: 4px; max-width: 100%%; max-height: 80px; overflow: auto; }
+        .composer-meta > :empty:not(input) { display:none; }
         .composer-meta {
             display: flex;
             align-items: baseline;
@@ -735,7 +743,7 @@ const workspaceCSS = `
         }
 `
 
-const workspaceScript = `
+const workspaceScript = attachmentScript + `
     function setSessionState(element, text, color, state = '') {
         const label = element.querySelector('span');
         if (label.textContent !== text) label.textContent = text;
@@ -2234,6 +2242,8 @@ const workspaceScript = `
         const sendButton = form.querySelector('button[type="submit"]');
         const clearButton = form.querySelector('.session-clear');
         const restoreButton = status.parentElement.querySelector('.session-restore');
+        const attachments = createAttachments(form,input,report,updateSendButton);
+        let fileSession = '';
         const drafts = new Map();
         const draftsToReview = new Map();
         const reviewSubmission = 'The agent did not confirm the response. Review Terminal. Your draft is still here.';
@@ -2468,10 +2478,11 @@ const workspaceScript = `
                 (!activeQuestion || acceptsQuestionReply) && !draftContextChanged(draft));
             input.readOnly = recording || Boolean(sendingDraftPane && sendingDraftPane === active);
             restoreButton.disabled = sending || recording;
-            clearButton.disabled = !active || !draft || input.readOnly || pendingSelection !== null || changingSessions;
+            attachments.update(fileSession,connected && active && !activeQuestion && !recording && !sending && !changingSessions && pendingSelection === null && !draftContextChanged(draft));
+            clearButton.disabled = !active || (!draft && !attachments.ready()) || input.readOnly || pendingSelection !== null || changingSessions;
             sendButton.textContent = sendingDraftPane && sendingDraftPane === active ? 'Sending…' : 'Send';
             sendButton.disabled = recording || !connected || !active || (Boolean(activeQuestion) && !acceptsQuestionReply) || pendingSelection !== null ||
-                sending || changingSessions || !input.value.trim() || needsReview(draft) || draftContextChanged(draft);
+                sending || changingSessions || (!input.value.trim() && !attachments.ready()) || (attachments.ready() && !!activeQuestion) || needsReview(draft) || draftContextChanged(draft);
             launchMode.disabled = agent.disabled = createButton.disabled = !connected || !herdrAvailable || !agent.value ||
                 loadingAgents || changingSessions || pendingSelection !== null;
             for (const close of list.querySelectorAll('.session-close')) {
@@ -2709,7 +2720,9 @@ const workspaceScript = `
         });
 
         async function send(action, composer = false, label = '', questionID = '', terminalKey = false) {
-            if (!action.trim() || (composer && dictation.active())) return;
+            const sharing = composer && attachments.ready();
+            if ((!action.trim() && !sharing) || (composer && dictation.active()) || (sharing && activeQuestion)) return;
+            if (sharing && !drafts.has(active)) drafts.set(active,{text:action,questionID:''});
             const draft = composer ? drafts.get(active) : null;
             if (composer && (!draft || draftContextChanged(draft))) {
                 report(staleDraft, true);
@@ -2755,6 +2768,14 @@ const workspaceScript = `
             updateSendButton();
             try {
                 const at = new Date();
+                if (sharing) {
+                    const result = await attachments.share(target,action);
+                    if (drafts.get(target) === draft) drafts.delete(target);
+                    onSend(result.text,target,{questionID,at,composer});
+                    if (active === target) report(result.status === 202 ? pendingSubmission : 'Sent to agent');
+                    if (onSuccess) onSuccess();
+                    return;
+                }
                 const response = await fetch('/action', { method: 'POST', body: params });
                 if (composer && response.status === 202) {
                     draftsToReview.set(target, { draft, at, pending: true });
@@ -2810,6 +2831,7 @@ const workspaceScript = `
         }
 
         clearButton.addEventListener('click', () => {
+            attachments.clear();
             drafts.delete(active);
             showDraft();
             report('');
@@ -2898,6 +2920,7 @@ const workspaceScript = `
                 const panes = data.panes || [];
                 const activeSession = panes.find(pane => pane.pane_id === active);
                 updatePermissions(data,activeSession);
+                fileSession = activeSession?.agent ? data.attachment_session || '' : '';
                 confirmsSubmission = Boolean(data.codex_activity && activeSession?.backend === 'herdr');
                 confirmReviewedDraft();
                 if (!sending && draftContextChanged(drafts.get(active))) report(staleDraft, true);

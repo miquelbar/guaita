@@ -79,6 +79,7 @@ func (s *Server) handleVoice(w http.ResponseWriter, r *http.Request) {
 	// Allow slower uploads without extending read deadlines for other routes.
 	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(90 * time.Second))
 	var audio bytes.Buffer
+	defer func() { clear(audio.Bytes()) }()
 	if r.ContentLength > 0 {
 		audio.Grow(int(r.ContentLength) + bytes.MinRead)
 	}
@@ -98,7 +99,7 @@ func transcribeVoice(parent context.Context, cli, model string, pcm []byte) (str
 	}
 	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, cli, "-m", model, "-l", "auto", "-nt", "-np", "-otxt", "-of", "-", "-f", "-")
+	cmd := exec.CommandContext(ctx, cli, "-m", model, "-l", "auto", "-nt", "-np", "-f", "-")
 	cmd.Stdin = voiceWAV(pcm)
 	out, err := cmd.Output()
 	if err != nil {
@@ -135,6 +136,7 @@ func (s *Server) handleVoiceStream(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(16384)
 	deadline := time.Now().Add(6 * time.Minute)
 	var audio bytes.Buffer
+	defer func() { clear(audio.Bytes()) }()
 	for {
 		next := time.Now().Add(15 * time.Second)
 		if next.After(deadline) {

@@ -45,6 +45,12 @@ Choose **Permissions** under **Sessions** before starting an agent. The choice a
 
 Activity reads the selected agent's native transcript locally when its integration reports the session. Otherwise it keeps the conversation composer available and shows recent terminal output in Activity. Recognized questions and approvals appear in Activity with the controls Guaita can verify. **Terminal** provides raw output and manual key controls for prompts that need review. Native transcripts with attachment support can show embedded PNG, JPEG, or GIF images. OpenCode history requires `sqlite3` on the Guaita host.
 
+### Send attachments
+
+Select **+ Attach** on mobile or desktop, or paste a screenshot into the message field. Add an optional message and press **Send**. Keep the page open until the transfer finishes. **Stop sharing** closes the stream. Up to five nonempty files (25 MiB combined) can be offered for five minutes, one batch at a time.
+
+The agent receives one-time commands for a private Unix socket on the host. It needs local access and a suitable stream reader for the format. A remote or restricted agent may be unable to read the files. The browser sends bytes on demand in blocks of up to 64 KiB. Guaita does not save the contents to disk. The agent's own history can include the commands, extracted content or its response. Share only with a trusted agent.
+
 ### Project files in replies
 
 When the selected agent reports its native conversation and working directory, Activity links local files mentioned in agent replies, including Markdown tables. Use a relative path such as `[Mobile PDF](exports/mobile.pdf)` or an absolute path inside the project. A terminal capture that only shows a link label cannot provide the file.

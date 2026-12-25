@@ -17,7 +17,7 @@ import (
 func TestLocalVoice(t *testing.T) {
 	dir := t.TempDir()
 	cli := filepath.Join(dir, "whisper-cli")
-	if err := os.WriteFile(cli, []byte("#!/bin/sh\n/bin/cat >/dev/null\necho 'Check totals.'\n"), 0700); err != nil {
+	if err := os.WriteFile(cli, []byte("#!/bin/sh\nfor arg do case $arg in -otxt|-of) exit 1;; esac; done\n/bin/cat >/dev/null\necho 'Check totals.'\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)

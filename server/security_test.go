@@ -67,6 +67,15 @@ func TestActivityImageRequiresAuthorizedSession(t *testing.T) {
 		allowed.Header().Get("Cache-Control") != "no-store" || !bytes.Equal(allowed.Body.Bytes(), picture.Bytes()) {
 		t.Fatalf("authorized image returned %d with headers %v", allowed.Code, allowed.Header())
 	}
+	if err := os.Remove(rollout); err != nil {
+		t.Fatal(err)
+	}
+	gone := httptest.NewRecorder()
+	handler.ServeHTTP(gone, remote)
+	if gone.Code != 404 {
+		t.Fatal("image retained after source removal")
+	}
+
 }
 
 func TestSecurity_OneTimePairingAndNoTwoSessions(t *testing.T) {
