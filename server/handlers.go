@@ -25,12 +25,13 @@ import (
 )
 
 const (
-	maxBodyBytes      = 64 * 1024
-	maxActionBytes    = 4096
-	maxMessageBytes   = 16 * 1024
-	maxAuthFailures   = 10
-	authFailureWindow = 1 * time.Minute
-	authBlockDuration = 5 * time.Minute
+	maxBodyBytes       = 64 * 1024
+	maxActionBytes     = 4096
+	maxMessageBytes    = 120 * 1024               // Leave room below the Linux single-argument limit for agent prompts.
+	maxActionFormBytes = 3*maxMessageBytes + 4096 // URL encoding plus form fields.
+	maxAuthFailures    = 10
+	authFailureWindow  = 1 * time.Minute
+	authBlockDuration  = 5 * time.Minute
 )
 
 // Config specifies runtime parameters for the server.
@@ -1451,14 +1452,23 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	r.Body = http.MaxBytesReader(w, r.Body, maxActionFormBytes)
 	if err := r.ParseForm(); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "Action form too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "Bad Request: invalid or oversized form", http.StatusBadRequest)
 		return
 	}
 	action := r.FormValue("action")
 	multiline := r.PostForm.Get("multiline") == "1"
 	composer := r.PostForm.Get("message") == "1"
+	if composer && len(action) > maxMessageBytes {
+		http.Error(w, "Message too large", http.StatusRequestEntityTooLarge)
+		return
+	}
 	paneID := strings.TrimSpace(r.FormValue("pane_id"))
 	if r.PostForm.Get("terminal_key") == "1" {
 		err := s.sendTerminalKey(paneID, r.PostForm.Get("question_id"), action)

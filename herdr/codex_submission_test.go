@@ -35,7 +35,7 @@ func TestCodexSubmissionKeepsDraftAndAcceptancesSeparate(t *testing.T) {
 func TestCodexLongSubmissionUsesNewNativeHistory(t *testing.T) {
 	oldExec := execCommand
 	t.Cleanup(func() { execCommand = oldExec })
-	message := strings.Repeat("Long fixture line with café and a symbol ✨.\n", 120)
+	message := strings.Repeat("Long fixture line with café and a symbol ✨.\n", 2500)
 	for _, withHistory := range []bool{true, false} {
 		name := "keep an unverified terminal write pending"
 		if withHistory {

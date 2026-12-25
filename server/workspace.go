@@ -1566,7 +1566,7 @@ const workspaceScript = `
                 const at = item.timestamp ? new Date(item.timestamp) : null;
                 const originalTime = at && Number.isFinite(at.getTime()) ? at : null;
                 const existing = previous.get(item.id);
-                if (existing) {
+                if (existing && existing.role === item.role) {
                     previous.delete(item.id);
                     if (existing.text !== item.text || existing.fileKey !== fileKey) {
                         existing.fileKey = fileKey;
@@ -2768,7 +2768,8 @@ const workspaceScript = `
                 if (!response.ok) {
                     if (composer && response.status === 504) draftsToReview.set(target, { draft, at });
                     const messages = {
-                        400: 'Message is invalid or too long.',
+                        400: 'Invalid message. Check the text and try again.',
+                        413: composer ? 'Message exceeds 120 KiB of UTF-8 text. Shorten it before sending.' : 'Request too large.',
                         409: terminalKey ? 'The terminal changed. Check the current prompt before sending a key.' :
                             questionID ? 'This request changed. Check Activity for the current options.' :
                             composer ? 'The agent needs input. Review Activity or Terminal.' : 'This request was already handled.',
