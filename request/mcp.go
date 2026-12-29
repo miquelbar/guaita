@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-var MCPAgents = []string{"Agy", "Vibe", "Claude"}
+var MCPAgents = []string{"Agy", "Vibe", "Claude", "MCP"}
 
 func mcpAgent(name string) bool {
 	for _, agent := range MCPAgents {

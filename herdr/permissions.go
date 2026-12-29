@@ -77,7 +77,7 @@ type PermissionControl struct {
 var codexModeLine = regexp.MustCompile(`(?m)^[ \t]*(›?)[ \t]*([1-9])\.\s+(Ask for approval|Approve for me|Full Access|Read Only)([ \t]+\(current\))?([ \t]{2,}|\r?$)`)
 var kimiInput = regexp.MustCompile(`(?m)^[ \t]*│[ \t]*>[ \t]*│[ \t]*\r?\n[ \t]*╰─`)
 var paletteTitle = regexp.MustCompile(`(?mi)^[ \t]*Commands[ \t]+esc[ \t]*\r?$`)
-var nativeInput = regexp.MustCompile(`(?m)^[ \t]*│?[ \t]*[›>❯][ \t]+(/permissions?)[ \t]*│?[ \t]*\r?$`)
+var nativeInput = regexp.MustCompile(`(?m)^[ \t]*│?[ \t]*[›>❯][ \t]+(/permissions?|/model)[ \t]*│?[ \t]*\r?$`)
 
 func SessionPermissions(s AgentStatus) *PermissionControl {
 	var agent string
@@ -92,7 +92,10 @@ func SessionPermissions(s AgentStatus) *PermissionControl {
 	}
 	text := withoutCodexSidebar(s.Output)
 	c := &PermissionControl{Cursor: -1}
+	picker := modelPicker(strings.TrimSpace(text))
 	switch {
+	case agent == "codex" && picker != nil:
+		c = picker
 	case agent == "codex" && strings.Contains(text, "Update Model Permissions") && strings.HasSuffix(strings.TrimSpace(text), "enter select · esc back"):
 		menu := text[strings.LastIndex(text, "Update Model Permissions"):]
 		for _, m := range codexModeLine.FindAllStringSubmatch(menu, -1) {
@@ -176,11 +179,16 @@ func ChangePermissions(s AgentStatus, version, action string) error {
 			return ErrQuestionChanged
 		}
 		return permissionText(s.PaneID, meta, "auto-approve permissions")
+	case "model", "effort":
+		return selectModel(s, meta, c, action)
 	case "open":
-		if action != "open" {
+		if action != "open" && !(action == "model" && meta.agent == "codex") {
 			return ErrQuestionChanged
 		}
 		command := "/permissions"
+		if action == "model" {
+			command = "/model"
+		}
 		if meta.agent == "kimi" {
 			command = "/permission"
 		}
@@ -220,7 +228,7 @@ func ChangePermissions(s AgentStatus, version, action string) error {
 			}
 			s.Output = permissionScreen(s.PaneID, meta)
 			next := SessionPermissions(s)
-			if next == nil || next.Action != "select" || next.Cursor != i || next.Choices[i] != c.Choices[i] {
+			if next == nil || next.Action != "select" || next.Cursor != i || i >= len(next.Choices) || next.Choices[i] != c.Choices[i] {
 				return ErrQuestionChanged
 			}
 			return SendTerminalKey(s.PaneID, "enter")

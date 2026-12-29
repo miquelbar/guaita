@@ -198,6 +198,7 @@ func main() {
 	codexEndpoint := flag.String("codex-app-server", "", "Loopback WebSocket URL for native requests")
 	openCodeEndpoint := flag.String("opencode-server", "", "Loopback HTTP URL for native requests")
 	openCodeDirectory := flag.String("opencode-directory", "", "Workspace directory served by the native OpenCode connection")
+	chatSocket := flag.String("chat-bridge-socket", "", "Private Unix socket of a compatible chat adapter")
 	requestSocket := flag.String("request-mcp-socket", "", "Private local socket for agent question tools")
 	days := flag.Int("days", 7, "Persistent mobile session lifetime in days")
 	useTLS := flag.Bool("tls", true, "Enable HTTPS/WSS with an auto-generated self-signed certificate (use -tls=false for plain HTTP)")
@@ -353,7 +354,19 @@ func main() {
 	}
 	defer profileStore.Close()
 
+	providers := map[string]request.ChatProvider{}
+	if *chatSocket != "" {
+		providers["Bridge"] = request.BridgeProvider(*chatSocket)
+	}
+	if path := request.LocalSocket(); path != "" && codexURL == nil {
+		providers[request.Codex] = request.CodexDaemon(path)
+		sources = append(sources, request.Codex)
+	}
+	if openCodeURL != nil {
+		providers[request.OpenCode] = request.OpenCodeChat(openCodeURL, *openCodeDirectory, os.Getenv("OPENCODE_SERVER_PASSWORD"))
+	}
 	srv := server.New(server.Config{
+		ChatProviders:   providers,
 		Backend:         *backend,
 		Version:         version,
 		SessionToken:    sessionToken,
@@ -376,6 +389,9 @@ func main() {
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	if providers[request.Codex] != nil {
+		srv.RequestStore().SetOnline(request.Codex, true)
+	}
 	if codexURL != nil {
 		go request.RunCodex(ctx, codexURL, os.Getenv("GUAITA_CODEX_TOKEN"), srv.RequestStore())
 	}

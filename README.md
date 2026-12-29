@@ -30,6 +30,14 @@
 
 ---
 
+## Linked chats and model selection
+
+Open **Chats** on the host dashboard, expand **Manage shared conversations**, select a conversation and choose **Link**. Review the sharing prompt first. Open **Chats** on the paired device and refresh to see the linked conversation. Choose **Unlink current chat** on the host to remove access. Link only conversations intended for the paired device. Active links expire when Guaita restarts.
+
+Guaita can use an existing local Codex daemon when no explicit Codex WebSocket endpoint is configured. Start a first turn in the client before linking. OpenCode uses the configured local server. Other clients can use the [private adapter contract](docs/chat-adapters.md), or register the generic question tool with `guaita request-mcp MCP SOCKET` on an enabled request socket. Terminal monitoring remains available independently.
+
+In **Chats**, choose an available model before sending a new turn. In **Sessions**, choose a launch model from the local catalog, recent models or supported aliases when available. For a running Codex terminal, open **Session settings → Change model**, then choose the model and reasoning level. Wait for an idle, empty composer. Guaita uses the session-only shortcut when offered. Provider and account availability may differ.
+
 ## Activity and sessions
 
 Open **Sessions** to start an installed agent such as OpenCode, Vibe, Codex, Claude Code, or Hermes, or close an existing Herdr pane. New sessions use the selected workspace and working directory when available. In Activity, press **Enter** to add a line and **Send** or **Ctrl/Cmd + Enter** to submit the draft. Multiline sending works with Herdr agents and recognized tmux agents that enable bracketed paste.
@@ -45,7 +53,7 @@ Choose **Permissions** under **Sessions** before starting an agent. The choice a
 
 Activity reads the selected agent's native transcript locally when its integration reports the session. Otherwise it keeps the conversation composer available and shows recent terminal output in Activity. Recognized questions and approvals appear in Activity with the controls Guaita can verify. **Terminal** provides raw output and manual key controls for prompts that need review. Native transcripts with attachment support can show embedded PNG, JPEG, or GIF images. OpenCode history requires `sqlite3` on the Guaita host.
 
-The desktop and paired mobile session keep independent pane selections. Both use server-rendered message roles and a shared Herdr inventory for up to half a second. Actions always refresh the inventory. The conversation title indicates the available source. Without a registered transcript, Guaita can compare visible Codex messages with local history for the same working directory. It only labels complete matches as **You** or **Agent**. Unmatched text stays under **Terminal**. A match grants no access to additional history, files or images. Menu choices appear as **Action**.
+The desktop and paired mobile session keep independent pane selections. Both use server-rendered message roles and a shared Herdr inventory for up to half a second. Actions always refresh the inventory. The conversation title indicates the available source. Without a registered transcript, Guaita can compare visible Codex messages with local history for the same working directory. It only labels complete matches as **You** or **Agent**. Unmatched text stays under **Terminal**. A match grants no access to additional history, files or images. The first pane stays pinned until you choose another pane or **Automatic**. Submission feedback appears in the composer. Only observed rows enter the transcript. Without a trusted thread reference, Activity shows the current window and does not stitch together previous screens.
 
 For a queued question, select **Open question** in Activity. The reply editor becomes available when the terminal displays a recognized input field. Chat drafts and question replies are separate. If the terminal already contains a partially typed answer, review it in **Terminal**. For a request owned by the native inbox, select **Answer in Requests**. This link shows only the request IDs observed for that session. If they close, return to the monitor to open a new request. A changed terminal or a closed request alone cannot confirm which answer reached the agent.
 

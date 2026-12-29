@@ -53,9 +53,9 @@ func TestCaptureWindowAndRoles(t *testing.T) {
 	const old = "› Inspect the fixture.\n\n• Ready."
 	const more = "\n\n› Next"
 	const prefix = "› Earlier\n• Started.\n"
-	for _, pair := range [][2]string{{old + more, old}, {old, old + more}, {old + more, prefix + old}} {
-		if rows := captureWindow(pair[0], pair[1]); rows[len(rows)-1].text != "Next" || (pair[1] == prefix+old && len(rows) != 5) {
-			t.Fatalf("bad overlap: %v", rows)
+	for _, pair := range [][2]string{{old + more, old}, {old, old + more}, {old + more, prefix + old}, {"Working", old}} {
+		if !slices.Equal(captureWindow(pair[0], pair[1]), captureRows(pair[0], false)) {
+			t.Fatal("another frame leaked into the visible window")
 		}
 	}
 	if got := captureWindow("› New request\n• Ready.", "› Old request\n• Ready."); got[0].text != "New request" {

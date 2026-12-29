@@ -1,0 +1,193 @@
+package request
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+
+	"github.com/gorilla/websocket"
+)
+
+func fixtureSocket(t *testing.T, h http.Handler) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "chat-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	path := filepath.Join(dir, "fixture.sock")
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := http.Server{Handler: h}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	return path
+}
+
+func TestIndependentBridge(t *testing.T) {
+	var writes atomic.Int32
+	path := fixtureSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/sessions":
+			fmt.Fprint(w, `[{"id":"a","features":["send"],"models":["fast"]},{"id":"b"}]`)
+		case "/v1/history":
+			fmt.Fprint(w, `{"session":"a","revision":"r1","rows":[{"id":"1","text":"Same","role":"user"},{"id":"2","text":"Same","role":"agent"}]}`)
+		case "/v1/send":
+			var body map[string]string
+			json.NewDecoder(r.Body).Decode(&body)
+			if body["session"] != "a" || body["model"] != "fast" {
+				t.Error("wrong target")
+			}
+			writes.Add(1)
+			fmt.Fprint(w, `{"session":"a","nonce":"xyz","receipt":"ok"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	ctx := t.Context()
+	a, err := BridgeProvider(path).Link(ctx, "a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := BridgeProvider(path).Link(ctx, "b", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if _, err := b.Page(ctx, ""); err == nil {
+		t.Fatal("wrong session returned")
+	}
+	page, err := a.Page(ctx, "")
+	if err != nil || len(page.Rows) != 2 || page.Rows[0].Role == page.Rows[1].Role {
+		t.Fatal("lost distinct messages")
+	}
+	if _, err := a.Send(ctx, "r0", "abc", "text", "fast"); err == nil {
+		t.Fatal("stale send")
+	}
+	if _, err := a.Send(ctx, "r1", "abc", "text", "unknown"); err == nil {
+		t.Fatal("unsupported model")
+	}
+	if receipt, err := a.Send(ctx, "r1", "xyz", "text", "fast"); err != nil || receipt != "ok" {
+		t.Fatal(err)
+	}
+	if _, err := a.Send(ctx, "r1", "xyz", "text", "fast"); err == nil || writes.Load() != 1 {
+		t.Fatal("repeat")
+	}
+}
+
+func TestOpenCodeChatScope(t *testing.T) {
+	var writes atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("directory") != "/demo" {
+			t.Error("lost workspace")
+		}
+		switch r.URL.Path {
+		case "/session":
+			fmt.Fprint(w, `[{"id":"one","title":"Example"}]`)
+		case "/provider":
+			fmt.Fprint(w, `{"connected":["fixture"],"all":[{"id":"fixture","models":{"quick":{}}}]}`)
+		case "/session/one/message":
+			fmt.Fprint(w, `[{"info":{"sessionID":"one","id":"a","role":"assistant"},"parts":[{"type":"text","text":"Visible"},{"type":"text","text":"Skip","synthetic":true}]}]`)
+		case "/session/one/prompt_async":
+			writes.Add(1)
+			w.WriteHeader(204)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	ctx := t.Context()
+	c, err := OpenCodeChat(u, "/demo", "").Link(ctx, "one", NewStore(nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	p, err := c.Page(ctx, "")
+	if err != nil || len(p.Rows) != 1 || p.Rows[0].Text != "Visible" || p.Rows[0].Role != "agent" {
+		t.Fatal(p, err)
+	}
+	if id, err := c.Send(ctx, p.Revision, "one", "draft", "fixture/quick"); err != nil || id != "" {
+		t.Fatal("transport success was promoted to confirmed")
+	}
+	if _, err := c.Send(ctx, p.Revision, "two", "draft", ""); err == nil || writes.Load() != 1 {
+		t.Fatal("duplicate send")
+	}
+}
+
+func TestLocalThreadAsyncDelivery(t *testing.T) {
+	var writes atomic.Int32
+	socket := fixtureSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			var m rpcMessage
+			if conn.ReadJSON(&m) != nil {
+				return
+			}
+			if len(m.ID) == 0 {
+				continue
+			}
+			result := "{}"
+			switch m.Method {
+			case "thread/loaded/list":
+				result = `{"data":["demo"]}`
+			case "thread/resume":
+				result = `{"thread":{"id":"demo"}}`
+			case "thread/turns/list":
+				result = `{"data":[{"id":"turn-1","status":"inProgress","items":[{"id":"item","type":"agentMessage","delivery":"async","text":"Color?","questions":[{"title":"Color?"}]}]}]}`
+			case "turn/steer":
+				var p struct {
+					ThreadID, ExpectedTurnID string
+					Input                    []struct{ Text string }
+				}
+				json.Unmarshal(m.Params, &p)
+				if p.ThreadID != "demo" || p.ExpectedTurnID != "turn-1" || len(p.Input) != 1 || p.Input[0].Text != "<send_user_message_question_reply>\n"+`[{"answer":"blue","question":"Color?","questionItemId":"[\"request_user_input_async\",\"item\",0]"}]`+"\n</send_user_message_question_reply>" {
+					t.Error("wrong destination or question")
+				}
+				writes.Add(1)
+				result = `{"turnId":"turn-1"}`
+			}
+			if conn.WriteJSON(map[string]any{"id": m.ID, "result": json.RawMessage(result)}) != nil {
+				return
+			}
+		}
+	}))
+	ctx := context.Background()
+	store := NewStore([]string{Codex}, nil)
+	store.SetOnline(Codex, true)
+	c, err := LinkThread(ctx, socket, "demo", store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.Page(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	snap, _ := store.Watch()
+	if len(snap.Requests) != 1 {
+		t.Fatal("missing async request")
+	}
+	id := snap.Requests[0].ID
+	if err := store.Submit(ctx, id, Answers{"0": {"blue"}}); err != nil {
+		t.Fatal(err)
+	}
+	c.Page(ctx, "")
+	if store.HasSession(Codex, "demo") || writes.Load() != 1 {
+		t.Fatal("replayed request")
+	}
+}

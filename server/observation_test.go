@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -76,5 +77,26 @@ esac
 	}
 	if _, ok := (dashboardObservation{status: a, until: time.Now().Add(-time.Second)}).view("left"); ok {
 		t.Fatal("expired view")
+	}
+}
+
+func TestDashboardDefaultsToStablePane(t *testing.T) {
+	s := New(Config{})
+	req := httptest.NewRequest("GET", "http://localhost/", nil)
+	req.RemoteAddr = "127.0.0.1:7777"
+	active := "one"
+	s.statusProvider = func() (herdr.AgentStatus, error) {
+		return herdr.AgentStatus{PaneID: active, Output: active, Panes: []herdr.PaneSummary{{PaneID: active}}, HerdrOnline: true}, nil
+	}
+	if st, pane := s.dashboardFor(req); st.PaneID != "one" || pane != "one" {
+		t.Fatal("initial pane not pinned")
+	}
+	active = "two"
+	if st, pane := s.dashboardFor(req); st.PaneID != "" || st.Output != "" || pane != "one" {
+		t.Fatal("missing selection exposed another conversation")
+	}
+	s.selectPane(req, "")
+	if st, pane := s.dashboardFor(req); st.PaneID != "two" || pane != "" {
+		t.Fatal("automatic selection not restored")
 	}
 }

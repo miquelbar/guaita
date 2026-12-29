@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -107,7 +108,16 @@ func CreateSession(kind, sourcePane string) (string, error) {
 }
 
 func CreateSessionWithMode(kind, sourcePane, mode string, confirmed bool) (string, error) {
+	return CreateSessionWithModel(kind, sourcePane, mode, confirmed, "")
+}
+func CreateSessionWithModel(kind, sourcePane, mode string, confirmed bool, model string) (string, error) {
 	flags, err := permissionArgs(kind, mode, confirmed)
+	if model != "" {
+		if !slices.Contains(ModelsForAgent(kind), model) {
+			return "", ErrAgentKind
+		}
+		flags = append(flags, "--model", model)
+	}
 	if err != nil {
 		return "", err
 	}

@@ -58,6 +58,9 @@ func (s *Server) inboxBySession() func(herdr.NativeSession) []request.Request {
 }
 
 func (s *Server) withRequestLink(page string) string {
+	if len(s.cfg.ChatProviders) > 0 {
+		return strings.ReplaceAll(page, "<!-- request-inbox-link -->", `<a href="/chat" style="color:inherit;padding:8px">Chats</a>`)
+	}
 	if s.requests == nil {
 		return page
 	}

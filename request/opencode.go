@@ -64,7 +64,7 @@ func (s openCodeSource) call(ctx context.Context, method, path string, body any)
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK && !(method == http.MethodPost && strings.HasSuffix(path, "/prompt_async") && resp.StatusCode == http.StatusNoContent) {
 		resp.Body.Close()
 		return nil, ErrUnavailable
 	}

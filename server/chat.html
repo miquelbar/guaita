@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Chats · Guaita</title>
+<style nonce="__NONCE__">
+:root{color-scheme:dark;font:16px/1.5 system-ui;background:#090e19;color:#edf2fb;--muted:#a9bbd4;--line:#28364c;--blue:#8dd9fa}
+*{box-sizing:border-box;min-width:0}
+body{margin:auto;max-width:52rem;height:100dvh;padding:max(12px,env(safe-area-inset-top)) 14px max(12px,env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:10px}
+header,nav,form,footer{display:flex;gap:10px;align-items:center}
+h1{font-size:21px;margin:0 auto 0 0}
+a{color:var(--blue)}
+select,textarea,button{font:inherit;background:#131e30;border:1px solid var(--line);border-radius:11px;padding:9px;color:inherit;max-width:100%}
+select,textarea{flex:1}
+button{cursor:pointer;min-height:44px}
+button:disabled{opacity:.55}
+summary{cursor:pointer;padding:6px 0}
+details,small,#state,#receipt{color:var(--muted);font-size:14px;overflow-wrap:anywhere}
+details[open]{max-height:34dvh;overflow:auto}
+main{flex:1;overflow:auto;overscroll-behavior:contain;border-block:1px solid var(--line);padding-block:12px}
+article{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 18px;max-width:96%;padding:10px}
+article.user{background:#1b3654;border-radius:16px 16px 3px 16px;width:fit-content;margin-left:auto}
+strong{font-size:13px;color:var(--blue);display:block;margin-bottom:4px}
+#send,#question{background:var(--blue);color:#08223a;font-weight:650;padding:11px;border-radius:12px}
+#question{text-align:center}
+textarea{resize:vertical;max-height:30dvh}
+#receipt:empty,[hidden]{display:none}
+#state{margin-left:auto}
+#empty{text-align:center;color:var(--muted);margin:14vh auto;width:85%}
+</style>
+<header><h1>Chats</h1><a href="/requests">Requests</a><a href="/">Monitor</a></header>
+<nav><select id="threads" aria-label="Conversation"></select><button id="refresh">Refresh</button></nav>
+<details id="setup" hidden><summary>Manage shared conversations</summary>
+<small>Link only conversations you want the paired device to read and control. Links last until removed or Guaita restarts.</small>
+<nav><select id="available" aria-label="Available conversation"></select><button id="link">Link</button></nav>
+<button id="remove">Unlink current chat</button></details>
+<details><summary id="health">Connection details</summary><small id="details"></small></details>
+<main id="timeline" tabindex="0" aria-label="Conversation history">
+<button id="older" hidden>Earlier messages</button><div id="empty">Link a conversation on the host, then refresh here.</div><div id="rows"></div>
+</main>
+<a id="question" hidden>Answer in Requests</a>
+<div id="receipt" role="status"></div>
+<footer><select id="model" aria-label="Model for this message"></select><span id="state" role="status"></span></footer>
+<form><textarea id="draft" rows="2" placeholder="Message" aria-label="Message"></textarea><button id="send" disabled>Send</button></form>
+<script nonce="__NONCE__">
+const el=id=>document.getElementById(id);
+const threads=el('threads'),available=el('available'),model=el('model'),draft=el('draft'),timeline=el('timeline');
+let chats=[],choices=[],current=null,abort=null,page=null,version='',prior=[],online=false,waiting=false,busy=false;
+const drafts=new Map(),reports=new Map();
+const label=c=>c.source+' · '+(c.info.name || 'Conversation')+' · '+c.info.id.slice(-8);
+const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+function buttons(){
+    const features=current?.info.features||[];
+    const connected=online&&!!page&&features.includes('send')&&(!page.turn||features.includes('steer'));
+    draft.disabled=!current||busy;
+    el('send').disabled=!connected||busy||waiting||!draft.value.trim();
+    model.disabled=!connected||busy||Boolean(page?.turn);
+    threads.disabled=busy||!chats.length;
+    el('remove').disabled=busy||!current;
+    el('link').disabled=busy||!choices.length;
+    el('refresh').disabled=busy;
+}
+async function load(preferred=threads.value||location.hash.slice(1)){
+    const res=await fetch('/api/chats?discover=1',{cache:'no-store'});
+    if(!res.ok)throw Error();
+    const data=await res.json();
+    chats=data.linked||[];
+    choices=(data.available||[]).filter(c=>!chats.some(a=>a.source===c.source&&a.info.id===c.info.id));
+    threads.replaceChildren(...chats.map(c=>new Option(label(c),c.key)));
+    if(!chats.length) threads.append(new Option('No linked chats',''));
+    available.replaceChildren(...choices.map((c,i)=>new Option(label(c),i)));
+    if(!choices.length)available.append(new Option('No other sessions',''));
+    if(chats.some(c=>c.key===preferred))threads.value=preferred;
+    else if(chats.length&&(preferred||chats.length>1)){
+        threads.prepend(new Option('Choose a conversation',''));
+        threads.value='';
+    }
+    el('setup').hidden=!data.admin;
+    el('setup').open=data.admin&&!chats.length;
+    select();
+    if(data.offline?.length)el('receipt').textContent='Unavailable · '+data.offline.join(', ');
+}
+function select(){
+    abort?.abort();
+    abort=new AbortController();
+    current=chats.find(c=>c.key===threads.value);
+    history.replaceState(null,'',current?'#'+current.key:location.pathname);
+    el('empty').textContent=chats.length?'Choose a conversation above.':'Link a conversation on the host, then refresh here.';
+    version='';page=null;prior=[];online=false;waiting=false;
+    el('rows').replaceChildren();el('older').hidden=true;el('question').hidden=true;
+    el('empty').hidden=!!current;
+    el('health').textContent=current?'Connecting…':'Connection details';
+    el('details').textContent='';el('state').textContent='';
+    el('receipt').textContent=reports.get(current?.key)||'';
+    draft.value=drafts.get(current?.key)||'';
+    model.replaceChildren(new Option('Session model',''),...(current?.info.models||[]).map(m=>new Option(m,m)));
+    model.hidden=model.options.length<2;
+    buttons();
+    if(current)watch(current,abort.signal);
+}
+function display(){
+    const bottom=timeline.scrollHeight-timeline.clientHeight-timeline.scrollTop<65;
+    const ids=new Set();
+    const fragment=document.createDocumentFragment();
+    for(const item of [...prior,...page.rows]){
+        if(ids.has(item.id))continue;
+        ids.add(item.id);
+        const row=document.createElement('article'),title=document.createElement('strong');
+        title.textContent=item.role==='agent'?'Agent':item.role==='user'?'You':'Unknown';
+        row.className=item.role==='user'?'user':'agent';
+        row.append(title,document.createTextNode(item.text));fragment.append(row);
+    }
+    el('rows').replaceChildren(fragment);
+    el('older').hidden=!page.cursor;
+    if(bottom)timeline.scrollTop=timeline.scrollHeight;
+}
+async function watch(chat,signal){
+    while(!signal.aborted){
+        try{
+            const params=new URLSearchParams({after:version,base:page?.revision||''});
+            const res=await fetch('/api/chats/'+chat.key+'?'+params,{signal:AbortSignal.any([signal,AbortSignal.timeout(19000)]),cache:'no-store'});
+            if(signal.aborted)return;
+            if([401,403,404,410].includes(res.status)){
+                online=false;page=null;prior=[];el('rows').replaceChildren();el('question').hidden=true;el('older').hidden=true;
+                el('health').textContent='Session closed · Refresh to reconnect';buttons();return;
+            }
+            if(!res.ok)throw Error();
+            if(res.status!==204){
+                const update=await res.json();
+                if(signal.aborted)return;
+                const prev=page?.rows||[];
+                const next=update.page;
+                next.rows=prev.slice(0,update.keep).concat(next.rows||[]);
+                if(page && prev.length && next.rows.length && prev[0].id!==next.rows[0].id){
+                    const cut=prev.findIndex(row=>row.id===next.rows[0].id);
+                    prior=cut>0 ? prior.concat(prev.slice(0,cut)) : [];
+                }
+                if(prior.length&&page)next.cursor=page.cursor;
+                page=next;version=update.version;
+                waiting=Boolean(update.requests?.length);
+                el('question').hidden=!waiting;
+                if(waiting)el('question').href='/requests?chat='+chat.key+'#'+update.requests.map(encodeURIComponent).join(',');
+                el('state').textContent=waiting?'Needs input':page.turn?'Working':'Ready';
+                if(page.turn)model.value='';
+                display();
+            }
+            online=true;
+            el('health').textContent=chat.source+' · Connected';
+            el('details').textContent=[...(chat.info.features||[]), 'Session '+chat.info.id.slice(-8), 'Last sync '+new Date().toLocaleTimeString()].join(' · ');
+            buttons();
+        }catch{
+            if(signal.aborted)return;
+            online=false;buttons();el('health').textContent='Reconnecting…';await delay(1400);
+        }
+    }
+}
+async function manage(link){
+    const c=choices[available.value];
+    if(busy||!(link?c:current))return;
+    if(link&&!confirm('Share history and allow replies for '+label(c)+'?'))return;
+    busy=true;buttons();
+    try{
+        const body=new URLSearchParams(link?{source:c.source,id:c.info.id}:{key:current.key});
+        const r=await fetch('/api/chats',{method:'POST',body});
+        if(!r.ok)throw Error();
+        await load(link?(await r.json()).key:'');
+    }catch{el('receipt').textContent='Could not change the link. Start a first turn in the client, then refresh.'}
+    finally{busy=false;buttons()}
+}
+el('older').onclick=async()=>{
+    const signal=abort.signal,button=el('older');
+    button.disabled=true;
+    try{
+        const r=await fetch('/api/chats/'+current.key+'?cursor='+encodeURIComponent(page.cursor),{signal});
+        if(!r.ok)throw Error();
+        const old=await r.json();
+        if(signal.aborted)return;
+        const height=timeline.scrollHeight,top=timeline.scrollTop;
+        prior=[...(old.rows||[]),...prior];page.cursor=old.cursor;display();
+        timeline.scrollTop=top+timeline.scrollHeight-height;
+    }catch{if(!signal.aborted)el('receipt').textContent='Earlier history unavailable.'}
+    finally{button.disabled=false}
+};
+draft.oninput=()=>{drafts.set(current.key,draft.value);buttons()};
+draft.onkeydown=e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();draft.form.requestSubmit()}};
+draft.form.onsubmit=async e=>{
+    e.preventDefault();if(el('send').disabled)return;
+    const chat=current;
+    busy=true;buttons();
+    const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+    const payload={text:draft.value,revision:page.revision,model:model.value,nonce};
+    let result='Delivery unconfirmed. Check history before retrying.';
+    try{
+        const res=await fetch('/api/chats/'+chat.key,{method:'POST',body:JSON.stringify(payload),headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(20000)});
+        if(res.ok){
+            const ack=await res.json();
+            result=ack.receipt?'Provider accepted · '+ack.receipt.slice(-8):'Submitted · awaiting confirmation in history';
+            drafts.delete(chat.key);draft.value='';model.value='';
+        }else if(res.status===409)result='Conversation changed. Check the latest messages before sending.';
+    }catch{}
+    reports.set(chat.key,result);el('receipt').textContent=result;
+    busy=false;buttons();
+};
+threads.onchange=select;
+el('link').onclick=()=>manage(true);
+el('remove').onclick=()=>manage(false);
+el('refresh').onclick=()=>load().catch(()=>{el('health').textContent='Unable to refresh'});
+buttons();el('refresh').click();
+</script>
+</html>

@@ -124,54 +124,13 @@ func captureRows(output string, logical bool) []captureRow {
 	return rows[max(0, len(rows)-activityCount):]
 }
 
-// Use the current screen on disagreement. Extend it only across a unique
-// consecutive pair, so an identical last reply cannot join different turns.
+// A terminal can host several threads. Scrollback and repeated text
+// cannot establish continuity. Never concatenate two acquisition windows.
 func captureWindow(output, capture string) []captureRow {
-	visible := captureRows(output, false)
-	if capture == "" {
-		return visible
+	if output != "" {
+		return captureRows(output, false)
 	}
-	recent := captureRows(capture, true)
-	if len(visible) == 0 {
-		return recent
-	}
-	if len(recent) == 0 {
-		return visible
-	}
-	type pair struct{ a, b captureRow }
-	index := func(rows []captureRow) map[pair]int {
-		found := make(map[pair]int)
-		for i := 1; i < len(rows); i++ {
-			key := pair{rows[i-1], rows[i]}
-			if _, exists := found[key]; exists {
-				found[key] = -1
-			} else {
-				found[key] = i
-			}
-		}
-		return found
-	}
-	left, right := index(recent), index(visible)
-	for i := 1; i < len(visible); i++ {
-		key := pair{visible[i-1], visible[i]}
-		j := left[key]
-		if j <= 0 || right[key] != i || key.a == key.b {
-			continue
-		}
-		for k := 0; i+k < len(visible) && j+k < len(recent); k++ {
-			if visible[i+k] != recent[j+k] {
-				return visible
-			}
-		}
-		if len(recent)-j >= len(visible)-i {
-			return recent
-		}
-		return append(recent[:j], visible[i:]...)
-	}
-	if len(visible) == 1 && recent[len(recent)-1] == visible[0] {
-		return recent
-	}
-	return visible
+	return captureRows(capture, true)
 }
 
 func (s *ActivitySnapshot) ProjectCapture(output, capture string) []ActivityMessage {

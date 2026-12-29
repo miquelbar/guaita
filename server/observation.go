@@ -1,6 +1,7 @@
 package server
 
 import (
+	"net/http"
 	"time"
 
 	"guaita/herdr"
@@ -83,4 +84,28 @@ func (s *Server) withPrompt(status herdr.AgentStatus) herdr.AgentStatus {
 		}
 	}
 	return status
+}
+
+// Default to a stable selection. Only an explicit Automatic choice allows
+// another pane's prompt to switch the conversation under a reader.
+func (s *Server) dashboardFor(r *http.Request) (herdr.AgentStatus, string) {
+	preferred := s.preferredPane(r)
+	st := s.dashboardStatus(preferred)
+	if preferred == "" && st.PaneID != "" && len(st.Panes) > 0 {
+		admin := s.isLocalAdmin(r)
+		s.mu.Lock()
+		if admin && !s.adminAuto && s.adminPane == "" {
+			s.adminPane = st.PaneID
+			preferred = st.PaneID
+		}
+		if !admin && !s.mobileAuto && s.mobilePane == "" {
+			s.mobilePane = st.PaneID
+			preferred = st.PaneID
+		}
+		s.mu.Unlock()
+	}
+	if preferred != "" && preferred != st.PaneID {
+		return herdr.AgentStatus{Panes: st.Panes, HerdrOnline: st.HerdrOnline}, preferred
+	}
+	return st, preferred
 }

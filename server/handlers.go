@@ -57,6 +57,7 @@ type Config struct {
 	ConfigPath      string
 	SessionStore    *config.ProfileStore
 	RequestSources  []string
+	ChatProviders   map[string]request.ChatProvider
 }
 
 type authFailureRecord struct {
@@ -160,37 +161,41 @@ type AuditEntry struct {
 
 // Server provides HTTP and WebSocket handlers for Guaita.
 type Server struct {
-	voiceBusy         atomic.Bool
-	attachmentBusy    atomic.Bool
-	attachmentSender  func(string, string) error
-	voiceStreaming    atomic.Bool
-	mu                sync.RWMutex
-	cfg               Config
-	pairingClaimed    bool
-	activeVerifier    string
-	activeSessionEnd  time.Time
-	activeAdminCookie string
-	mobilePane        string
-	adminPane         string
-	telegramNotifier  *notify.TelegramNotifier
-	bannedIPs         map[string]time.Time
-	auditLog          []AuditEntry
-	hub               *Hub
-	limiter           *authRateLimiter
-	upgrader          websocket.Upgrader
-	statusProvider    func() (herdr.AgentStatus, error)
-	actionSender      func(string) error
-	actionPaneSender  func(string, string) error
-	interactionSender func(string, string, string, bool, herdr.AgentStatus) error
-	activityReader    herdr.ActivityReader
-	promptMu          sync.Mutex
-	dashboard         dashboardObservation
-	prompts           map[string]observedPrompt
-	telegramActionMu  sync.Mutex
-	requests          *request.Store
-	notificationMu    sync.Mutex
-	terminalEvents    []notify.NotificationEvent
-	requestEvents     []notify.NotificationEvent
+	voiceBusy             atomic.Bool
+	attachmentBusy        atomic.Bool
+	attachmentSender      func(string, string) error
+	voiceStreaming        atomic.Bool
+	mu                    sync.RWMutex
+	cfg                   Config
+	pairingClaimed        bool
+	activeVerifier        string
+	activeSessionEnd      time.Time
+	activeAdminCookie     string
+	mobilePane            string
+	adminPane             string
+	adminAuto, mobileAuto bool
+	telegramNotifier      *notify.TelegramNotifier
+	bannedIPs             map[string]time.Time
+	auditLog              []AuditEntry
+	hub                   *Hub
+	limiter               *authRateLimiter
+	upgrader              websocket.Upgrader
+	statusProvider        func() (herdr.AgentStatus, error)
+	actionSender          func(string) error
+	actionPaneSender      func(string, string) error
+	interactionSender     func(string, string, string, bool, herdr.AgentStatus) error
+	activityReader        herdr.ActivityReader
+	promptMu              sync.Mutex
+	dashboard             dashboardObservation
+	prompts               map[string]observedPrompt
+	telegramActionMu      sync.Mutex
+	requests              *request.Store
+	linkMu                sync.Mutex
+	chatMu                sync.Mutex
+	chats                 map[string]*linkedChat
+	notificationMu        sync.Mutex
+	terminalEvents        []notify.NotificationEvent
+	requestEvents         []notify.NotificationEvent
 }
 
 // New creates and configures a new Server instance.
@@ -225,7 +230,7 @@ func New(cfg Config) *Server {
 		hub:               NewHub(),
 		limiter:           newAuthRateLimiter(),
 	}
-	if len(cfg.RequestSources) > 0 {
+	if len(cfg.RequestSources) > 0 || len(cfg.ChatProviders) > 0 {
 		s.requests = request.NewStore(cfg.RequestSources, s.updateRequestNotifications)
 	}
 	session, err := cfg.SessionStore.LoadSession()
@@ -360,6 +365,11 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/admin/{$}", s.HandleAdmin)
 	mux.HandleFunc("/ws", s.HandleWebSocket)
 	mux.HandleFunc("/api/status", s.HandleStatus)
+	mux.HandleFunc("GET /chat", s.chatPage)
+	for _, method := range []string{"GET", "POST"} {
+		mux.HandleFunc(method+" /api/chats", s.chatsAPI)
+		mux.HandleFunc(method+" /api/chats/{key}", s.chatAPI)
+	}
 	mux.HandleFunc("GET /requests", s.handleRequestsPage)
 	mux.HandleFunc("GET /api/requests", s.handleRequests)
 	mux.HandleFunc("POST /api/requests/{id}/reply", s.handleRequestReply)
@@ -419,6 +429,7 @@ func (s *Server) revokeRemoteSessionLocked() error {
 func (s *Server) clearRemoteSessionLocked() {
 	s.activeVerifier = ""
 	s.mobilePane = ""
+	s.mobileAuto = false
 	s.activeSessionEnd = time.Time{}
 	s.hub.DisconnectRemote()
 }
@@ -911,8 +922,10 @@ func (s *Server) selectPane(r *http.Request, pane string) {
 	defer s.mu.Unlock()
 	if admin {
 		s.adminPane = pane
+		s.adminAuto = pane == ""
 	} else {
 		s.mobilePane = pane
+		s.mobileAuto = pane == ""
 	}
 }
 
@@ -1218,8 +1231,7 @@ func (s *Server) HandleStatus(w http.ResponseWriter, r *http.Request) {
 	if !s.checkRemoteAuth(w, r) {
 		return
 	}
-	preferred := s.preferredPane(r)
-	status := s.dashboardStatus(preferred)
+	status, preferred := s.dashboardFor(r)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(s.sessionSnapshot(status, preferred))
 }
@@ -1296,7 +1308,7 @@ func (s *Server) activitySnapshot(status herdr.AgentStatus, readCapture func(str
 		s.activityReader.AddCodexCaptureTimes(activity, status.WorkingDir, status.Output)
 		return activity, ""
 	}
-	capture = s.activityReader.RetainCodexCapture(activity, capture)
+	// History may corroborate visible rows, but never extends the current frame.
 	s.activityReader.AddCodexCaptureTimes(activity, status.WorkingDir, capture)
 	return activity, capture
 }
@@ -1381,8 +1393,7 @@ func (s *Server) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	var lastPairingURL string
 	writeStatus := func() error {
-		preferred := s.preferredPane(r)
-		status := s.dashboardStatus(preferred)
+		status, preferred := s.dashboardFor(r)
 		payload := s.sessionSnapshot(status, preferred)
 		if isLocal {
 			payload.Clients = s.hub.ListClients()
@@ -1677,11 +1688,12 @@ func (s *Server) HandleAgentTools(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	type agentOption struct {
 		herdr.AgentTool
-		Modes []herdr.PermissionMode `json:"modes,omitempty"`
+		Models []string               `json:"models,omitempty"`
+		Modes  []herdr.PermissionMode `json:"modes,omitempty"`
 	}
 	options := []agentOption{}
 	for _, tool := range herdr.AvailableAgentTools() {
-		options = append(options, agentOption{tool, herdr.ModesForAgent(tool.ID)})
+		options = append(options, agentOption{tool, herdr.ModelsForAgent(tool.ID), herdr.ModesForAgent(tool.ID)})
 	}
 	_ = json.NewEncoder(w).Encode(options)
 }
@@ -1711,7 +1723,7 @@ func (s *Server) HandleCreatePane(w http.ResponseWriter, r *http.Request) {
 	if !s.readSessionForm(w, r) {
 		return
 	}
-	paneID, err := herdr.CreateSessionWithMode(r.PostForm.Get("agent"), r.PostForm.Get("pane_id"), r.PostForm.Get("mode"), r.PostForm.Get("confirmed") == "1")
+	paneID, err := herdr.CreateSessionWithModel(r.PostForm.Get("agent"), r.PostForm.Get("pane_id"), r.PostForm.Get("mode"), r.PostForm.Get("confirmed") == "1", r.PostForm.Get("model"))
 	switch {
 	case errors.Is(err, herdr.ErrAgentKind):
 		http.Error(w, "Unsupported agent", http.StatusBadRequest)

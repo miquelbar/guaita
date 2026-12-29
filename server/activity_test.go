@@ -140,7 +140,7 @@ func TestCodexActivityFallsBackWhileSessionReferenceIsStale(t *testing.T) {
 	}
 }
 
-func TestCodexCaptureRetainsVerifiedHistoryAcrossStatusSnapshots(t *testing.T) {
+func TestUnboundTerminalDoesNotCarryHistoryAcrossMatchingTurns(t *testing.T) {
 	srv := New(Config{})
 	status := herdr.AgentStatus{PaneID: "fixture-pane", TerminalID: "fixture-terminal", CodexActivity: true}
 	const older = "› Draft the example release notes.\n\n• The release notes are ready.\n\n"
@@ -153,11 +153,11 @@ func TestCodexCaptureRetainsVerifiedHistoryAcrossStatusSnapshots(t *testing.T) {
 		return history
 	}
 	frame(older + overlap)
-	if got := frame(overlap + newer); got != older+overlap+newer {
-		t.Fatalf("new snapshot lost verified lines:\n%s", got)
+	if got := frame(overlap + newer); got != overlap+newer {
+		t.Fatalf("cross-thread history imported:\n%s", got)
 	}
-	if got := frame(overlap + newer); got != older+overlap+newer {
-		t.Fatalf("a new client could not load the earlier history:\n%s", got)
+	if got := frame(overlap + newer); got != overlap+newer {
+		t.Fatalf("another client inherited history:\n%s", got)
 	}
 	const other = "› Start a different example conversation.\n\n• This is a new thread with different content.\n"
 	if got := frame(other); got != other {

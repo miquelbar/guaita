@@ -65,7 +65,7 @@ func normalizedSubmission(value string) string {
 }
 
 func observeCodexSubmission(output, message string) codexSubmissionFrame {
-	lines := strings.Split(strings.ReplaceAll(withoutCodexSidebar(output), "\r\n", "\n"), "\n")
+	lines := strings.Split(strings.ReplaceAll(strings.TrimRight(withoutCodexSidebar(output), " \r\t\n"), "\r\n", "\n"), "\n")
 	footer := -1
 	for i := len(lines) - 1; i >= max(0, len(lines)-12); i-- {
 		if codexSubmissionFooter(lines[i]) {
@@ -82,7 +82,7 @@ func observeCodexSubmission(output, message string) codexSubmissionFrame {
 			composer = i
 			break
 		}
-		if line := lines[i]; strings.TrimSpace(line) != "" && !strings.HasPrefix(line, "  ") {
+		if line := lines[i]; strings.Trim(line, " ─━") != "" && !strings.HasPrefix(line, "  ") {
 			break
 		}
 	}

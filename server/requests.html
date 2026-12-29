@@ -32,6 +32,12 @@
 <div id="requests"></div>
 </main>
 <script nonce="__NONCE__">
+    const chatKey = new URLSearchParams(location.search).get('chat');
+    if (/^[0-9a-f]{32}$/.test(chatKey || '')) {
+        const back = document.querySelector('header a');
+        back.href = '/chat#' + chatKey;
+        back.textContent = 'Back to chat';
+    }
     const sourceStatus = document.getElementById('sourceStatus');
     const feedback = document.getElementById('feedback');
     const list = document.getElementById('requests');

@@ -78,3 +78,21 @@ assert.notEqual(composerKey('p','first','one'),composerKey('p','first','two'));
 		t.Fatalf("%v: %s", err, out)
 	}
 }
+
+func TestSubmissionDoesNotInventAnotherMessage(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	start := strings.Index(workspaceScript, "sent(text, pane, { questionID")
+	end := strings.Index(workspaceScript[start:], "\n        };")
+	script := `const findQuestion=()=>null,updateEmpty=()=>{};
+ function append(){throw Error('Local echo duplicated a provider message')}
+ const chat={` + workspaceScript[start:start+end] + `};
+ chat.sent('Fictional text','pane',{composer:true,at:new Date()});
+ chat.sent('Choice','pane',{composer:false,at:new Date()});
+ `
+	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+}

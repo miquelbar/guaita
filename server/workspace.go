@@ -34,7 +34,8 @@ const permissionButton = `<button class="session-icon-button permission-toggle" 
         <button type="button" class="session-icon-button permission-close" aria-label="Close settings" autofocus><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
     </div>
     <p class="permission-source"></p>
-    <h3>Permissions</h3>
+    <details class="session-health"><summary>Connection details</summary><p></p></details>
+    <h3>Model and permissions</h3>
     <p class="permission-help"></p>
     <pre class="permission-screen" hidden tabindex="0" aria-label="Agent controls"></pre>
     <div class="permission-actions"></div>
@@ -47,6 +48,7 @@ const sessionControls = `
         <option value="">Loading agents…</option>
     </select>
     <button type="submit" disabled>New session</button>
+    <label class="launch-mode" hidden>Model<select name="model"></select></label>
     <label class="launch-mode" hidden>Permissions
         <select name="mode" aria-describedby="launch-help"></select>
     </label>
@@ -1390,7 +1392,6 @@ const workspaceScript = attachmentScript + `
         const pendingByPane = new Map();
         const observedByPane = new Map();
         const activityByPane = new Map();
-        const recentByPane = new Map();
         const empty = container.querySelector('.conversation-empty');
         const emptyStatus = empty.querySelector('.conversation-status');
         const emptyHint = empty.querySelector('.conversation-hint');
@@ -1418,21 +1419,6 @@ const workspaceScript = attachmentScript + `
         const questionTime = questionFooter.querySelector('[data-time="seen"]');
         questionText.before(createConversationMeta('agent', 'Agent'));
         questionText.after(requests, questionFooter);
-
-        function echoText(text) {
-            return text.trim().replace(/\s+/g, ' ');
-        }
-
-        function matchesEcho(observed, sent) {
-            return echoText(observed) === echoText(sent);
-        }
-
-        function recentSends(pane, at) {
-            const recent = (recentByPane.get(pane) || []).filter(item => at - item.at <= 60000);
-            if (recent.length) recentByPane.set(pane, recent);
-            else recentByPane.delete(pane);
-            return recent;
-        }
 
         function markLiveQuestion(message) {
             if (liveQuestion !== message) {
@@ -1500,16 +1486,11 @@ const workspaceScript = attachmentScript + `
             const current = data.activity || {session: '', terminal: ''};
             const previous = activityByPane.get(activePane);
             if (previous && current.session !== previous.session) {
-                if (current.terminal === previous.terminal && !previous.native) {
-                    for (const item of observedByPane.get(activePane) || []) item.message.remove();
-                } else {
-                    for (const row of container.querySelectorAll('[data-message-pane]')) {
-                        if (row.dataset.messagePane === activePane) row.remove();
-                    }
-                    pendingByPane.delete(activePane);
-                    recentByPane.delete(activePane);
-                    markLiveQuestion(null);
+                for (const row of container.querySelectorAll('[data-message-pane]')) {
+                    if (row.dataset.messagePane === activePane) row.remove();
                 }
+                pendingByPane.delete(activePane);
+                markLiveQuestion(null);
                 observedByPane.delete(activePane);
             }
             if (previous && Array.isArray(current.messages) !== previous.native) {
@@ -1528,9 +1509,11 @@ const workspaceScript = attachmentScript + `
             const fileKey = files && Array.from(files.values(), file => file.id).join();
             const previous = new Map((observedByPane.get(activePane) || []).map(item => [item.id, item]));
             const seenAt = new Date();
-            const recent = recentSends(activePane, seenAt);
+            const ids = new Set();
             const observed = [];
             for (const item of messages) {
+                if (!item.id || ids.has(item.id)) continue;
+                ids.add(item.id);
                 const at = item.timestamp ? new Date(item.timestamp) : null;
                 const originalTime = at && Number.isFinite(at.getTime()) ? at : null;
                 const existing = previous.get(item.id);
@@ -1555,18 +1538,13 @@ const workspaceScript = attachmentScript + `
                     observed.push(existing);
                     continue;
                 }
-                const sentIndex = item.role === 'user' ? recent.findIndex(send => matchesEcho(item.text, send.text) &&
-                    (!originalTime || originalTime >= send.at - 2000)) : -1;
-                const send = sentIndex === -1 ? null : recent.splice(sentIndex, 1)[0];
-                if (!send?.questionID) send?.message.remove();
                 const message = append(activePane, item.role, item.role === 'user' ? 'You' : item.role === 'agent' ? 'Agent' : 'Terminal', item.text, {
-                    sentAt: originalTime || send?.at,
+                    sentAt: originalTime,
                     seenAt,
                     files, observed: true
                 });
-                if (send?.questionID) send.message.replaceWith(message);
                 renderActivityImages(message, activityByPane.get(activePane)?.session, item.images);
-                observed.push({ ...item, fileKey, message, seenAt, originalTime, sentAt: send?.at });
+                observed.push({ ...item, fileKey, message, seenAt, originalTime });
             }
             for (const item of previous.values()) item.message.remove();
             let before = pendingConversationMessage(activePane);
@@ -1587,7 +1565,7 @@ const workspaceScript = attachmentScript + `
                 receiveConversationMessages(data.activity.messages, data.files);
                 return;
             }
-            if (!data.codex_activity || activityByPane.get(activePane)?.native) return;
+            if (activityByPane.get(activePane)?.native) return;
             receiveConversationMessages(data.captured || []);
         }
 
@@ -1639,11 +1617,14 @@ const workspaceScript = attachmentScript + `
                 receiveMessages(data);
                 updateTerminalPreview(data);
                 for (const pane of data.panes || []) {
-                    if (pane.pane_id !== activePane && !pane.waiting) pendingByPane.delete(pane.pane_id);
+                    if (pane.pane_id !== activePane && !pane.waiting) {
+                        pendingByPane.get(pane.pane_id)?.message.remove();
+                        pendingByPane.delete(pane.pane_id);
+                    }
                 }
                 if (!activePane || !data.waiting) {
                     const pending = pendingByPane.get(activePane);
-                    if (pending?.opening) pending.message.remove();
+                    pending?.message.remove();
                     markLiveQuestion(null);
                     pendingByPane.delete(activePane);
                     controls.remove();
@@ -1656,7 +1637,7 @@ const workspaceScript = attachmentScript + `
                 }
                 if (data.prompt_type === 'terminal_review') {
                     const pending = pendingByPane.get(activePane);
-                    if (pending?.opening) pending.message.remove();
+                    pending?.message.remove();
                     markLiveQuestion(null);
                     pendingByPane.delete(activePane);
                     empty.hidden = true;
@@ -1668,7 +1649,7 @@ const workspaceScript = attachmentScript + `
                 const isNew = !pending || key !== pending.key;
                 const standalone = hasActiveQuestion(data);
                 if (isNew) {
-                    if (pending?.opening) pending.message.remove();
+                    pending?.message.remove();
                     const label = data.prompt_type === 'codex_approval' ? 'Agent · Approval' :
                         data.prompt_options?.length ? 'Agent · Choice' :
                         data.prompt_type === 'pending_question' ? 'Agent · Pending question' :
@@ -1690,35 +1671,15 @@ const workspaceScript = attachmentScript + `
                 }
                 updateEmpty();
             },
-            sent(text, pane, { questionID, at, composer }) {
+            sent(text, pane, { questionID }) {
                 const question = findQuestion(pane, questionID);
                 if (question) {
                     question.dataset.answered = '';
                     if (question === liveQuestion) markLiveQuestion(null);
                     if (pane === activePane && questionPanel.dataset.pendingQuestion === questionID) questionPanel.hidden = true;
                 }
-                if (composer) {
-                    // A terminal echo may arrive before the action response.
-                    const echo = observedByPane.get(pane)?.find(item => item.role === 'user' &&
-                        !item.sentAt && item.seenAt >= at && (!item.originalTime || item.originalTime >= at - 2000) &&
-                        matchesEcho(item.text, text));
-                    if (echo) {
-                        if (question && (echo.message.compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING)) {
-                            container.insertBefore(question, echo.message);
-                        }
-                        echo.sentAt = at;
-                        if (!echo.originalTime) setConversationTime(echo.message.querySelector('[data-time="sent"]'), at, 'Sent');
-                        updateEmpty();
-                        return;
-                    }
-
-                }
-                const message = append(pane, composer ? 'user' : 'action', composer ? 'You' : 'Action', text, { questionID, sentAt: at });
-                if (composer) {
-                    const recent = recentSends(pane, at);
-                    recent.push({ text, at, message, questionID });
-                    recentByPane.set(pane, recent);
-                }
+                // Submission state belongs in the composer. Only an observed
+                // provider item or a terminal row belongs in the transcript.
                 updateEmpty();
             }
         };
@@ -1781,7 +1742,7 @@ const workspaceScript = attachmentScript + `
                 const observed = record.older.concat(record.screen);
                 const overlap = terminalOverlap(archive, observed);
                 // A passive archive may end a frame earlier or later than the live capture.
-                record.older = archive.slice(0, archive.length - overlap).concat(record.older);
+                if (overlap > 1) record.older = archive.slice(0, archive.length - overlap).concat(record.older);
                 record.loaded = true;
                 if (pane === active) render();
             } catch {
@@ -1799,7 +1760,7 @@ const workspaceScript = attachmentScript + `
                     loadScrollback();
                 }
             },
-            receive(pane, output) {
+            receive(pane, output, session) {
                 pane = pane || '';
                 if (pane !== active) {
                     active = pane;
@@ -1807,8 +1768,9 @@ const workspaceScript = attachmentScript + `
                 }
                 if (pane && output !== undefined) {
                     let record = histories.get(pane);
-                    if (!record) {
-                        record = { output: '', older: [], screen: [] };
+                    if (!record || record.session !== session) {
+                        needsBottom = true;
+                        record = { session, output: '', older: [], screen: [] };
                         histories.set(pane, record);
                     }
                     if (output !== record.output) {
@@ -1816,7 +1778,8 @@ const workspaceScript = attachmentScript + `
                         if (next.length) {
                             const overlap = terminalOverlap(record.screen, next);
                             const redraw = !overlap && record.screen[0] === next[0] && next.length >= record.screen.length;
-                            if (!redraw) record.older = record.older.concat(record.screen.slice(0, record.screen.length - overlap));
+                            if (overlap > 1) record.older = record.older.concat(record.screen.slice(0, record.screen.length - overlap)).slice(-5000);
+                            else if (!redraw) record.older = [];
                             record.screen = next;
                         }
                         record.output = output;
@@ -2233,6 +2196,7 @@ const workspaceScript = attachmentScript + `
         const agent = createForm.elements.namedItem('agent');
         const createButton = createForm.querySelector('button');
         const operationFeedback = panel.querySelector('.session-operation-status');
+        const launchModel = createForm.elements.namedItem('model');
         const launchMode = createForm.elements.namedItem('mode');
         const launchHelp = createForm.querySelector('small');
         let tools = [];
@@ -2244,6 +2208,9 @@ const workspaceScript = attachmentScript + `
             return option;
         }
         function resetModes() {
+            const models = tools.find(t => t.id === agent.value)?.models || [];
+            launchModel.closest('label').hidden = !models.length;
+            launchModel.replaceChildren(new Option('Agent default', ''), ...models.map(m => new Option(m, m)));
             const modes = tools.find(t => t.id === agent.value)?.modes || [];
             launchMode.closest('label').hidden = !modes.length;
             launchMode.replaceChildren(new Option('Agent default', ''), ...modes.map(m => new Option(m.name, m.id)));
@@ -2307,6 +2274,13 @@ const workspaceScript = attachmentScript + `
             const kind = livePane?.agent;
             const name = agentNames[kind] || kind || 'Terminal';
             settings.querySelector('.permission-source').textContent = [...new Set([name, livePane?.title, active].filter(Boolean))].join(' · ');
+            settings.querySelector('.session-health p').textContent = [
+                livePane?.backend, livePane?.agent_state,
+                Array.isArray(liveData.activity?.messages) ? 'Native history' : 'Terminal fallback',
+                (liveData.captured || []).filter(m => m.role === 'terminal').length + ' unattributed rows',
+                liveData.native_request ? 'Native request' : liveData.interaction?.input,
+                'Updated ' + new Date().toLocaleTimeString()
+            ].filter(Boolean).join(' · ');
             const signature = JSON.stringify([control, liveData?.waiting, livePane?.agent_state]);
             if (renderedVersion === signature) return;
             renderedVersion = signature;
@@ -2314,7 +2288,14 @@ const workspaceScript = attachmentScript + `
             permissionActions.replaceChildren();
             permissionScreen.hidden = true;
             if (['select','picker','toggle'].includes(control?.action)) permissionResult.textContent = '';
-            if (control?.action === 'select') {
+            if (['model','effort'].includes(control?.action)) {
+                permissionResult.textContent = '';
+                permissionHelp.textContent = control.action === 'model' ? 'Choose a model, then reasoning depth.' : 'Choose reasoning depth for this session only.';
+                control.choices.forEach((choice, index) => permissionButton(choice, index+1, 'mode-option' + (index === control.cursor ? ' current-mode' : '')));
+                permissionButton('↑ Previous', 'up');
+                permissionButton('↓ Next', 'down');
+                permissionButton('Back', 'esc');
+            } else if (control?.action === 'select') {
                 permissionHelp.textContent = 'Choose a mode for this Codex session.';
                 control.choices.forEach((choice, index) => {
                     const current = choice.includes('(current)');
@@ -2352,6 +2333,7 @@ const workspaceScript = attachmentScript + `
                 permissionHelp.textContent = control.action === 'palette' ?
                     'Find the auto-approve toggle in the OpenCode command palette.' :
                     'Review the available modes and current selection in ' + name + '.';
+                if (kind === 'codex' && control.action === 'open') permissionButton('Change model', 'model', 'primary');
                 permissionButton(control.action === 'palette' ? 'Find auto-approve' : 'Open ' + name + ' permissions', control.action, 'primary');
             } else {
                 permissionHelp.textContent = livePane?.agent_state === 'working' ? 'Wait for this turn to finish before changing permissions.' :
@@ -2401,6 +2383,10 @@ const workspaceScript = attachmentScript + `
                 if (!response.ok) throw new Error();
                 permissionResult.textContent = action === 'cycle' ? 'Shortcut sent. Check the agent status above.' :
                     (action === 'open' || action === 'palette') && liveData.permissions?.version === control.version ? 'Check Terminal if the menu does not appear.' : '';
+                if (control.action === 'effort' && /^[0-9]+$/.test(action) && !button.textContent.includes('…')) {
+                    settings.close();
+                    report('Model selection sent for this session.');
+                }
                 if (['select','picker','toggle'].includes(control.action) && !['up','down'].includes(action)) {
                     settings.close();
                     if (button.textContent.startsWith('Full Access')) document.querySelector('[data-view="terminal"], [data-admin-view="term"]').click();
@@ -2463,7 +2449,7 @@ const workspaceScript = attachmentScript + `
             sendButton.textContent = sendingDraftPane && sendingDraftPane === active ? 'Sending…' : 'Send';
             sendButton.disabled = recording || !connected || !active || (Boolean(activeQuestion) && !acceptsQuestionReply) || pendingSelection !== null ||
                 sending || changingSessions || (!input.value.trim() && (activeQuestion || !attachments.ready())) || needsReview(draft) || draftContextChanged(draft);
-            launchMode.disabled = agent.disabled = createButton.disabled = !connected || !herdrAvailable || !agent.value ||
+            launchModel.disabled = launchMode.disabled = agent.disabled = createButton.disabled = !connected || !herdrAvailable || !agent.value ||
                 loadingAgents || changingSessions || pendingSelection !== null;
             for (const close of list.querySelectorAll('.session-close')) {
                 close.disabled = !connected || changingSessions || pendingSelection !== null;
@@ -2528,7 +2514,7 @@ const workspaceScript = attachmentScript + `
                 };
             });
             sessions.sort((a, b) => Number(b.state === 'waiting') - Number(a.state === 'waiting'));
-            const rows = [{ id: '', name: 'Automatic', state: 'auto', details: 'Prioritizes sessions that need you' }, ...sessions];
+            const rows = [{ id: '', name: 'Automatic', state: 'auto', details: 'Switches to sessions that need you' }, ...sessions];
             const signature = JSON.stringify([rows, selected, active]);
             if (listSignature === signature) return;
             listSignature = signature;
@@ -2664,7 +2650,7 @@ const workspaceScript = attachmentScript + `
             if (herdrAvailable && agent.value && !loadingAgents) {
                 const option = describeMode();
                 if (option?.risk && !window.confirm(option.name + ' for this new session? ' + option.detail)) return;
-                changeSessions('create', { agent: agent.value, pane_id: sourcePane, mode: option?.id || '', confirmed: option?.risk ? '1' : '0' });
+                changeSessions('create', { agent: agent.value, model: launchModel.value, pane_id: sourcePane, mode: option?.id || '', confirmed: option?.risk ? '1' : '0' });
             }
         });
         list.addEventListener('click', async event => {

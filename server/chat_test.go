@@ -1,0 +1,114 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+
+	"guaita/request"
+)
+
+type testProvider struct{ *testConversation }
+
+func (p testProvider) List(context.Context) ([]request.ThreadInfo, error) {
+	return []request.ThreadInfo{p.Metadata()}, nil
+}
+func (p testProvider) Link(_ context.Context, id string, _ *request.Store) (request.Conversation, error) {
+	if id != p.Metadata().ID {
+		return nil, request.ErrInvalid
+	}
+	return p.testConversation, nil
+}
+
+type testConversation struct {
+	done    chan struct{}
+	changes chan struct{}
+	mu      sync.Mutex
+	page    request.ChatPage
+}
+
+func (c *testConversation) Metadata() request.ThreadInfo {
+	return request.ThreadInfo{ID: "first", Name: "Example", Features: []string{"send"}}
+}
+func (c *testConversation) Page(context.Context, string) (request.ChatPage, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.page, nil
+}
+func (c *testConversation) Send(context.Context, string, string, string, string) (string, error) {
+	return "", request.ErrInvalid
+}
+func (c *testConversation) Events() <-chan struct{} { return c.changes }
+func (c *testConversation) Done() <-chan struct{}   { return c.done }
+func (c *testConversation) Close() {
+	select {
+	case <-c.done:
+	default:
+		close(c.done)
+	}
+}
+
+func TestChatLinkAndIncrementalHistory(t *testing.T) {
+	c := &testConversation{done: make(chan struct{}), changes: make(chan struct{}, 1), page: request.ChatPage{Revision: "one", Rows: []request.ChatRow{{ID: "a", Role: "agent", Text: "Same"}}}}
+	defer c.Close()
+	s := New(Config{AdminToken: "admin", ChatProviders: map[string]request.ChatProvider{"demo": testProvider{c}}})
+	routes := s.Routes()
+	run := func(method, path, form string, admin bool) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "http://localhost"+path, strings.NewReader(form))
+		r.RemoteAddr = "127.0.0.1:8081"
+		if admin {
+			r.Header.Set("X-Guaita-Admin-Token", "admin")
+		}
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		routes.ServeHTTP(w, r)
+		return w
+	}
+	if w := run("GET", "/api/chats?discover=1", "", false); w.Code == 200 || strings.Contains(w.Body.String(), "Example") {
+		t.Fatal("unprivileged discovery")
+	}
+	if w := run("GET", "/api/chats", "", true); strings.Contains(w.Body.String(), "Example") {
+		t.Fatal("implicit sharing")
+	}
+	result := run("POST", "/api/chats", "source=demo&id=first", true)
+	var link struct{ Key string }
+	if json.Unmarshal(result.Body.Bytes(), &link) != nil || link.Key == "" {
+		t.Fatal(result.Code)
+	}
+	path := "/api/chats/" + link.Key
+	var frame struct {
+		Page    request.ChatPage
+		Version string
+		Keep    int
+	}
+	read := func(query string) {
+		w := run("GET", path+query, "", true)
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &frame) != nil {
+			t.Fatal(w.Code)
+		}
+	}
+	read("")
+	if len(frame.Page.Rows) != 1 || frame.Page.Rows[0].ID != "a" {
+		t.Fatal("missing initial row")
+	}
+	c.mu.Lock()
+	c.page = request.ChatPage{Revision: "two", Rows: []request.ChatRow{{ID: "a", Role: "agent", Text: "Same"}, {ID: "b", Role: "user", Text: "Same"}}}
+	c.mu.Unlock()
+	c.changes <- struct{}{}
+	read("?after=" + url.QueryEscape(frame.Version) + "&base=one")
+	if frame.Keep != 1 || len(frame.Page.Rows) != 1 || frame.Page.Rows[0].ID != "b" {
+		t.Fatal("incorrect delta")
+	}
+	read("")
+	if len(frame.Page.Rows) != 2 || frame.Keep != 0 {
+		t.Fatal("reconnect lost history")
+	}
+	if run("POST", "/api/chats", "key="+link.Key, true).Code != http.StatusNoContent || run("GET", path, "", true).Code != 404 {
+		t.Fatal("removed link still readable")
+	}
+}
