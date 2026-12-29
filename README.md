@@ -38,7 +38,7 @@ Guaita can use an existing local Codex daemon when no explicit Codex WebSocket e
 
 In **Chat**, tap the question mark to filter the loaded messages. Use **Earlier messages** for older turns. A question remains visible when its turn ends. Answer live requests inline. You can quote a closed question in a new draft. **Answered** requires a recorded answer matched to the original question. **Closed · No reply confirmed** means the source no longer accepts a reply and Guaita cannot verify an answer. Providers that only emit live requests retain up to 64 closed questions in memory for the current link.
 
-In **Chat**, choose an available model before sending a new turn. In **Sessions**, choose a launch model from the local catalog, recent models or supported aliases when available. For a running Codex terminal, open **Session settings → Change model**, then choose the model and reasoning level. Wait for an idle, empty composer. Guaita uses the session-only shortcut when offered. Provider and account availability may differ.
+For a linked conversation, use **Session settings → Chat model** or the selector above the composer. The choice applies to new turns in this tab while the link exists. An active turn keeps its model. Choose **Agent default** to clear the preference. In **Sessions**, choose a launch model from the local catalog, recent models or supported aliases when available. For a Codex terminal, open **Session settings → Change model** (or **Change terminal model** when linked), then choose the model and reasoning level. Wait for an idle, empty composer. Guaita uses the session-only shortcut when offered. Provider and account availability may differ.
 
 ## Chat and sessions
 

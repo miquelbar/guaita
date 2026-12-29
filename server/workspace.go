@@ -36,6 +36,11 @@ const permissionButton = `<button class="session-icon-button permission-toggle" 
     <p class="permission-source"></p>
     <details class="session-health"><summary>Connection details</summary><p></p></details>
     <h3>Model and permissions</h3>
+    <div class="chat-model" hidden>
+        <label for="sessionModel">Chat model</label>
+        <select id="sessionModel" aria-describedby="modelHint"></select>
+        <p id="modelHint"></p>
+    </div>
     <p class="permission-help"></p>
     <pre class="permission-screen" hidden tabindex="0" aria-label="Agent controls"></pre>
     <div class="permission-actions"></div>
@@ -244,6 +249,9 @@ const workspaceCSS = `
         .permission-head h2 { font-size:1.1rem; }
         .permission-dialog h3 { font-size:0.94rem; border-top:1px solid var(--surface-border); padding-top:16px; margin:16px 0 5px; }
         .permission-dialog p { margin:0; font-size:0.85rem; line-height:1.5; color:var(--text-dim); overflow-wrap:anywhere; }
+        .chat-model:not([hidden]) { display:grid;gap:8px;margin:12px 0;font-size:.875rem; }
+        .chat-model select { min-width:0;width:100%%;min-height:44px;background:var(--bg);color:var(--text);border:1px solid var(--surface-border);border-radius:8px;font-size:1rem;padding:8px; }
+        .chat-model select:focus-visible { outline:2px solid var(--accent); }
         .permission-screen { margin:14px 0 0; padding:10px; white-space:pre-wrap; overflow-wrap:anywhere; overflow:auto; max-height:25dvh; font:0.78rem/1.5 monospace; background:var(--bg); border-radius:8px; }
         .permission-actions { display:grid; gap:8px; margin-top:16px; }
         .permission-actions button {
@@ -2328,11 +2336,26 @@ const workspaceScript = attachmentScript + `
             'Full Access':'Allow edits outside the workspace and internet access without asking.',
             'Read Only':'Ask before edits and internet access.'
         };
+        const modelGroup = settings.querySelector('.chat-model');
+        const modelChoice = settings.querySelector('#sessionModel');
+        function chatOnly() {
+            return linked && (!linked.pane || linked.pane !== active);
+        }
+        function permissionTarget() {
+            return JSON.stringify(chatOnly() ? [linked.key] : [active, sessionID, livePane?.agent,linked?.key]);
+        }
+        modelChoice.onchange = () => {
+            if (!linked || settingsTarget !== permissionTarget()) return;
+            chat.chooseModel(modelChoice.value);
+            permissionResult.dataset.error = 'false';
+            permissionResult.textContent = modelChoice.value ? 'Selected for new turns in this tab.' : 'Using the agent default.';
+            renderList(latestPanes);
+        };
         function updatePermissions(data, pane) {
             liveData = data;
             livePane = pane;
             if (!settings.open) return;
-            if (settingsTarget !== JSON.stringify([active, sessionID, pane?.agent])) return settings.close();
+            if (settingsTarget !== permissionTarget()) return settings.close();
             renderPermissions();
         }
         function permissionButton(label, action, cls = '') {
@@ -2345,6 +2368,21 @@ const workspaceScript = attachmentScript + `
             return button;
         }
         function renderPermissions() {
+            modelGroup.hidden = !linked?.info.models?.length;
+            if (!modelGroup.hidden) {
+                chat.syncModel(modelChoice);
+                settings.querySelector('#modelHint').textContent = linked.state === 'working'
+                    ? 'Applies to the next new turn. The current turn keeps its model.'
+                    : 'Applies to new turns in this conversation and browser tab.';
+            }
+            if (chatOnly()) {
+                settings.querySelector('.permission-source').textContent = [linked.source,linked.info.name].filter(Boolean).join(' · ');
+                settings.querySelector('.session-health p').textContent = 'Linked conversation · '+linked.state;
+                permissionScreen.hidden = true;
+                permissionActions.replaceChildren();
+                permissionHelp.textContent = modelGroup.hidden ? 'This client does not offer model selection.' : '';
+                return;
+            }
             const control = liveData?.permissions;
             const kind = livePane?.agent;
             const name = agentNames[kind] || kind || 'Terminal';
@@ -2408,10 +2446,10 @@ const workspaceScript = attachmentScript + `
                 permissionHelp.textContent = control.action === 'palette' ?
                     'Find the auto-approve toggle in the OpenCode command palette.' :
                     'Review the available modes and current selection in ' + name + '.';
-                if (kind === 'codex' && control.action === 'open') permissionButton('Change model', 'model', 'primary');
+                if (kind === 'codex' && control.action === 'open') permissionButton(linked ? 'Change terminal model' : 'Change model', 'model', 'primary');
                 permissionButton(control.action === 'palette' ? 'Find auto-approve' : 'Open ' + name + ' permissions', control.action, 'primary');
             } else {
-                permissionHelp.textContent = livePane?.agent_state === 'working' ? 'Wait for this turn to finish before changing permissions.' :
+                permissionHelp.textContent = livePane?.agent_state === 'working' ? 'Wait for this turn to finish before changing the terminal model or permissions.' :
                     liveData?.waiting ? 'Resolve the current prompt before changing permissions.' :
                     'No permission control detected. Check the agent prompt and any unsent text in Terminal.';
             }
@@ -2419,8 +2457,8 @@ const workspaceScript = attachmentScript + `
             if (hadFocus) permissionActions.querySelector('button')?.focus({preventScroll:true});
         }
         settingsButton.addEventListener('click', () => {
-            if (!active || !connected) return;
-            settingsTarget = JSON.stringify([active, sessionID, livePane?.agent]);
+            if ((!active && !linked) || !connected) return;
+            settingsTarget = permissionTarget();
             renderedVersion = '';
             permissionResult.textContent = '';
             renderPermissions();
@@ -2443,7 +2481,7 @@ const workspaceScript = attachmentScript + `
                 return;
             }
             const control = liveData.permissions;
-            if (!connected || !control) return;
+            if (!connected || !control || chatOnly() || settingsTarget !== permissionTarget()) return;
             if (button.textContent.startsWith('Enable auto-approve') && !window.confirm('Allow all requests except explicitly denied actions in OpenCode?')) return;
             if (button.textContent.startsWith('Full Access') && !window.confirm('Allow Codex to edit outside this workspace and use the internet without approval?')) return;
             const target = settingsTarget;
@@ -2513,7 +2551,7 @@ const workspaceScript = attachmentScript + `
         function updateSendButton() {
             const draft = drafts.get(draftKey);
             restoreButton.hidden = Boolean(draft) || !draftsToReview.has(draftKey) || pendingSelection !== null || changingSessions;
-            settingsButton.disabled = !connected || !active || sending || changingSessions || pendingSelection !== null || dictation.active();
+            settingsButton.disabled = !connected || (!active && !linked) || sending || changingSessions || pendingSelection !== null || dictation.active();
             const recording = dictation.update(JSON.stringify([active, sessionID, activeQuestion]),
                 connected && active && !sending && !changingSessions && pendingSelection === null &&
                 (!activeQuestion || acceptsQuestionReply) && !draftContextChanged(draft));
@@ -2626,8 +2664,7 @@ const workspaceScript = attachmentScript + `
             const detached = Boolean(linked && (!linked.pane || linked.pane !== active));
             if (detached && shell.classList.contains('terminal-mode')) chatButton.click();
             terminalButton.disabled = detached;
-            settingsButton.hidden = detached;
-            if (detached && settings.open) settings.close();
+            if (settings.open && settingsTarget !== permissionTarget()) settings.close();
             host.hidden = !linked;
             shell.classList.toggle('has-linked',Boolean(linked));
             chat.select(linked);
@@ -2652,12 +2689,12 @@ const workspaceScript = attachmentScript + `
                     state: match?.state || state,
                     chat: match?.key,
                     closeable: pane.backend === 'herdr',
-                    details: [match?.source || pane.agent,match?.info.model,match?.state || label,pane.pane_id].filter(Boolean).join(' · ')
+                    details: [match?.source || pane.agent,match && chat.preference(match),match?.state || label,pane.pane_id].filter(Boolean).join(' · ')
                 };
             });
             for (const item of chats.filter(c=>!c.pane)) {
                 sessions.push({chat:item.key,name:item.info.name||item.source,state:item.state,
-                    details:[item.source,item.info.model,item.state,item.info.id.slice(-8)].filter(Boolean).join(' · ')});
+                    details:[item.source,chat.preference(item),item.state,item.info.id.slice(-8)].filter(Boolean).join(' · ')});
             }
             sessions.sort((a, b) => Number(b.state === 'waiting') - Number(a.state === 'waiting'));
             const rows = [{ id: '', name: 'Automatic', state: 'auto', details: 'Switches to sessions that need you' }, ...sessions];
@@ -3064,7 +3101,6 @@ const workspaceScript = attachmentScript + `
                 }
                 const panes = data.panes || [];
                 const activeSession = panes.find(pane => pane.pane_id === active);
-                updatePermissions(data,activeSession);
                 fileSession = activeSession?.agent ? data.attachment_session || '' : '';
                 confirmsSubmission = Boolean(data.codex_activity && activeSession?.backend === 'herdr');
                 confirmReviewedDraft();
@@ -3074,6 +3110,7 @@ const workspaceScript = attachmentScript + `
                 herdrAvailable = panes.some(pane => pane.backend === 'herdr') || (data.herdr_online && !panes.length);
                 latestPanes = panes;
                 updateChat(data.chats || []);
+                updatePermissions(data,activeSession);
                 renderList(panes);
                 updateSendButton();
             }

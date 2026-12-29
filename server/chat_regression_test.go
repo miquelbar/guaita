@@ -96,3 +96,31 @@ func TestSubmissionDoesNotInventAnotherMessage(t *testing.T) {
 		t.Fatalf("%v %s", err, out)
 	}
 }
+
+func TestLinkedModelPreference(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node executable not found")
+	}
+	start := strings.Index(chatJS, "function preference(")
+	end := strings.Index(chatJS, "function syncModel(")
+	script := chatJS[start:end] + `
+const assert=require("node:assert/strict");
+const selections=new Map(),storage=new Map(),model={},buttons=()=>{};
+const sessionStorage={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+const current={key:"first",info:{models:["one","two"]}};
+chooseModel("two");
+selections.clear();
+assert.equal(preference(current),"two");
+assert.equal(preference({...current,key:"second"}),"");
+chooseModel("unavailable");
+assert.equal(preference(current),"two");
+assert.equal(preference({...current,info:{models:["one"]}}),"");
+chooseModel("");
+selections.clear();
+assert.equal(preference(current),"");
+`
+	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+}

@@ -24,7 +24,35 @@ function mountChat(choose,reportOperation){
     }
     timeline.addEventListener('scroll',updateJump);
     el('question').onclick=()=>responses.scrollIntoView({block:'start'});
-    const drafts=new Map(),reports=new Map();
+    const drafts=new Map(),reports=new Map(),selections=new Map();
+    function preference(item){
+        const key='guaita.model.'+item.key;
+        let value=selections.get(key);
+        if(value===undefined){
+            try{value=sessionStorage.getItem(key)}catch{}
+            selections.set(key,value||'');
+        }
+        return item.info.models?.includes(value)?value:'';
+    }
+    function chooseModel(value){
+        if(!current || (value && !current.info.models?.includes(value)))return;
+        const key='guaita.model.'+current.key;
+        selections.set(key,value);
+        try{
+            if(value)sessionStorage.setItem(key,value);
+            else sessionStorage.removeItem(key);
+        }catch{}
+        model.value=value;
+        buttons();
+    }
+    function syncModel(select){
+        if(select.dataset.key!==current.key){
+            select.replaceChildren(...Array.from(model.options,o=>new Option(o.text,o.value)));
+            select.dataset.key=current.key;
+        }
+        if(select.value!==model.value)select.value=model.value;
+    }
+    model.onchange=()=>chooseModel(model.value);
     const label=c=>c.source+' · '+(c.info.name || 'Conversation')+' · '+c.info.id.slice(-8);
     const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
     function buttons(){
@@ -33,7 +61,8 @@ function mountChat(choose,reportOperation){
         const connected=online&&!!page&&features.includes('send')&&(!page.turn||features.includes('steer'));
         draft.disabled=!current||busy;
         el('send').disabled=!connected||busy||waiting||!draft.value.trim();
-        model.disabled=model.options.length<2||!connected||busy||Boolean(page?.turn);
+        model.disabled=model.options.length<2||busy;
+        model.title=page?.turn?'Model for the next new turn':'Chat model';
         if(available){
             el('remove').disabled=busy||!current;
             el('link').disabled=busy||!choices.length;
@@ -67,8 +96,9 @@ function mountChat(choose,reportOperation){
         el('state').textContent='';
         el('receipt').textContent=reports.get(current?.key)||'';
         draft.value=drafts.get(current?.key)||'';
-        model.replaceChildren(new Option(current?.info.model||'Session model',''),...(current?.info.models||[]).map(m=>new Option(m,m)));
-        model.hidden=model.options.length<2&&!current?.info.model;
+        model.replaceChildren(new Option(current?.info.model?'Default · '+current.info.model:'Agent default',''),...(current?.info.models||[]).map(m=>new Option(m,m)));
+        model.hidden=model.options.length<2;
+        model.value=current?preference(current):'';
         buttons();
         if(current)watch(current,abort.signal);
     }
@@ -164,7 +194,6 @@ function mountChat(choose,reportOperation){
                     const follow=timeline.scrollHeight-timeline.clientHeight-timeline.scrollTop<65;
                     syncForms();
                     el('state').textContent=waiting?'Needs input':page.turn?'Working':'Ready';
-                    if(page.turn)model.value='';
                     display();
                     if(added&&follow)responses.scrollIntoView({block:'start'});
                     updateJump();
@@ -212,14 +241,14 @@ function mountChat(choose,reportOperation){
         const chat=current;
         busy=true;buttons();
         const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
-        const payload={text:draft.value,revision:page.revision,model:model.value,nonce};
+        const payload={text:draft.value,revision:page.revision,model:page.turn?'':model.value,nonce};
         let result='Delivery unconfirmed. Check history before retrying.';
         try{
             const res=await fetch('/api/chats/'+chat.key,{method:'POST',body:JSON.stringify(payload),headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(20000)});
             if(res.ok){
                 const ack=await res.json();
                 result=ack.receipt?'Provider accepted · '+ack.receipt.slice(-8):'Submitted · awaiting confirmation in history';
-                drafts.delete(chat.key);if(current===chat){draft.value='';model.value=''}
+                drafts.delete(chat.key);if(current===chat){draft.value=''}
             }else if(res.status===409)result='Conversation changed. Check the latest messages before sending.';
         }catch{}
         reports.set(chat.key,result);if(current===chat)el('receipt').textContent=result;
@@ -233,5 +262,5 @@ function mountChat(choose,reportOperation){
         el('setup').ontoggle=()=>{if(el('setup').open)refresh()};
     }
     buttons();
-    return {select};
+    return {select,chooseModel,syncModel,preference:item=>preference(item)||item.info.model};
 }
