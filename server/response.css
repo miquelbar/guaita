@@ -1,19 +1,57 @@
-    form > fieldset { border: 0; padding: 0; margin: 1rem 0; min-width: 0; }
-    legend { white-space: pre-wrap; overflow-wrap: anywhere; padding: 0; font-weight: 600; }
-    fieldset label { display: flex; gap: .75rem; align-items: flex-start; margin: .5rem 0; padding: .65rem; background: #090d16; border-radius: .4rem; overflow-wrap: anywhere; }
-    .response input { accent-color: #38bdf8; }
-    .response textarea { box-sizing: border-box; width: 100%; padding: .6rem; font: inherit; border-radius: .4rem; resize: vertical; }
-    .status { margin: .65rem 0 0; color: #cbd5e1; }
-
-    .response { display: block; white-space: normal; }
-    .response legend { max-width: 100%; }
-    .response label { box-sizing: border-box; min-height: 48px; cursor: pointer; border: 1px solid #334867; border-radius: 10px; }
-    .response label:has(:checked) { background: #193753; border-color: #8dd9fa; }
-    .response input { flex: none; width: 20px; height: 20px; margin: 2px 0; }
-    .response small { display: block; }
-    .response textarea { display: block; background: #0c1525; color: inherit; border: 1px solid #435776; border-radius: 10px; }
-    textarea::placeholder { color: #a9bbd4; }
-    .response button { width: 100%; background: #8dd9fa; color: #08223a; border-radius: 10px; min-height: 46px; font-weight: 650; cursor: pointer; }
-    .response button:enabled:hover { background: #b7e9ff; }
-    :focus-visible { outline: 2px solid #8dd9fa; outline-offset: 2px; }
-    ::selection { background: #26527d; color: #fff; }
+:root {
+    color-scheme: dark;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font-size: .875rem; }
+.mobile-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--surface-border);
+}
+a { color: var(--accent); }
+button, select { font: inherit; }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+::selection { background: var(--user-bubble); color: var(--text); }
+.status, [role=status]:not(.session-state) { color: var(--text-dim); font-size: .8125rem; }
+article.active-question { max-height: none; overflow: visible; line-height: 1.5; }
+.active-question h2 { font-size: .8125rem; margin: 0 0 8px; color: var(--accent); overflow-wrap: anywhere; }
+.response fieldset { border: 0; padding: 0; margin: 0 0 10px; min-width: 0; }
+.response legend { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; padding: 0; }
+.response label {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    padding: 8px 12px;
+    margin-top: 6px;
+    border: 1px solid var(--surface-border);
+    border-radius: 8px;
+    background: var(--surface-hover);
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+.response label:has(:checked) { background: var(--accent-dim); border-color: var(--accent); }
+.response input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.response small { display: block; color: var(--text-dim); }
+.response textarea {
+    display: block;
+    width: 100%;
+    padding: 10px;
+    margin-top: 8px;
+    border: 1px solid var(--surface-border);
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--text);
+    font: inherit;
+    font-size: 1rem;
+    resize: vertical;
+}
+.response textarea::placeholder { color: var(--text-dim); font-size: .9rem; }
+.response button { margin-left: auto; padding-inline: 14px; }
+.response button:enabled:hover { opacity: .9; }
+.response .status { margin: 8px 0 0; }

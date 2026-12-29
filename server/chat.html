@@ -4,63 +4,64 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Chats · Guaita</title>
 <style nonce="__NONCE__">
-:root{color-scheme:dark;font:16px/1.5 system-ui;background:#090e19;color:#edf2fb;--muted:#a9bbd4;--line:#28364c;--blue:#8dd9fa}
-*{box-sizing:border-box;min-width:0}
-body{margin:auto;max-width:52rem;height:100dvh;padding:max(12px,env(safe-area-inset-top)) 14px max(12px,env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:10px}
-header,nav,form,footer{display:flex;gap:10px;align-items:center}
-h1{font-size:21px;margin:0 auto 0 0}
-a{color:var(--blue)}
-select,textarea,button{font:inherit;background:#131e30;border:1px solid var(--line);border-radius:11px;padding:9px;color:inherit;max-width:100%}
-select,textarea{flex:1}
-button{cursor:pointer;min-height:44px}
-button:disabled{opacity:.55}
-summary{cursor:pointer;padding:6px 0}
-details,small,#state,#receipt{color:var(--muted);font-size:14px;overflow-wrap:anywhere}
-details[open]{max-height:34dvh;overflow:auto}
-main{flex:1;overflow:auto;overscroll-behavior:contain;border-block:1px solid var(--line);padding-block:12px}
-article{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 18px;max-width:96%;padding:10px}
-article.user{background:#1b3654;border-radius:16px 16px 3px 16px;width:fit-content;margin-left:auto}
-strong{font-size:13px;color:var(--blue);display:block;margin-bottom:4px}
-#send{background:var(--blue);color:#08223a;font-weight:650;padding:11px;border-radius:12px}
+/* workspace.css */
 /* response.css */
-#responses article{max-width:100%;margin:0;padding:16px 4px;border-top:1px solid var(--line)}
-#responses h2{margin:0;color:var(--blue);font-size:1.05rem}
-#question{color:var(--blue);font-weight:600}
-#question:hover,button:enabled:hover{border-color:var(--blue)}
-header a{display:flex;align-items:center;min-height:44px;font-size:14px;text-underline-offset:4px}
-header{flex-wrap:wrap}
-main{min-height:0;scrollbar-color:#435776 transparent}
-article button{display:block;color:var(--blue);margin-top:10px}
-@media(max-width:350px){header{gap:6px}header h1{font-size:17px}header a,#filter{font-size:13px}#filter{padding:5px}}
-@media(max-height:500px){body{gap:4px;padding-block:4px}body:has(#responses article) details:not([open]){display:none}}
-#filter[aria-pressed=true]{background:var(--blue);color:#08223a}
-#filter{font-size:14px}
-article[data-question]{border:1px solid var(--line);background:#121c30;border-radius:12px;padding:14px}
-
-article[data-question=pending]{border-color:#ffc968}
-article[data-question=answered] strong{color:#64dfbc}
-article[data-question=pending] strong{color:#ffc968}
-article[data-question=closed] strong{color:#bdc9df}
-article a{display:block;padding-top:10px}
-textarea{resize:vertical;max-height:30dvh}
-#receipt:empty,[hidden]{display:none}
-#state{margin-left:auto}
-#empty{text-align:center;color:var(--muted);margin:14vh auto;width:85%}
+body{height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+#panel{overflow:auto;max-height:80dvh;width:min(22rem,96vw);gap:10px}
+#panel .session-create{padding:0}
+#panel select{width:100%;flex-basis:100%}
+#panel small,#details{display:block;color:var(--text-dim);line-height:1.5;margin:6px 0}
+summary{cursor:pointer;line-height:44px}
+#draft:focus-visible{outline:none}
+#draft{padding-inline:6px;field-sizing:content}
+#timeline{min-height:0;flex:1;overflow:auto;overscroll-behavior:contain}
+#rows,#responses,#empty,#older,#composer,#receipt,#question{width:min(100%,820px);margin-inline:auto}
+#rows{display:flex;flex-direction:column;gap:16px;padding:16px}
+#rows:empty{display:none}
+#empty{text-align:center;color:var(--text-dim);padding:14vh 20px}
+#composer{padding:6px 12px max(10px,env(safe-area-inset-bottom))}
+#composer footer{padding:0;justify-content:space-between}
+#model{flex:0 1 auto;max-width:75%;background:transparent;border-color:transparent;color:var(--text-dim)}
+#state{margin-left:auto;color:var(--text-dim);font-size:.75rem}
+#older,#question,.conversation-message button{display:block;text-align:left;color:var(--accent);background:none;border:none;min-height:44px;padding:0 12px;font-size:.8125rem;cursor:pointer}
+.conversation-message button{padding:0}
+#question{text-align:center}
+#receipt{padding:6px 12px;overflow-wrap:anywhere}
+#receipt:empty,[hidden]{display:none!important}
+#health[data-status=online]{color:var(--success)}
+#health[data-status=waiting]{color:var(--warning)}
+#health[data-status=offline]{color:var(--danger)}
 </style>
-<header><h1>Chats</h1><button id="filter" type="button" aria-pressed="false" hidden>Questions</button><a href="/requests">Requests</a><a href="/">Monitor</a></header>
-<nav><select id="threads" aria-label="Conversation"></select><button id="refresh">Refresh</button></nav>
+<body>
+<header class="mobile-header">
+<div class="session-identity">
+<button class="session-icon-button" id="toggle" aria-controls="panel" aria-expanded="false" aria-label="Conversations" title="Conversations"><!-- sessions --></button>
+<span class="session-state" id="health" role="status"><!-- state --><span id="connection">Connecting…</span></span>
+<h1 class="active-session-name" id="title">Chats</h1>
+</div>
+<nav class="session-toolbar" aria-label="Chat controls">
+<button class="session-icon-button" id="filter" type="button" aria-pressed="false" hidden aria-label="Questions">
+<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4.5 2.6C12 12.5 12 13 12 14m0 3h.01"/></svg>
+</button>
+<a class="session-icon-button" id="inbox" href="/requests" aria-label="Requests" title="Requests"><!-- inbox --></a>
+<a class="session-icon-button" href="/" aria-label="Back to Monitor" title="Monitor"><!-- back --></a>
+</nav>
+</header>
+<div class="mobile-workspace">
+<nav id="panel" class="session-sidebar" aria-label="Conversations" inert>
+<div class="session-create"><label for="threads">Conversation</label><select id="threads"></select><button id="refresh">Refresh</button></div>
 <details id="setup" hidden><summary>Manage shared conversations</summary>
 <small>Link only conversations you want the paired device to read and control. Links last until removed or Guaita restarts.</small>
-<nav><select id="available" aria-label="Available conversation"></select><button id="link">Link</button></nav>
-<button id="remove">Unlink current chat</button></details>
-<details><summary id="health">Connection details</summary><small id="details"></small></details>
+<div class="session-create"><select id="available" aria-label="Available conversation"></select><button id="link">Link</button>
+<button id="remove">Unlink current chat</button></div></details>
+<small id="details"></small></nav>
 <main id="timeline" tabindex="0" aria-label="Conversation history">
 <button id="older" hidden>Earlier messages</button><div id="empty">Link a conversation on the host, then refresh here.</div><div id="rows"></div><div id="responses"></div>
-</main>
+</main></div>
 <button type="button" id="question" hidden>Go to question</button>
 <div id="receipt" role="status"></div>
-<footer><select id="model" aria-label="Model for this message"></select><span id="state" role="status"></span></footer>
-<form><textarea id="draft" rows="2" placeholder="Message" aria-label="Message"></textarea><button id="send" disabled>Send</button></form>
+<div id="composer"><footer class="session-create"><select id="model" aria-label="Model for this message"></select><span id="state" role="status"></span></footer>
+<form class="input-pill-box"><textarea class="chat-input session-draft" id="draft" rows="1" placeholder="Message" aria-label="Message"></textarea><button class="btn-send-round session-send" id="send" disabled>Send</button></form></div>
 <script nonce="__NONCE__">
 /* response.js */
 const el=id=>document.getElementById(id);
@@ -72,8 +73,7 @@ const responses=el('responses');
 const renderForms=responseForms(responses,el('receipt'),true);
 function syncForms(){
     renderForms(forms,online&&!busy);
-    draft.form.hidden=waiting;
-    el('state').parentElement.hidden=waiting;
+    el('composer').hidden=waiting;
     updateJump();
 }
 function updateJump(){
@@ -85,7 +85,21 @@ el('question').onclick=()=>responses.scrollIntoView({block:'start'});
 const drafts=new Map(),reports=new Map();
 const label=c=>c.source+' · '+(c.info.name || 'Conversation')+' · '+c.info.id.slice(-8);
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+function panel(open){
+    el('panel').classList.toggle('is-open',open);
+    el('panel').inert=!open;
+    el('toggle').setAttribute('aria-expanded',String(open));
+}
+el('toggle').onclick=()=>panel(el('panel').inert);
+document.addEventListener('keydown',e=>{
+    if(e.key==='Escape'&&!el('panel').inert){panel(false);el('toggle').focus()}
+});
+document.addEventListener('pointerdown',e=>{
+    if(!e.target.closest('#panel,#toggle'))panel(false);
+});
 function buttons(){
+    el('health').dataset.status=online?(waiting?'waiting':'online'):'offline';
+    el('health').title=el('connection').textContent;
     syncForms();
     const features=current?.info.features||[];
     const connected=online&&!!page&&features.includes('send')&&(!page.turn||features.includes('steer'));
@@ -122,6 +136,9 @@ function select(){
     abort?.abort();
     abort=new AbortController();
     current=chats.find(c=>c.key===threads.value);
+    el('title').textContent=current?.info.name||current?.source||'Chats';
+    el('inbox').href=current?'/requests?chat='+current.key:'/requests';
+    panel(!current);
     history.replaceState(null,'',current?'#'+current.key:location.pathname);
     el('empty').textContent=chats.length?'Choose a conversation above.':'Link a conversation on the host, then refresh here.';
     questionOnly=false;extraQuestions=[];liveRequests=[];forms=[];
@@ -130,7 +147,7 @@ function select(){
     version='';page=null;prior=[];online=false;waiting=false;
     el('rows').replaceChildren();el('older').hidden=true;el('question').hidden=true;
     el('empty').hidden=!!current;
-    el('health').textContent=current?'Connecting…':'Connection details';
+    el('connection').textContent=current?'Connecting…':'Connection details';
     el('details').textContent='';el('state').textContent='';
     el('receipt').textContent=reports.get(current?.key)||'';
     draft.value=drafts.get(current?.key)||'';
@@ -160,7 +177,8 @@ function display(){
         if(questionOnly&&!state)continue;
         const row=document.createElement('article'),title=document.createElement('strong');
         title.textContent=item.role==='agent'?'Agent':item.role==='user'?'You':'Unknown';
-        row.className=item.role==='user'?'user':'agent';
+        row.className='conversation-message conversation-text '+(item.role==='user'?'user':'agent');
+        title.className='conversation-meta';
         row.append(title,document.createTextNode(item.text));
         if(state){
             const canReply=state==='pending'&&liveRequests.includes(item.request_id);
@@ -193,7 +211,8 @@ function display(){
         fragment.append(row);
     }
     el('filter').hidden=!count&&!questionOnly;
-    el('filter').textContent=questionOnly?'All messages':'Questions ('+count+')';
+    el('filter').title=questionOnly?'All messages':'Questions ('+count+')';
+    el('filter').setAttribute('aria-label',el('filter').title);
     el('filter').setAttribute('aria-pressed',String(questionOnly));
     el('rows').replaceChildren(fragment);
     el('older').hidden=!page.cursor;
@@ -207,7 +226,7 @@ async function watch(chat,signal){
             if(signal.aborted)return;
             if([401,403,404,410].includes(res.status)){
                 online=false;page=null;prior=[];waiting=false;forms=[];el('filter').hidden=true;el('rows').replaceChildren();el('question').hidden=true;el('older').hidden=true;
-                el('health').textContent='Session closed · Refresh to reconnect';buttons();return;
+                el('empty').hidden=false;el('empty').textContent='Session closed. Open Conversations to refresh.';panel(true);el('connection').textContent='Session closed';buttons();return;
             }
             if(!res.ok)throw Error();
             if(res.status!==204){
@@ -235,12 +254,12 @@ async function watch(chat,signal){
                 updateJump();
             }
             online=true;
-            el('health').textContent=chat.source+' · Connected';
-            el('details').textContent=[...(chat.info.features||[]), 'Session '+chat.info.id.slice(-8), 'Last sync '+new Date().toLocaleTimeString()].join(' · ');
+            el('connection').textContent=chat.source+' · Connected';
+            el('details').textContent=[el('connection').textContent,...(chat.info.features||[]), 'Session '+chat.info.id.slice(-8), 'Last sync '+new Date().toLocaleTimeString()].join(' · ');
             buttons();
         }catch{
             if(signal.aborted)return;
-            online=false;buttons();el('health').textContent='Reconnecting…';await delay(1400);
+            online=false;buttons();el('connection').textContent='Reconnecting…';await delay(1400);
         }
     }
 }
@@ -294,7 +313,7 @@ draft.form.onsubmit=async e=>{
 threads.onchange=select;
 el('link').onclick=()=>manage(true);
 el('remove').onclick=()=>manage(false);
-el('refresh').onclick=()=>load().catch(()=>{el('health').textContent='Unable to refresh'});
+el('refresh').onclick=()=>load().catch(()=>{el('connection').textContent='Unable to refresh'});
 buttons();el('refresh').click();
 </script>
-</html>
+</body></html>

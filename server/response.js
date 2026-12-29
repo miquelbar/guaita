@@ -14,7 +14,7 @@ function responseForms(list, feedback, inline = false) {
     function createCard(request) {
         const article = el('article');
         const title = el('h2', request.source + ' · ' + request.session.slice(-10));
-        if (inline) title.textContent = 'Your reply';
+        article.className = 'active-question';
         const form = el('form');
         form.className = 'response';
         const fields = [];
@@ -56,11 +56,13 @@ function responseForms(list, feedback, inline = false) {
         }
         const button = el('button', 'Send response');
         button.type = 'submit';
+        button.className = 'btn-send-round session-send';
         const status = el('p');
         status.className = 'status';
         status.setAttribute('role', 'status');
         form.append(button, status);
-        article.append(title, form);
+        if (!inline) article.append(title);
+        article.append(form);
         const card = {article, request, button, status, fields, sending: false, error: ''};
         form.addEventListener('submit', event => {
             event.preventDefault();

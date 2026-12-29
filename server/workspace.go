@@ -58,6 +58,69 @@ const sessionControls = `
 
 const sessionStateIcon = `<svg viewBox="0 0 10 10" aria-hidden="true"><circle cx="5" cy="5" r="3.5"/></svg>`
 
+const themeCSS = `        :root {
+            --bg: #0b0f19;
+            --surface: #141c2e;
+            --surface-hover: #1a253d;
+            --surface-border: #22304d;
+            --agent-bubble: #172138;
+            --user-bubble: #1e3a5f;
+            --accent: #38bdf8;
+            --accent-dim: rgba(56, 189, 248, 0.12);
+            --success: #10b981;
+            --danger: #ef4444;
+            --warning: #f59e0b;
+            --text: #f8fafc;
+            --text-dim: #94a3b8;
+        }
+`
+
+const composerCSS = `        .input-pill-box {
+            display: flex;
+            align-items: center;
+            background: var(--surface);
+            border: 1px solid var(--surface-border);
+            border-radius: 26px;
+            padding: 4px 6px 4px 16px;
+            gap: 8px;
+            transition: border-color 0.2s, box-shadow 0.2s;
+        }
+        .input-pill-box:focus-within { border-color: var(--accent); }
+        .input-pill-box.awaiting-reply {
+            border-color: var(--warning);
+            box-shadow: 0 0 12px rgba(245, 158, 11, 0.28);
+        }
+        .chat-input {
+            flex: 1;
+            background: transparent;
+            border: none;
+            color: #fff;
+            font-size: 16px !important; /* Prevents auto-zoom and focus jump on iOS */
+            outline: none;
+            padding: 8px 0;
+            -webkit-appearance: none;
+        }
+        .chat-input::placeholder { color: var(--text-dim); font-size: 0.9rem; }
+        .btn-send-round {
+            width: 36px;
+            height: 36px;
+            border-radius: 50%%;
+            background: var(--accent);
+            color: #0b0f19;
+            border: none;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 18px;
+            font-weight: bold;
+            cursor: pointer;
+            flex-shrink: 0;
+            touch-action: manipulation;
+            transition: transform 0.1s active, opacity 0.2s;
+        }
+        .btn-send-round:active { transform: scale(0.92); opacity: 0.9; }
+`
+
 const workspaceCSS = `
         .mobile-header { gap: 8px; padding: max(4px, env(safe-area-inset-top)) 10px 4px; }
         .mobile-version { flex-shrink: 0; color: var(--text-dim); font-size: 0.7rem; }

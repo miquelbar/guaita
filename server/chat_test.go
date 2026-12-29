@@ -132,3 +132,19 @@ func TestChatLinkAndIncrementalHistory(t *testing.T) {
 		t.Fatal("removed link still readable")
 	}
 }
+
+func TestChatUsesWorkspaceControls(t *testing.T) {
+	s := New(Config{ChatProviders: map[string]request.ChatProvider{"demo": testProvider{}}})
+	for _, page := range []string{RenderMobileHTML(2), RenderAdminHTML(AdminPageData{})} {
+		html := s.withRequestLink(page)
+		if strings.Count(html, `class="session-icon-button" href="/chat"`) != 1 || strings.Contains(html, `class="nav-tab" href="/chat"`) {
+			t.Fatal("chat navigation must use the session toolbar")
+		}
+	}
+	for _, page := range []string{chatHTML, requestsPage} {
+		html := renderQuestionPage(page, "nonce")
+		if strings.Contains(html, "%%") || strings.Contains(html, "/* workspace.css */") || !strings.Contains(html, themeCSS) || !strings.Contains(html, `class="mobile-header"`) {
+			t.Fatal("missing or malformed workspace primitives")
+		}
+	}
+}

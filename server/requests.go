@@ -26,7 +26,17 @@ var responseJS string
 var responseCSS string
 
 func renderQuestionPage(page, nonce string) string {
-	return strings.NewReplacer("__NONCE__", nonce, "/* response.js */", responseJS, "/* response.css */", responseCSS).Replace(page)
+	styles := strings.ReplaceAll(themeCSS+composerCSS+workspaceCSS, "%%", "%")
+	return strings.NewReplacer(
+		"__NONCE__", nonce,
+		"/* workspace.css */", styles,
+		"/* response.js */", responseJS,
+		"/* response.css */", responseCSS,
+		"<!-- sessions -->", sessionsIcon,
+		"<!-- state -->", sessionStateIcon,
+		"<!-- back -->", backIcon,
+		"<!-- inbox -->", inboxIcon,
+	).Replace(page)
 }
 
 func (s *Server) RequestStore() *request.Store {
@@ -67,15 +77,18 @@ func (s *Server) inboxBySession() func(herdr.NativeSession) []request.Request {
 	}
 }
 
+const backIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>`
+const inboxIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13 6 5h12l3 8v6H3zM3 13h5l2 3h4l2-3h5"/></svg>`
+const chatsIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h14v11H8l-5 4zm6 14h7l5 3V8"/></svg>`
+
 func (s *Server) withRequestLink(page string) string {
+	path, label, icon := "/requests", "Requests", inboxIcon
 	if len(s.cfg.ChatProviders) > 0 {
-		return strings.ReplaceAll(page, "<!-- request-inbox-link -->", `<a href="/chat" style="color:inherit;padding:8px">Chats</a>`)
-	}
-	if s.requests == nil {
+		path, label, icon = "/chat", "Chats", chatsIcon
+	} else if s.requests == nil {
 		return page
 	}
-	return strings.ReplaceAll(page, "<!-- request-inbox-link -->",
-		`<a href="/requests" style="color:inherit;padding:8px">Requests</a>`)
+	return strings.ReplaceAll(page, "<!-- request-inbox-link -->", `<a class="session-icon-button" href="`+path+`" aria-label="`+label+`" title="`+label+`">`+icon+`</a>`)
 }
 
 func (s *Server) requestAccess(w http.ResponseWriter, r *http.Request) bool {
