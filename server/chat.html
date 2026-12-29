@@ -21,12 +21,22 @@ main{flex:1;overflow:auto;overscroll-behavior:contain;border-block:1px solid var
 article{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 18px;max-width:96%;padding:10px}
 article.user{background:#1b3654;border-radius:16px 16px 3px 16px;width:fit-content;margin-left:auto}
 strong{font-size:13px;color:var(--blue);display:block;margin-bottom:4px}
-#send,#question{background:var(--blue);color:#08223a;font-weight:650;padding:11px;border-radius:12px}
-#question{text-align:center}
+#send{background:var(--blue);color:#08223a;font-weight:650;padding:11px;border-radius:12px}
+/* response.css */
+#responses article{max-width:100%;margin:0;padding:16px 4px;border-top:1px solid var(--line)}
+#responses h2{margin:0;color:var(--blue);font-size:1.05rem}
+#question{color:var(--blue);font-weight:600}
+#question:hover,button:enabled:hover{border-color:var(--blue)}
+header a{display:flex;align-items:center;min-height:44px;font-size:14px;text-underline-offset:4px}
+header{flex-wrap:wrap}
+main{min-height:0;scrollbar-color:#435776 transparent}
+article button{display:block;color:var(--blue);margin-top:10px}
+@media(max-width:350px){header{gap:6px}header h1{font-size:17px}header a,#filter{font-size:13px}#filter{padding:5px}}
+@media(max-height:500px){body{gap:4px;padding-block:4px}body:has(#responses article) details:not([open]){display:none}}
 #filter[aria-pressed=true]{background:var(--blue);color:#08223a}
 #filter{font-size:14px}
-article[data-question]{border-left:3px solid var(--muted);background:#121c30;border-radius:6px}
-article[data-question=answered]{border-color:#64dfbc}
+article[data-question]{border:1px solid var(--line);background:#121c30;border-radius:12px;padding:14px}
+
 article[data-question=pending]{border-color:#ffc968}
 article[data-question=answered] strong{color:#64dfbc}
 article[data-question=pending] strong{color:#ffc968}
@@ -45,21 +55,38 @@ textarea{resize:vertical;max-height:30dvh}
 <button id="remove">Unlink current chat</button></details>
 <details><summary id="health">Connection details</summary><small id="details"></small></details>
 <main id="timeline" tabindex="0" aria-label="Conversation history">
-<button id="older" hidden>Earlier messages</button><div id="empty">Link a conversation on the host, then refresh here.</div><div id="rows"></div>
+<button id="older" hidden>Earlier messages</button><div id="empty">Link a conversation on the host, then refresh here.</div><div id="rows"></div><div id="responses"></div>
 </main>
-<a id="question" hidden>Answer in Requests</a>
+<button type="button" id="question" hidden>Go to question</button>
 <div id="receipt" role="status"></div>
 <footer><select id="model" aria-label="Model for this message"></select><span id="state" role="status"></span></footer>
 <form><textarea id="draft" rows="2" placeholder="Message" aria-label="Message"></textarea><button id="send" disabled>Send</button></form>
 <script nonce="__NONCE__">
+/* response.js */
 const el=id=>document.getElementById(id);
 const threads=el('threads'),available=el('available'),model=el('model'),draft=el('draft'),timeline=el('timeline');
 let chats=[],choices=[],current=null,abort=null,page=null,version='',prior=[],online=false,waiting=false,busy=false;
 let questionOnly=false,extraQuestions=[],liveRequests=[];
+let forms=[];
+const responses=el('responses');
+const renderForms=responseForms(responses,el('receipt'),true);
+function syncForms(){
+    renderForms(forms,online&&!busy);
+    draft.form.hidden=waiting;
+    el('state').parentElement.hidden=waiting;
+    updateJump();
+}
+function updateJump(){
+    const first=responses.firstElementChild;
+    el('question').hidden=!first||first.getBoundingClientRect().top<timeline.getBoundingClientRect().bottom-40;
+}
+timeline.addEventListener('scroll',updateJump);
+el('question').onclick=()=>responses.scrollIntoView({block:'start'});
 const drafts=new Map(),reports=new Map();
 const label=c=>c.source+' · '+(c.info.name || 'Conversation')+' · '+c.info.id.slice(-8);
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 function buttons(){
+    syncForms();
     const features=current?.info.features||[];
     const connected=online&&!!page&&features.includes('send')&&(!page.turn||features.includes('steer'));
     draft.disabled=!current||busy;
@@ -87,7 +114,8 @@ async function load(preferred=threads.value||location.hash.slice(1)){
     }
     el('setup').hidden=!data.admin;
     el('setup').open=data.admin&&!chats.length;
-    select();
+    if(!current||current.key!==threads.value||!online)select();
+    else buttons();
     if(data.offline?.length)el('receipt').textContent='Unavailable · '+data.offline.join(', ');
 }
 function select(){
@@ -96,7 +124,8 @@ function select(){
     current=chats.find(c=>c.key===threads.value);
     history.replaceState(null,'',current?'#'+current.key:location.pathname);
     el('empty').textContent=chats.length?'Choose a conversation above.':'Link a conversation on the host, then refresh here.';
-    questionOnly=false;extraQuestions=[];liveRequests=[];
+    questionOnly=false;extraQuestions=[];liveRequests=[];forms=[];
+    renderForms([],false);
     el('filter').hidden=true;el('filter').setAttribute('aria-pressed','false');
     version='';page=null;prior=[];online=false;waiting=false;
     el('rows').replaceChildren();el('older').hidden=true;el('question').hidden=true;
@@ -114,17 +143,19 @@ el('filter').onclick=()=>{
     if(!page)return;
     questionOnly=!questionOnly;
     display();
-    timeline.scrollTop=timeline.scrollHeight;
+    if(waiting)responses.scrollIntoView({block:'start'});
+    else timeline.scrollTop=timeline.scrollHeight;
 };
 function display(){
     const bottom=timeline.scrollHeight-timeline.clientHeight-timeline.scrollTop<65;
     const ids=new Set();
     const fragment=document.createDocumentFragment();
-    let count=0;
+    let count=forms.reduce((n,f)=>n+f.questions.length,0);
     for(const item of [...prior,...page.rows,...extraQuestions]){
         if(ids.has(item.id))continue;
         ids.add(item.id);
         const state=item.question_state;
+        if(state&&forms.some(f=>f.id===item.request_id))continue;
         if(state)count+=item.question_count||1;
         if(questionOnly&&!state)continue;
         const row=document.createElement('article'),title=document.createElement('strong');
@@ -134,7 +165,7 @@ function display(){
         if(state){
             const canReply=state==='pending'&&liveRequests.includes(item.request_id);
             const status=state==='pending'&&!canReply?'unconfirmed':state;
-            const labels={pending:'Pending reply',answered:'Answered',closed:'Closed without a confirmed reply',unconfirmed:'Reply unconfirmed'};
+            const labels={pending:'Pending reply',answered:'Answered',closed:'Closed · No reply confirmed',unconfirmed:'Reply unconfirmed'};
             row.dataset.question=status;
             title.textContent='Question · '+(labels[status]||labels.unconfirmed);
             if(item.question_count>1)title.textContent+=' · '+(item.answered_count||0)+'/'+item.question_count+' answered';
@@ -143,6 +174,20 @@ function display(){
                 link.href='/requests?chat='+current.key+'#'+encodeURIComponent(item.request_id);
                 link.textContent='Answer this question';
                 row.append(link);
+            }else if(status==='closed'&&!waiting&&current.info.features?.includes('send')){
+                const resume=document.createElement('button');
+                resume.textContent='Quote in new message';
+                resume.onclick=()=>{
+                    if(busy||waiting||!row.isConnected)return;
+                    const quote=item.text.split('\n').map(line=>'> '+line).join('\n')+'\n';
+                    if(!draft.value.startsWith(quote))draft.value=quote+draft.value;
+                    draft.oninput();
+                    if(questionOnly)el('filter').click();
+                    el('receipt').textContent='Add your reply below. Send starts a new message.';
+                    draft.focus();
+                    draft.setSelectionRange(draft.value.length,draft.value.length);
+                };
+                row.append(resume);
             }
         }
         fragment.append(row);
@@ -152,7 +197,7 @@ function display(){
     el('filter').setAttribute('aria-pressed',String(questionOnly));
     el('rows').replaceChildren(fragment);
     el('older').hidden=!page.cursor;
-    if(bottom)timeline.scrollTop=timeline.scrollHeight;
+    if(bottom&&!waiting)timeline.scrollTop=timeline.scrollHeight;
 }
 async function watch(chat,signal){
     while(!signal.aborted){
@@ -161,7 +206,7 @@ async function watch(chat,signal){
             const res=await fetch('/api/chats/'+chat.key+'?'+params,{signal:AbortSignal.any([signal,AbortSignal.timeout(19000)]),cache:'no-store'});
             if(signal.aborted)return;
             if([401,403,404,410].includes(res.status)){
-                online=false;page=null;prior=[];el('filter').hidden=true;el('rows').replaceChildren();el('question').hidden=true;el('older').hidden=true;
+                online=false;page=null;prior=[];waiting=false;forms=[];el('filter').hidden=true;el('rows').replaceChildren();el('question').hidden=true;el('older').hidden=true;
                 el('health').textContent='Session closed · Refresh to reconnect';buttons();return;
             }
             if(!res.ok)throw Error();
@@ -177,13 +222,17 @@ async function watch(chat,signal){
                 }
                 if(prior.length&&page)next.cursor=page.cursor;
                 page=next;version=update.version;
+                const added=(update.forms||[]).some(f=>!forms.some(old=>old.id===f.id));
+                forms=update.forms||[];
                 liveRequests=update.requests||[];extraQuestions=update.questions||[];
-                waiting=liveRequests.length>0;
-                el('question').hidden=!waiting;
-                if(waiting)el('question').href='/requests?chat='+chat.key+'#'+update.requests.map(encodeURIComponent).join(',');
+                waiting=forms.length>0;
+                const follow=timeline.scrollHeight-timeline.clientHeight-timeline.scrollTop<65;
+                syncForms();
                 el('state').textContent=waiting?'Needs input':page.turn?'Working':'Ready';
                 if(page.turn)model.value='';
                 display();
+                if(added&&follow)responses.scrollIntoView({block:'start'});
+                updateJump();
             }
             online=true;
             el('health').textContent=chat.source+' · Connected';

@@ -1,0 +1,146 @@
+function responseForms(list, feedback, inline = false) {
+    const cards = new Map();
+    let connected = false;
+    const messages = {
+        pending: '', disconnected: 'Disconnected from agent. Waiting to reconnect.',
+        submitting: 'Waiting for the agent to confirm…', unconfirmed: 'Delivery could not be confirmed.'
+    };
+    function el(tag, text = '') {
+        const node = document.createElement(tag);
+        node.textContent = text;
+        return node;
+    }
+
+    function createCard(request) {
+        const article = el('article');
+        const title = el('h2', request.source + ' · ' + request.session.slice(-10));
+        if (inline) title.textContent = 'Your reply';
+        const form = el('form');
+        form.className = 'response';
+        const fields = [];
+        for (const [index, question] of request.questions.entries()) {
+            const field = el('fieldset');
+            field.append(el('legend', question.header && question.header !== question.text ?
+                question.header + '\n' + question.text : question.text));
+            const inputType = question.multiple ? 'checkbox' : 'radio';
+            const options = [];
+            for (const option of question.options || []) {
+                const input = el('input');
+                input.type = inputType;
+                input.name = 'question-' + index;
+                const copy = el('span', option.label);
+                if (option.detail) copy.append(el('small', option.detail));
+                const label = el('label');
+                label.append(input, copy);
+                field.append(label);
+                options.push([input, option.value]);
+            }
+            const custom = question.custom ? el('textarea') : null;
+            if (custom) {
+                custom.rows = 2;
+                custom.maxLength = 8000;
+                custom.placeholder = options.length ? 'Other answer' : 'Your answer';
+                custom.setAttribute('aria-label', custom.placeholder);
+                field.append(custom);
+                if (!question.multiple) {
+                    custom.addEventListener('input', () => {
+                        if (custom.value.trim()) for (const [input] of options) input.checked = false;
+                    });
+                    field.addEventListener('change', event => {
+                        if (event.target.type === 'radio') custom.value = '';
+                    });
+                }
+            }
+            fields.push({id: question.id, field, options, custom});
+            form.append(field);
+        }
+        const button = el('button', 'Send response');
+        button.type = 'submit';
+        const status = el('p');
+        status.className = 'status';
+        status.setAttribute('role', 'status');
+        form.append(button, status);
+        article.append(title, form);
+        const card = {article, request, button, status, fields, sending: false, error: ''};
+        form.addEventListener('submit', event => {
+            event.preventDefault();
+            submit(card);
+        });
+        return card;
+    }
+
+    function updateCard(card) {
+        const disabled = !connected || card.sending || card.accepted || card.request.state !== 'pending';
+        card.button.disabled = disabled;
+        for (const entry of card.fields) entry.field.disabled = disabled;
+        card.status.textContent = card.error || (card.sending ? 'Sending…' : messages[card.request.state]) || '';
+        card.status.hidden = !card.status.textContent;
+    }
+
+    async function submit(card) {
+        if (card.button.disabled) return;
+        const answers = Object.create(null);
+        for (const entry of card.fields) {
+            const values = entry.options.filter(([input]) => input.checked).map(([, value]) => value);
+            if (entry.custom?.value.trim()) values.push(entry.custom.value.trim());
+            if (!values.length) {
+                card.error = 'Answer each question before sending.';
+                entry.field.querySelector('input, textarea')?.focus();
+                updateCard(card);
+                return;
+            }
+            answers[entry.id] = values;
+        }
+        card.error = '';
+        card.sending = true;
+        updateCard(card);
+        try {
+            const response = await fetch('/api/requests/' + encodeURIComponent(card.request.id) + '/reply', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                signal: AbortSignal.timeout(20000),
+                body: JSON.stringify(answers)
+            });
+            if (inline && !card.article.isConnected) return;
+            if (response.status === 202) {
+                if (cards.get(card.request.id) === card) {
+                    card.accepted = true;
+                    feedback.textContent = 'Response sent. Waiting for the request to close.';
+                } else {
+                    feedback.textContent = 'Request closed. Check the conversation for the result.';
+                }
+            } else {
+                card.error = (await response.text()).trim();
+            }
+        } catch {
+            card.error = 'Connection lost while sending. Check the current request.';
+        } finally {
+            card.sending = false;
+            updateCard(card);
+        }
+    }
+
+    function render(visible, online) {
+        connected = online;
+        const active = new Set(visible.map(request => request.id));
+        for (const [id, card] of cards) {
+            if (!active.has(id)) {
+                if (card.accepted || card.request.state === 'submitting' || card.sending) feedback.textContent = 'Request closed. Check the conversation for the result.';
+                card.article.remove();
+                cards.delete(id);
+            }
+        }
+        for (const request of visible) {
+            let card = cards.get(request.id);
+            if (!card) {
+                card = createCard(request);
+                cards.set(request.id, card);
+                list.append(card.article);
+            }
+            if (card.request.state !== request.state) card.error = '';
+            card.request = request;
+            updateCard(card);
+        }
+    }
+    return render;
+}

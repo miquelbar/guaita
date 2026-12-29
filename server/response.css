@@ -1,0 +1,19 @@
+    form > fieldset { border: 0; padding: 0; margin: 1rem 0; min-width: 0; }
+    legend { white-space: pre-wrap; overflow-wrap: anywhere; padding: 0; font-weight: 600; }
+    fieldset label { display: flex; gap: .75rem; align-items: flex-start; margin: .5rem 0; padding: .65rem; background: #090d16; border-radius: .4rem; overflow-wrap: anywhere; }
+    .response input { accent-color: #38bdf8; }
+    .response textarea { box-sizing: border-box; width: 100%; padding: .6rem; font: inherit; border-radius: .4rem; resize: vertical; }
+    .status { margin: .65rem 0 0; color: #cbd5e1; }
+
+    .response { display: block; white-space: normal; }
+    .response legend { max-width: 100%; }
+    .response label { box-sizing: border-box; min-height: 48px; cursor: pointer; border: 1px solid #334867; border-radius: 10px; }
+    .response label:has(:checked) { background: #193753; border-color: #8dd9fa; }
+    .response input { flex: none; width: 20px; height: 20px; margin: 2px 0; }
+    .response small { display: block; }
+    .response textarea { display: block; background: #0c1525; color: inherit; border: 1px solid #435776; border-radius: 10px; }
+    textarea::placeholder { color: #a9bbd4; }
+    .response button { width: 100%; background: #8dd9fa; color: #08223a; border-radius: 10px; min-height: 46px; font-weight: 650; cursor: pointer; }
+    .response button:enabled:hover { background: #b7e9ff; }
+    :focus-visible { outline: 2px solid #8dd9fa; outline-offset: 2px; }
+    ::selection { background: #26527d; color: #fff; }

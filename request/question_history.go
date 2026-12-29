@@ -143,7 +143,7 @@ func (s *Store) archiveLocked(r Request) {
 	}
 }
 
-func (s *Store) ChatQuestions(source, session string) (rows []ChatRow, ids []string, changed <-chan struct{}) {
+func (s *Store) ChatQuestions(source, session string) (rows []ChatRow, forms []Request, changed <-chan struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if log := s.logs[chatIdentity{source, session}]; log != nil {
@@ -153,8 +153,8 @@ func (s *Store) ChatQuestions(source, session string) (rows []ChatRow, ids []str
 		if r.Source != source || r.Session != session {
 			continue
 		}
-		if r.State == "pending" {
-			ids = append(ids, r.ID)
+		if r.State == "pending" || r.State == "submitting" {
+			forms = append(forms, r)
 		}
 		if r.inTranscript {
 			continue
@@ -176,5 +176,5 @@ func (s *Store) ChatQuestions(source, session string) (rows []ChatRow, ids []str
 			rows = append(rows, row)
 		}
 	}
-	return rows, ids, s.changed
+	return rows, forms, s.changed
 }

@@ -19,6 +19,16 @@ import (
 //go:embed requests.html
 var requestsPage string
 
+//go:embed response.js
+var responseJS string
+
+//go:embed response.css
+var responseCSS string
+
+func renderQuestionPage(page, nonce string) string {
+	return strings.NewReplacer("__NONCE__", nonce, "/* response.js */", responseJS, "/* response.css */", responseCSS).Replace(page)
+}
+
 func (s *Server) RequestStore() *request.Store {
 	return s.requests
 }
@@ -87,7 +97,7 @@ func (s *Server) handleRequestsPage(w http.ResponseWriter, r *http.Request) {
 	nonce := generateRandomHex(16)
 	setCSPWithNonce(w, nonce)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = io.WriteString(w, strings.ReplaceAll(requestsPage, "__NONCE__", nonce))
+	_, _ = io.WriteString(w, renderQuestionPage(requestsPage, nonce))
 }
 
 func (s *Server) handleRequests(w http.ResponseWriter, r *http.Request) {

@@ -85,6 +85,7 @@ func TestChatLinkAndIncrementalHistory(t *testing.T) {
 		Page    request.ChatPage
 		Version string
 		Keep    int
+		Forms   []request.Request
 	}
 	read := func(query string) {
 		w := run("GET", path+query, "", true)
@@ -107,6 +108,25 @@ func TestChatLinkAndIncrementalHistory(t *testing.T) {
 	read("")
 	if len(frame.Page.Rows) != 2 || frame.Keep != 0 {
 		t.Fatal("reconnect lost history")
+	}
+	s.requests.SetOnline("demo", true)
+	for _, session := range []string{"first", "other"} {
+		s.requests.Open(request.Request{ID: session, Source: "demo", Session: session, Questions: []request.Question{{ID: "choice", Text: "Choose", Options: []request.Option{{Label: "Yes", Value: "accept"}}}}}, nil)
+	}
+	read("?after=" + url.QueryEscape(frame.Version) + "&base=two")
+	if len(frame.Forms) != 1 || frame.Forms[0].ID != "first" || frame.Forms[0].Questions[0].Options[0].Value != "accept" || frame.Keep != 2 {
+		t.Fatal("wrong inline form or cross-chat disclosure")
+	}
+	s.requests.Resolve("first")
+	read("?after=" + url.QueryEscape(frame.Version) + "&base=two")
+	if len(frame.Forms) != 0 {
+		t.Fatal("expired form retained")
+	}
+	for _, route := range []string{"/chat", "/requests"} {
+		body := run("GET", route, "", true).Body.String()
+		if !strings.Contains(body, "function responseForms(") || strings.Contains(body, "/* response.") {
+			t.Fatal("missing response controls", route)
+		}
 	}
 	if run("POST", "/api/chats", "key="+link.Key, true).Code != http.StatusNoContent || run("GET", path, "", true).Code != 404 {
 		t.Fatal("removed link still readable")

@@ -76,7 +76,7 @@ func (s *Server) chatPage(w http.ResponseWriter, r *http.Request) {
 	nonce := generateRandomHex(16)
 	setCSPWithNonce(w, nonce)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(strings.ReplaceAll(chatHTML, "__NONCE__", nonce)))
+	_, _ = w.Write([]byte(renderQuestionPage(chatHTML, nonce)))
 }
 
 type chatOption struct {
@@ -242,8 +242,14 @@ func (s *Server) chatAPI(w http.ResponseWriter, r *http.Request) {
 	timeout := time.NewTimer(12 * time.Second)
 	defer timeout.Stop()
 	for {
-		questions, ids, notify := s.requests.ChatQuestions(c.source, c.thread.Metadata().ID)
-		questionBytes, _ := json.Marshal(questions)
+		questions, forms, notify := s.requests.ChatQuestions(c.source, c.thread.Metadata().ID)
+		var ids []string
+		for _, form := range forms {
+			if form.State == "pending" {
+				ids = append(ids, form.ID)
+			}
+		}
+		questionBytes, _ := json.Marshal([]any{questions, forms})
 		c.mu.Lock()
 		page, prev, changed, ok := c.current, c.previous, c.changed, c.healthy
 		c.mu.Unlock()
@@ -267,7 +273,7 @@ func (s *Server) chatAPI(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			page.Rows = page.Rows[skip:]
-			_ = json.NewEncoder(w).Encode(map[string]any{"page": page, "keep": skip, "version": version, "requests": ids, "questions": questions})
+			_ = json.NewEncoder(w).Encode(map[string]any{"page": page, "keep": skip, "version": version, "requests": ids, "forms": forms, "questions": questions})
 			return
 		}
 		select {

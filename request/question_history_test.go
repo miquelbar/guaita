@@ -50,14 +50,14 @@ func TestLiveOnlyQuestionsStayWithinLink(t *testing.T) {
 	store.SetOnline("agent", true)
 	stop := store.TrackQuestions("agent", "first")
 	store.Open(Request{ID: "a", Source: "agent", Session: "first", Questions: []Question{{ID: "q", Text: "Ready?", Custom: true}}}, nil)
-	rows, ids, _ := store.ChatQuestions("agent", "first")
-	if len(rows) != 1 || len(ids) != 1 || rows[0].QuestionState != "pending" {
-		t.Fatal(rows, ids)
+	rows, pending, _ := store.ChatQuestions("agent", "first")
+	if len(rows) != 1 || len(pending) != 1 || pending[0].ID != "a" || rows[0].QuestionState != "pending" {
+		t.Fatal(rows, pending)
 	}
 	store.Resolve("a")
-	rows, ids, _ = store.ChatQuestions("agent", "first")
-	if len(rows) != 1 || len(ids) != 0 || rows[0].QuestionState != "closed" {
-		t.Fatal(rows, ids)
+	rows, pending, _ = store.ChatQuestions("agent", "first")
+	if len(rows) != 1 || len(pending) != 0 || rows[0].QuestionState != "closed" {
+		t.Fatal(rows, pending)
 	}
 	if other, _, _ := store.ChatQuestions("agent", "second"); len(other) != 0 {
 		t.Fatal("cross-session leak")
