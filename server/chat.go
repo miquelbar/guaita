@@ -107,11 +107,21 @@ func matchingPane(source, id string, refs map[string]herdr.NativeSession) string
 	return match
 }
 
-func (s *Server) sessionChats(status herdr.AgentStatus) []sessionChat {
+func (s *Server) sessionChats(status herdr.AgentStatus) ([]sessionChat, int) {
+	if s.requests == nil {
+		return nil, 0
+	}
+	snapshot, _ := s.requests.Watch()
+	pending := 0
+	for _, r := range snapshot.Requests {
+		if r.State == "pending" {
+			pending++
+		}
+	}
 	s.chatMu.Lock()
 	defer s.chatMu.Unlock()
 	if len(s.chats) == 0 {
-		return nil
+		return nil, pending
 	}
 	refs := make(map[string]herdr.NativeSession)
 	for _, pane := range status.Panes {
@@ -123,7 +133,6 @@ func (s *Server) sessionChats(status herdr.AgentStatus) []sessionChat {
 		}
 	}
 	var chats []sessionChat
-	snapshot, _ := s.requests.Watch()
 	for key, c := range s.chats {
 		select {
 		case <-c.thread.Done():
@@ -148,7 +157,7 @@ func (s *Server) sessionChats(status herdr.AgentStatus) []sessionChat {
 		chats = append(chats, sessionChat{chatOption{key, c.source, info}, matchingPane(c.source, info.ID, refs), state})
 	}
 	sort.Slice(chats, func(i, j int) bool { return chats[i].Key < chats[j].Key })
-	return chats
+	return chats, pending
 }
 
 func (s *Server) chatsAPI(w http.ResponseWriter, r *http.Request) {

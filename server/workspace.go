@@ -136,16 +136,25 @@ const workspaceCSS = `
         .has-linked:not(.terminal-mode) > :is(.activity-view,.active-question,.bottom-bar,.chat-footer) { display:none !important; }
         body:has(.mobile-session.terminal-mode) #filter, .terminal-mode > #linkedChat, .terminal-mode .session-toolbar #filter, #filter[hidden], .permission-toggle[hidden] { display:none; }
         .session-icon-button:disabled { opacity:.45;cursor:default; }
-        #setup { color:var(--text-dim);font-size:.8125rem;padding:0 8px; }
-        #setup summary { cursor:pointer; padding:10px 0; }
-        #setup small { display:block;margin-bottom:8px;line-height:1.5; }
-        #setup .session-create { padding-inline:0; }
-        #setup .session-create { flex-wrap:nowrap;gap:0; }
-        #setup summary { display:flex;align-items:center;justify-content:space-between;gap:4px;list-style:none; }
+        .sidebar-action {
+            display:flex;align-items:center;gap:10px;min-height:44px;padding:0 8px;
+            font-size:.875rem;font-weight:500;cursor:pointer;border-radius:8px;
+            color:var(--text);text-decoration:none;list-style:none;
+        }
+        .sidebar-action > span:first-of-type { flex:1; }
+        .sidebar-action .control-icon { color:var(--text-dim);width:18px;height:18px; }
+        .sidebar-action:hover, .sidebar-action:focus-within { background:var(--surface-hover); }
+        .sidebar-action:focus-visible { outline:2px solid var(--accent);outline-offset:-2px; }
+        .sidebar-action:hover .control-icon, #setup[open] summary svg:first-child { color:var(--accent); }
+        #pendingCount:not([hidden]) {
+            color:var(--bg);background:var(--warning);border-radius:6px;min-width:20px;
+            padding:2px 6px;text-align:center;font-size:.75rem;font-weight:650;font-variant-numeric:tabular-nums;
+        }
+        #setup small { display:block;margin:0 8px 8px;color:var(--text-dim);font-size:.8125rem;line-height:1.5; }
+        #setup .session-create { flex-wrap:nowrap;gap:0;padding:0 0 4px 8px; }
         #setup summary::-webkit-details-marker { display:none; }
-        #setup[open] summary .control-icon { transform:rotate(180deg); }
+        #setup[open] summary svg:last-child { transform:rotate(180deg); }
         #setup select { flex:1;min-width:0; }
-        #inbox { color:var(--accent);font-size:.8125rem;display:block;padding:12px 8px; }
         .mobile-header { gap: 8px; padding: max(4px, env(safe-area-inset-top)) 10px 4px; }
         .mobile-version { flex-shrink: 0; color: var(--text-dim); font-size: 0.7rem; }
         .session-identity {
@@ -201,7 +210,7 @@ const workspaceCSS = `
             inset-block-start: 0;
             inset-inline-start: 0;
             width: min(328px, 96%%);
-            max-height: 64dvh;
+            max-height: min(76dvh, 46rem);
             padding: 12px;
             background: var(--surface);
             border: 1px solid var(--surface-border);
@@ -222,7 +231,7 @@ const workspaceCSS = `
             overflow: auto;
             overscroll-behavior: contain;
         }
-        .telegram-toggle { display: flex; align-items: center; gap: 8px; min-height: 38px; font-size: 0.875rem; }
+        .telegram-toggle:has(:disabled) { cursor:default; }
         .telegram-toggle input {
             appearance: none; display: grid; align-items: center; width: 36px; height: 20px; margin: 0;
             padding: 2px; border: 1px solid var(--text-dim); border-radius: 10px;
@@ -263,7 +272,7 @@ const workspaceCSS = `
         #setup button.session-icon-button:enabled:hover { background:var(--surface-hover); }
         .session-tools select[name=agent] { flex:1 1 0; }
         .session-sidebar { overflow-y:auto; }
-        .session-sidebar .session-list { flex-shrink:0; }
+        .session-sidebar .session-list { min-height:64px;scrollbar-color:var(--surface-border) transparent; }
 
         #launch-help { width:100%%; color:var(--text-dim); line-height:1.4; font-size:0.75rem; }
         #launch-help[data-risk="true"] { color:#fbbf24; }
@@ -326,15 +335,16 @@ const workspaceCSS = `
         .session-operation-status:empty { display: none; }
         .session-operation-status[data-error="true"] { color: #fca5a5; }
         .session-row .session-choice { flex: 1; min-width: 0; }
-        .session-row .session-close { flex: 0 0 36px; width: 36px; height: 38px; }
+        .session-row .session-close { flex: 0 0 44px; width: 44px; height: 44px; }
         .session-preferences {
             flex-shrink: 0;
             margin-top: 8px;
-            padding: 8px 8px 0;
+            padding: 4px 0 0;
             border-top: 1px solid var(--surface-border);
         }
+        .session-preferences:empty { display:none; }
         .session-preference-status {
-            margin: 0;
+            margin: 0 8px 4px 36px;
             color: var(--text-dim);
             font-size: 0.75rem;
             line-height: 1.4;
@@ -710,6 +720,11 @@ const workspaceCSS = `
         .multiple-choices input { flex-shrink: 0; accent-color: var(--accent); }
         .multiple-choices label:has(input:checked) { border-color: var(--accent); background: var(--accent-dim); }
         .active-question .open-question:not([hidden]) { display: inline-flex; margin-right: 8px; }
+        a.review-terminal:not([hidden]) {
+            display:inline-flex;align-items:center;gap:8px;min-height:44px;
+            font-size:.875rem;font-weight:600;text-decoration:none;
+        }
+        a.review-terminal:hover { text-decoration:underline; }
         .review-terminal {
             padding: 6px 0;
             border: 0;
@@ -1531,7 +1546,7 @@ const workspaceScript = attachmentScript + `
         const requests = document.createElement('a');
         requests.href = '/requests';
         requests.className = 'review-terminal';
-        requests.textContent = 'Answer in Requests';
+        requests.innerHTML = '` + inboxIcon + `<span>Answer in Requests</span>';
         requests.hidden = true;
         const questionFooter = createConversationFooter(questionText);
         const questionTime = questionFooter.querySelector('[data-time="seen"]');
@@ -3151,6 +3166,11 @@ const workspaceScript = attachmentScript + `
                 else if (status.textContent === staleDraft) report('');
                 sourcePane = activeSession?.backend === 'herdr' ? active : '';
                 herdrAvailable = panes.some(pane => pane.backend === 'herdr') || (data.herdr_online && !panes.length);
+                const count = document.getElementById('pendingCount');
+                if (count) {
+                    count.hidden = !data.pending_requests;
+                    count.textContent = String(data.pending_requests || 0);
+                }
                 latestPanes = panes;
                 updateChat(data.chats || []);
                 updatePermissions(data,activeSession);

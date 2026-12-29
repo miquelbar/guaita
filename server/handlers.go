@@ -877,6 +877,7 @@ func (s *Server) HandleIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 type wsPayload struct {
+	PendingRequests   int                      `json:"pending_requests,omitempty"`
 	Chats             []sessionChat            `json:"chats,omitempty"`
 	NativeRequest     bool                     `json:"native_request,omitempty"`
 	NativeRequestIDs  []string                 `json:"native_request_ids,omitempty"`
@@ -1257,8 +1258,10 @@ func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsP
 	if interaction != nil && interaction.Input != herdr.InteractionReview {
 		questionID = interaction.ID
 	}
+	chats, pending := s.sessionChats(status)
 	return wsPayload{
-		Chats:             s.sessionChats(status),
+		Chats:             chats,
+		PendingRequests:   pending,
 		NativeRequest:     status.NativeRequest,
 		NativeRequestIDs:  status.NativeRequestIDs,
 		AttachmentSession: herdr.ActivitySessionID(status),

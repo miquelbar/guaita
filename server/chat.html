@@ -30,6 +30,7 @@
 #receipt{padding:6px 12px;overflow-wrap:anywhere}
 #receipt:empty,[hidden]{display:none!important}
 </style>
+<template id="sendArrow"><!-- send-icon --></template>
 <main id="timeline" tabindex="0" aria-label="Conversation history">
 <button id="older" hidden>Earlier messages</button><div id="empty">Link a conversation on the host, then refresh here.</div><div id="rows"></div><div id="responses"></div>
 </main>
@@ -42,7 +43,7 @@
             <select id="model" aria-label="Model for new turns"></select>
         </label>
         <textarea class="chat-input session-draft" id="draft" rows="1" placeholder="Message" aria-label="Message"></textarea>
-        <button class="btn-send-round session-send" id="send" aria-label="Send" title="Send" disabled><svg class="control-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-7 7 7-7 7 7"/></svg></button>
+        <button class="btn-send-round session-send" id="send" aria-label="Send" title="Send" disabled><!-- send-icon --></button>
     </form>
 </div>
 </template>

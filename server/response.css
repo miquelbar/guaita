@@ -55,3 +55,10 @@ article.active-question { max-height: none; overflow: visible; line-height: 1.5;
 .response button { margin-left: auto; padding-inline: 14px; }
 .response button:enabled:hover { opacity: .9; }
 .response .status { margin: 8px 0 0; }
+
+.response .answer-line { margin-top:12px; }
+.response .answer-line textarea { min-height:44px;margin:0;padding:10px 6px;resize:none;border:none;background:transparent; }
+.response .answer-line button { min-width:44px;width:44px;padding:0;margin:0; }
+.response .answer-line button span { position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden; }
+.response .answer-line button svg { width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round; }
+.response .answer-line textarea:focus-visible { outline:none; }

@@ -60,7 +60,7 @@ func TestNativeInboxOwnsInputBeforeTerminalRenders(t *testing.T) {
 		state.PromptType = herdr.PromptCodexReply
 		st, _, _, _ := srv.pollStatus()
 		snap := srv.sessionSnapshot(st, "")
-		if !snap.NativeRequest || !snap.Waiting || snap.QuestionID != "" || snap.PromptType != herdr.PromptTerminalReview || snap.Interaction == nil || snap.Interaction.Input != "review" {
+		if snap.PendingRequests != 1 || !snap.NativeRequest || !snap.Waiting || snap.QuestionID != "" || snap.PromptType != herdr.PromptTerminalReview || snap.Interaction == nil || snap.Interaction.Input != "review" {
 			t.Fatal("native request has no owner or duplicate controls")
 		}
 		if err := srv.sendTerminalKey("p", snap.Interaction.ID, "enter"); err != herdr.ErrQuestionChanged {
@@ -71,6 +71,16 @@ func TestNativeInboxOwnsInputBeforeTerminalRenders(t *testing.T) {
 	other, _, _, _ := srv.pollStatus()
 	if other.NativeRequest || other.Interaction() != herdr.InteractionReply {
 		t.Fatal("inbox captured a different thread")
+	}
+	srv.requests.Resolve("q")
+	if _, pending := srv.sessionChats(other); pending != 0 {
+		t.Fatal("closed request still counted")
+	}
+	for _, page := range []string{RenderMobileHTML(2), RenderAdminHTML(AdminPageData{})} {
+		html := srv.withRequestLink(page)
+		if strings.Count(html, `id="pendingCount"`) != 1 || !strings.Contains(html, `id="inbox" class="sidebar-action"`) {
+			t.Fatal("missing sidebar inbox")
+		}
 	}
 }
 

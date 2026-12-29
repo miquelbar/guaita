@@ -356,11 +356,12 @@ const mobileTemplate = `<!DOCTYPE html>
             <h2>Sessions</h2>
             ` + sessionControls + `
             <div class="session-list">Loading sessions…</div>
-            <!-- session-inbox -->
             <div class="session-preferences">
-                <label class="telegram-toggle">
-                    <input id="mobileTelegram" type="checkbox" role="switch" disabled aria-describedby="mobileTelegramStatus">
+                <!-- session-inbox -->
+                <label class="sidebar-action telegram-toggle">
+                    <svg class="control-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10a7 7 0 0 1 14 0v4l2 3H3l2-3zm5 10a2.5 2.5 0 0 0 4 0"/></svg>
                     <span>Telegram notifications</span>
+                    <input id="mobileTelegram" type="checkbox" role="switch" disabled aria-describedby="mobileTelegramStatus">
                 </label>
                 <p id="mobileTelegramStatus" class="session-preference-status" role="status"></p>
             </div>
@@ -1295,8 +1296,7 @@ const adminTemplate = `<!DOCTYPE html>
                     <h2>Sessions</h2>
                     ` + sessionControls + `
                     <div class="session-list">Loading sessions…</div>
-                    <!-- session-sharing -->
-                    <!-- session-inbox -->
+                    <div class="session-preferences"><!-- session-inbox --><!-- session-sharing --></div>
                 </nav>
                 </div>
 

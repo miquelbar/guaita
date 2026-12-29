@@ -13,7 +13,8 @@ function responseForms(list, feedback, inline = false) {
 
     function createCard(request) {
         const article = el('article');
-        const title = el('h2', request.source + ' · ' + request.session.slice(-10));
+        const title = el('h2', request.source);
+        if (request.session) title.append(el('small', request.session.slice(-10)));
         article.className = 'active-question';
         const form = el('form');
         form.className = 'response';
@@ -62,6 +63,23 @@ function responseForms(list, feedback, inline = false) {
         status.setAttribute('role', 'status');
         form.append(button, status);
         if (!inline) article.append(title);
+        const last = fields.at(-1);
+        if (last?.custom) {
+            const line = el('div');
+            line.className = 'input-pill-box answer-line';
+            last.custom.rows = 1;
+            last.custom.className = 'chat-input session-draft';
+            last.custom.oninput = () => {
+                last.custom.style.height = 'auto';
+                last.custom.style.height = last.custom.scrollHeight + 'px';
+            };
+            button.title = button.textContent;
+            button.replaceChildren(el('span', button.title));
+            const arrow = list.getRootNode().getElementById('sendArrow');
+            button.append(arrow.content.cloneNode(true));
+            last.field.append(line);
+            line.append(last.custom, button);
+        }
         article.append(form);
         const card = {article, request, button, status, fields, sending: false, error: ''};
         form.addEventListener('submit', event => {
