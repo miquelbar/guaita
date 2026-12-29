@@ -62,7 +62,8 @@ function mountChat(choose,reportOperation){
         draft.disabled=!current||busy;
         el('send').disabled=!connected||busy||waiting||!draft.value.trim();
         model.disabled=model.options.length<2||busy;
-        model.title=page?.turn?'Model for the next new turn':'Chat model';
+        el('modelName').textContent=model.value||current?.info.model||'Default';
+        model.title=(page?.turn?'Next turn':'Chat model')+' · '+el('modelName').textContent;
         if(available){
             el('remove').disabled=busy||!current;
             el('link').disabled=busy||!choices.length;
@@ -95,6 +96,7 @@ function mountChat(choose,reportOperation){
 
         el('state').textContent='';
         el('receipt').textContent=reports.get(current?.key)||'';
+        draft.placeholder='Message';
         draft.value=drafts.get(current?.key)||'';
         model.replaceChildren(new Option(current?.info.model?'Default · '+current.info.model:'Agent default',''),...(current?.info.models||[]).map(m=>new Option(m,m)));
         model.hidden=model.options.length<2;
@@ -199,16 +201,18 @@ function mountChat(choose,reportOperation){
                     updateJump();
                 }
                 online=true;
+            draft.placeholder='Message';
                 buttons();
             }catch{
                 if(signal.aborted)return;
-                online=false;buttons();el('state').textContent='Reconnecting…';await delay(1400);
+                online=false;buttons();el('state').textContent='Reconnecting…';draft.placeholder='Reconnecting…';await delay(1400);
             }
         }
     }
     async function manage(link){
         const c=choices[available.value];
         if(busy||!(link?c:current))return;
+        if(!link&&!confirm('Remove paired access to '+label(current)+'? The agent will keep running.'))return;
         if(link&&!confirm('Share history and allow replies for '+label(c)+'?'))return;
         busy=true;buttons();
         try{

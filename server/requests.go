@@ -33,6 +33,7 @@ func renderQuestionPage(page, nonce string) string {
 		"/* response.js */", responseJS,
 		"/* response.css */", responseCSS,
 		"<!-- back -->", backIcon,
+		"<!-- model-icon -->", modelIcon,
 	).Replace(page)
 }
 

@@ -13,9 +13,17 @@
 #rows:empty{display:none}
 #empty{text-align:center;color:var(--text-dim);padding:14vh 20px}
 #composer{padding:6px 12px max(10px,env(safe-area-inset-bottom))}
-#composer footer{padding:0;justify-content:space-between}
-#model{flex:0 1 auto;max-width:75%;background:transparent;border-color:transparent;color:var(--text-dim)}
-#state{margin-left:auto;color:var(--text-dim);font-size:.75rem}
+#composer .input-pill-box{align-items:flex-end;gap:4px;padding:6px}
+#composer #send{width:44px;min-width:44px;padding:0}
+#composer #send svg{stroke-width:2.2}
+#draft{min-height:44px;padding-block:11px}
+#state{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#modelLabel:has(select[hidden]){display:none}
+#modelName{display:none}
+@media(min-width:560px){
+    #modelLabel{display:flex;flex-basis:auto;max-width:35%;padding:0 10px;gap:8px;min-width:44px}
+    #modelName{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:.8125rem}
+}
 #older,#question,.conversation-message button{display:block;text-align:left;color:var(--accent);background:none;border:none;min-height:44px;padding:0 12px;font-size:.8125rem;cursor:pointer}
 .conversation-message button{padding:0}
 #question{text-align:center}
@@ -27,7 +35,15 @@
 </main>
 <button type="button" id="question" hidden>Go to question</button>
 <div id="receipt" role="status"></div>
-<div id="composer"><footer class="session-create"><select id="model" aria-label="Model for new turns"></select><span id="state" role="status"></span></footer>
-<form class="input-pill-box"><textarea class="chat-input session-draft" id="draft" rows="1" placeholder="Message" aria-label="Message"></textarea><button class="btn-send-round session-send" id="send" disabled>Send</button></form></div>
+<div id="composer">
+    <span id="state" role="status"></span>
+    <form class="input-pill-box">
+        <label class="icon-select" id="modelLabel"><!-- model-icon --><span id="modelName" aria-hidden="true"></span>
+            <select id="model" aria-label="Model for new turns"></select>
+        </label>
+        <textarea class="chat-input session-draft" id="draft" rows="1" placeholder="Message" aria-label="Message"></textarea>
+        <button class="btn-send-round session-send" id="send" aria-label="Send" title="Send" disabled><svg class="control-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-7 7 7-7 7 7"/></svg></button>
+    </form>
+</div>
 </template>
 </div>

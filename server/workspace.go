@@ -26,6 +26,8 @@ const conversationStatusHTML = `<div class="conversation-empty" data-state="conn
 const sessionsIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 4v16M13 9h4m-4 6h4"/></svg>`
 const activityIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l1.2-3.2a7.5 7.5 0 1 1 13.8-4.3Z"/><path d="M9 10h7m-7 4h4"/></svg>`
 const terminalIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="3"/><path d="m7.5 9 3 3-3 3m5.5 0h3.5"/></svg>`
+const modelIcon = `<svg class="control-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5-9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>`
+
 const permissionButton = `<button class="session-icon-button permission-toggle" type="button" aria-label="Session settings" title="Session settings" aria-haspopup="dialog" disabled>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>
 </button>
@@ -37,8 +39,8 @@ const permissionButton = `<button class="session-icon-button permission-toggle" 
     <details class="session-health"><summary>Connection details</summary><p></p></details>
     <h3>Model and permissions</h3>
     <div class="chat-model" hidden>
-        <label for="sessionModel">Chat model</label>
-        <select id="sessionModel" aria-describedby="modelHint"></select>
+        <label for="sessionModel" title="Chat model">` + modelIcon + `<span>Chat model</span></label>
+        <select id="sessionModel" aria-label="Chat model" aria-describedby="modelHint"></select>
         <p id="modelHint"></p>
     </div>
     <p class="permission-help"></p>
@@ -49,14 +51,18 @@ const permissionButton = `<button class="session-icon-button permission-toggle" 
 
 const sessionControls = `
 <form class="session-create">
-    <select name="agent" aria-label="Agent for new session" disabled>
-        <option value="">Loading agents…</option>
-    </select>
-    <button type="submit" disabled>New session</button>
-    <label class="launch-mode" hidden>Model<select name="model"></select></label>
-    <label class="launch-mode" hidden>Permissions
-        <select name="mode" aria-describedby="launch-help"></select>
-    </label>
+    <div class="session-tools">
+        <select name="agent" aria-label="Agent for new session" disabled>
+            <option value="">Loading agents…</option>
+        </select>
+        <label class="icon-select" title="Model" hidden>` + modelIcon + `
+            <select name="model" aria-label="Model"></select>
+        </label>
+        <label class="icon-select" title="Permissions" hidden><svg class="control-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v5c0 5 4 8 8 10 4-2 8-5 8-10V6l-8-3Zm-3 9 2 2 4-4"/></svg>
+            <select name="mode" aria-label="Permissions" aria-describedby="launch-help"></select>
+        </label>
+        <button type="submit" class="session-icon-button" aria-label="New session" title="New session" disabled><svg class="control-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg></button>
+    </div>
     <small id="launch-help" hidden></small>
 </form>
 <p class="session-operation-status" role="status"></p>`
@@ -130,13 +136,15 @@ const workspaceCSS = `
         .has-linked:not(.terminal-mode) > :is(.activity-view,.active-question,.bottom-bar,.chat-footer) { display:none !important; }
         body:has(.mobile-session.terminal-mode) #filter, .terminal-mode > #linkedChat, .terminal-mode .session-toolbar #filter, #filter[hidden], .permission-toggle[hidden] { display:none; }
         .session-icon-button:disabled { opacity:.45;cursor:default; }
-        .session-sidebar:has(#setup) { overflow:auto; }
-        .session-sidebar:has(#setup) .session-list { flex-shrink:0; }
         #setup { color:var(--text-dim);font-size:.8125rem;padding:0 8px; }
         #setup summary { cursor:pointer; padding:10px 0; }
         #setup small { display:block;margin-bottom:8px;line-height:1.5; }
         #setup .session-create { padding-inline:0; }
-        #setup select { flex-basis:100%%; }
+        #setup .session-create { flex-wrap:nowrap;gap:0; }
+        #setup summary { display:flex;align-items:center;justify-content:space-between;gap:4px;list-style:none; }
+        #setup summary::-webkit-details-marker { display:none; }
+        #setup[open] summary .control-icon { transform:rotate(180deg); }
+        #setup select { flex:1;min-width:0; }
         #inbox { color:var(--accent);font-size:.8125rem;display:block;padding:12px 8px; }
         .mobile-header { gap: 8px; padding: max(4px, env(safe-area-inset-top)) 10px 4px; }
         .mobile-version { flex-shrink: 0; color: var(--text-dim); font-size: 0.7rem; }
@@ -192,7 +200,7 @@ const workspaceCSS = `
             z-index: 35;
             inset-block-start: 0;
             inset-inline-start: 0;
-            width: min(272px, 90%%);
+            width: min(328px, 96%%);
             max-height: 64dvh;
             padding: 12px;
             background: var(--surface);
@@ -233,7 +241,30 @@ const workspaceCSS = `
             align-items: center;
         }
         .session-create { padding:0 8px 10px; flex-wrap:wrap; }
-        .launch-mode:not([hidden]) { display:flex; gap:8px; align-items:center; width:100%%; font-size:0.8rem; }
+        .session-tools { display:flex;align-items:center;width:100%%;gap:2px;min-width:0; }
+        .control-icon { width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none; }
+        .icon-select:not([hidden]) {
+            position:relative;display:grid;place-items:center;flex:0 0 44px;height:44px;
+            border-radius:8px;color:var(--text-dim);cursor:pointer;
+        }
+        .icon-select select {
+            position:absolute;inset:0;width:100%%;height:100%%;opacity:0;cursor:pointer;font-size:1rem;
+        }
+        .icon-select:hover, .icon-select:has(option:checked:not([value=""])) {
+            color:var(--accent);background:var(--accent-dim);
+        }
+        .icon-select:focus-within { outline:2px solid var(--accent);outline-offset:-2px; }
+        .icon-select:has(:disabled) { opacity:.55;cursor:default; }
+        .session-create .icon-select select { opacity:0;font-size:1rem; }
+        .session-tools > select, #setup select { height:44px;text-overflow:ellipsis; }
+        .session-create button.session-icon-button { height:44px;width:44px;padding:0;background:transparent;border-color:transparent; }
+        .session-tools button[type=submit].session-icon-button { background:var(--accent);color:var(--bg); }
+        .session-tools button[type=submit]:enabled:hover { filter:brightness(1.1); }
+        #setup button.session-icon-button:enabled:hover { background:var(--surface-hover); }
+        .session-tools select[name=agent] { flex:1 1 0; }
+        .session-sidebar { overflow-y:auto; }
+        .session-sidebar .session-list { flex-shrink:0; }
+
         #launch-help { width:100%%; color:var(--text-dim); line-height:1.4; font-size:0.75rem; }
         #launch-help[data-risk="true"] { color:#fbbf24; }
         .permission-dialog {
@@ -249,7 +280,11 @@ const workspaceCSS = `
         .permission-head h2 { font-size:1.1rem; }
         .permission-dialog h3 { font-size:0.94rem; border-top:1px solid var(--surface-border); padding-top:16px; margin:16px 0 5px; }
         .permission-dialog p { margin:0; font-size:0.85rem; line-height:1.5; color:var(--text-dim); overflow-wrap:anywhere; }
-        .chat-model:not([hidden]) { display:grid;gap:8px;margin:12px 0;font-size:.875rem; }
+        .chat-model:not([hidden]) { display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px;margin:12px 0;font-size:.875rem; }
+        .chat-model label { display:flex;align-items:center;gap:8px;white-space:nowrap; }
+        .chat-model label svg { color:var(--accent); }
+        .chat-model p { grid-column:1/-1; }
+        @media(max-width:420px) { .chat-model label span { display:none; } }
         .chat-model select { min-width:0;width:100%%;min-height:44px;background:var(--bg);color:var(--text);border:1px solid var(--surface-border);border-radius:8px;font-size:1rem;padding:8px; }
         .chat-model select:focus-visible { outline:2px solid var(--accent); }
         .permission-screen { margin:14px 0 0; padding:10px; white-space:pre-wrap; overflow-wrap:anywhere; overflow:auto; max-height:25dvh; font:0.78rem/1.5 monospace; background:var(--bg); border-radius:8px; }
@@ -2298,9 +2333,17 @@ const workspaceScript = attachmentScript + `
             launchMode.closest('label').hidden = !modes.length;
             launchMode.replaceChildren(new Option('Agent default', ''), ...modes.map(m => new Option(m.name, m.id)));
             describeMode();
+            describeSelectors();
         }
         agent.addEventListener('change', resetModes);
         launchMode.addEventListener('change', describeMode);
+        function describeSelectors() {
+            for (const select of [launchModel, launchMode]) {
+                const choice = select.selectedOptions[0]?.textContent || 'Agent default';
+                select.parentElement.title = select.getAttribute('aria-label') + ' · ' + choice;
+            }
+        }
+        createForm.addEventListener('change', describeSelectors);
         let changingSessions = false;
         let loadingAgents = false;
         let herdrAvailable = false;
