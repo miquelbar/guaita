@@ -23,12 +23,21 @@ article.user{background:#1b3654;border-radius:16px 16px 3px 16px;width:fit-conte
 strong{font-size:13px;color:var(--blue);display:block;margin-bottom:4px}
 #send,#question{background:var(--blue);color:#08223a;font-weight:650;padding:11px;border-radius:12px}
 #question{text-align:center}
+#filter[aria-pressed=true]{background:var(--blue);color:#08223a}
+#filter{font-size:14px}
+article[data-question]{border-left:3px solid var(--muted);background:#121c30;border-radius:6px}
+article[data-question=answered]{border-color:#64dfbc}
+article[data-question=pending]{border-color:#ffc968}
+article[data-question=answered] strong{color:#64dfbc}
+article[data-question=pending] strong{color:#ffc968}
+article[data-question=closed] strong{color:#bdc9df}
+article a{display:block;padding-top:10px}
 textarea{resize:vertical;max-height:30dvh}
 #receipt:empty,[hidden]{display:none}
 #state{margin-left:auto}
 #empty{text-align:center;color:var(--muted);margin:14vh auto;width:85%}
 </style>
-<header><h1>Chats</h1><a href="/requests">Requests</a><a href="/">Monitor</a></header>
+<header><h1>Chats</h1><button id="filter" type="button" aria-pressed="false" hidden>Questions</button><a href="/requests">Requests</a><a href="/">Monitor</a></header>
 <nav><select id="threads" aria-label="Conversation"></select><button id="refresh">Refresh</button></nav>
 <details id="setup" hidden><summary>Manage shared conversations</summary>
 <small>Link only conversations you want the paired device to read and control. Links last until removed or Guaita restarts.</small>
@@ -46,6 +55,7 @@ textarea{resize:vertical;max-height:30dvh}
 const el=id=>document.getElementById(id);
 const threads=el('threads'),available=el('available'),model=el('model'),draft=el('draft'),timeline=el('timeline');
 let chats=[],choices=[],current=null,abort=null,page=null,version='',prior=[],online=false,waiting=false,busy=false;
+let questionOnly=false,extraQuestions=[],liveRequests=[];
 const drafts=new Map(),reports=new Map();
 const label=c=>c.source+' · '+(c.info.name || 'Conversation')+' · '+c.info.id.slice(-8);
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -86,6 +96,8 @@ function select(){
     current=chats.find(c=>c.key===threads.value);
     history.replaceState(null,'',current?'#'+current.key:location.pathname);
     el('empty').textContent=chats.length?'Choose a conversation above.':'Link a conversation on the host, then refresh here.';
+    questionOnly=false;extraQuestions=[];liveRequests=[];
+    el('filter').hidden=true;el('filter').setAttribute('aria-pressed','false');
     version='';page=null;prior=[];online=false;waiting=false;
     el('rows').replaceChildren();el('older').hidden=true;el('question').hidden=true;
     el('empty').hidden=!!current;
@@ -98,18 +110,46 @@ function select(){
     buttons();
     if(current)watch(current,abort.signal);
 }
+el('filter').onclick=()=>{
+    if(!page)return;
+    questionOnly=!questionOnly;
+    display();
+    timeline.scrollTop=timeline.scrollHeight;
+};
 function display(){
     const bottom=timeline.scrollHeight-timeline.clientHeight-timeline.scrollTop<65;
     const ids=new Set();
     const fragment=document.createDocumentFragment();
-    for(const item of [...prior,...page.rows]){
+    let count=0;
+    for(const item of [...prior,...page.rows,...extraQuestions]){
         if(ids.has(item.id))continue;
         ids.add(item.id);
+        const state=item.question_state;
+        if(state)count+=item.question_count||1;
+        if(questionOnly&&!state)continue;
         const row=document.createElement('article'),title=document.createElement('strong');
         title.textContent=item.role==='agent'?'Agent':item.role==='user'?'You':'Unknown';
         row.className=item.role==='user'?'user':'agent';
-        row.append(title,document.createTextNode(item.text));fragment.append(row);
+        row.append(title,document.createTextNode(item.text));
+        if(state){
+            const canReply=state==='pending'&&liveRequests.includes(item.request_id);
+            const status=state==='pending'&&!canReply?'unconfirmed':state;
+            const labels={pending:'Pending reply',answered:'Answered',closed:'Closed without a confirmed reply',unconfirmed:'Reply unconfirmed'};
+            row.dataset.question=status;
+            title.textContent='Question · '+(labels[status]||labels.unconfirmed);
+            if(item.question_count>1)title.textContent+=' · '+(item.answered_count||0)+'/'+item.question_count+' answered';
+            if(canReply){
+                const link=document.createElement('a');
+                link.href='/requests?chat='+current.key+'#'+encodeURIComponent(item.request_id);
+                link.textContent='Answer this question';
+                row.append(link);
+            }
+        }
+        fragment.append(row);
     }
+    el('filter').hidden=!count&&!questionOnly;
+    el('filter').textContent=questionOnly?'All messages':'Questions ('+count+')';
+    el('filter').setAttribute('aria-pressed',String(questionOnly));
     el('rows').replaceChildren(fragment);
     el('older').hidden=!page.cursor;
     if(bottom)timeline.scrollTop=timeline.scrollHeight;
@@ -121,7 +161,7 @@ async function watch(chat,signal){
             const res=await fetch('/api/chats/'+chat.key+'?'+params,{signal:AbortSignal.any([signal,AbortSignal.timeout(19000)]),cache:'no-store'});
             if(signal.aborted)return;
             if([401,403,404,410].includes(res.status)){
-                online=false;page=null;prior=[];el('rows').replaceChildren();el('question').hidden=true;el('older').hidden=true;
+                online=false;page=null;prior=[];el('filter').hidden=true;el('rows').replaceChildren();el('question').hidden=true;el('older').hidden=true;
                 el('health').textContent='Session closed · Refresh to reconnect';buttons();return;
             }
             if(!res.ok)throw Error();
@@ -130,14 +170,15 @@ async function watch(chat,signal){
                 if(signal.aborted)return;
                 const prev=page?.rows||[];
                 const next=update.page;
-                next.rows=prev.slice(0,update.keep).concat(next.rows||[]);
+                next.rows=prev.slice(0,update.keep ?? 0).concat(next.rows||[]);
                 if(page && prev.length && next.rows.length && prev[0].id!==next.rows[0].id){
                     const cut=prev.findIndex(row=>row.id===next.rows[0].id);
                     prior=cut>0 ? prior.concat(prev.slice(0,cut)) : [];
                 }
                 if(prior.length&&page)next.cursor=page.cursor;
                 page=next;version=update.version;
-                waiting=Boolean(update.requests?.length);
+                liveRequests=update.requests||[];extraQuestions=update.questions||[];
+                waiting=liveRequests.length>0;
                 el('question').hidden=!waiting;
                 if(waiting)el('question').href='/requests?chat='+chat.key+'#'+update.requests.map(encodeURIComponent).join(',');
                 el('state').textContent=waiting?'Needs input':page.turn?'Working':'Ready';

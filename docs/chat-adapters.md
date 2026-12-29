@@ -36,6 +36,8 @@ All successful responses use HTTP 200 and JSON, up to 8 MiB per response. Non-su
 {"session":"demo","revision":"r4","turn":"","cursor":"","rows":[{"id":"m1","role":"user","text":"Check totals"},{"id":"m2","role":"agent","text":"Totals match."}]}
 ```
 
+For a question, include `question_state` on its original row. Use `answered` for a recorded response, `closed` for a closed question without confirmation or `unconfirmed` for an uncertain outcome. Use `question_count` and `answered_count` for grouped questions. A `pending` row requires a `request_id` matching an actionable inbox request for that source and session before the UI offers a reply. Returning a historical row alone cannot authorize an action.
+
 **POST /v1/send** receives the exact destination, base revision, expected turn, model, text and nonce. The adapter must reject stale state and enforce idempotency per session and nonce across restarts. An empty model preserves the current choice.
 
 ```json

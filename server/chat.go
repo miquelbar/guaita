@@ -178,7 +178,8 @@ func (s *Server) changeChat(w http.ResponseWriter, r *http.Request) {
 		s.chats = make(map[string]*linkedChat)
 	}
 	s.chats[key] = c
-	go c.observe()
+	stop := s.requests.TrackQuestions(source, id)
+	go func() { defer stop(); c.observe() }()
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]string{"key": key})
 }
@@ -241,17 +242,12 @@ func (s *Server) chatAPI(w http.ResponseWriter, r *http.Request) {
 	timeout := time.NewTimer(12 * time.Second)
 	defer timeout.Stop()
 	for {
-		inbox, notify := s.requests.Watch()
-		var ids []string
-		for _, item := range inbox.Requests {
-			if item.Source == c.source && item.Session == c.thread.Metadata().ID {
-				ids = append(ids, item.ID)
-			}
-		}
+		questions, ids, notify := s.requests.ChatQuestions(c.source, c.thread.Metadata().ID)
+		questionBytes, _ := json.Marshal(questions)
 		c.mu.Lock()
 		page, prev, changed, ok := c.current, c.previous, c.changed, c.healthy
 		c.mu.Unlock()
-		version := request.ID(page.Revision, strings.Join(ids, ","))
+		version := request.ID(page.Revision, strings.Join(ids, ","), string(questionBytes))
 		if ok && after != version {
 			if !s.checkRemoteAuth(w, r) {
 				return
@@ -271,7 +267,7 @@ func (s *Server) chatAPI(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			page.Rows = page.Rows[skip:]
-			_ = json.NewEncoder(w).Encode(map[string]any{"page": page, "keep": skip, "version": version, "requests": ids})
+			_ = json.NewEncoder(w).Encode(map[string]any{"page": page, "keep": skip, "version": version, "requests": ids, "questions": questions})
 			return
 		}
 		select {

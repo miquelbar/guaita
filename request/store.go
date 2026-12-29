@@ -32,11 +32,12 @@ type Question struct {
 }
 
 type Request struct {
-	ID        string     `json:"id"`
-	Source    string     `json:"source"`
-	Session   string     `json:"session"`
-	Questions []Question `json:"questions"`
-	State     string     `json:"state"`
+	inTranscript bool
+	ID           string     `json:"id"`
+	Source       string     `json:"source"`
+	Session      string     `json:"session"`
+	Questions    []Question `json:"questions"`
+	State        string     `json:"state"`
 }
 
 type Answers map[string][]string
@@ -55,6 +56,7 @@ type Snapshot struct {
 
 // Store projects native request events into a shared inbox and claims replies atomically.
 type Store struct {
+	logs      map[chatIdentity]*questionLog
 	mu        sync.Mutex
 	entries   map[string]*entry
 	uncertain map[string]map[string]bool
@@ -137,6 +139,7 @@ func (s *Store) Resolve(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.entries[id] != nil {
+		s.archiveLocked(s.entries[id].request)
 		delete(s.entries, id)
 		s.signalLocked()
 	}

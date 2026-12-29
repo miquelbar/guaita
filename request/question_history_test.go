@@ -1,0 +1,69 @@
+package request
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+func TestQuestionHistoryMatchesOnlyExactReplies(t *testing.T) {
+	var original threadItem
+	if err := json.Unmarshal([]byte(`{"type":"agentMessage","delivery":"async","id":"a","questions":[{"title":"Same?"},{"title":"Another?"}]}`), &original); err != nil {
+		t.Fatal(err)
+	}
+	other := original
+	other.ID = "b"
+	reply := func(kind, itemID, title string, index any) threadItem {
+		key, _ := json.Marshal([]any{kind, itemID, index})
+		raw, _ := json.Marshal([]questionReply{{QuestionItemID: string(key), Question: title, Answer: "yes"}})
+		row := threadItem{Type: "userMessage"}
+		row.Content = append(row.Content, struct{ Type, Text string }{"text", "<send_user_message_question_reply>\n" + string(raw) + "\n</send_user_message_question_reply>"})
+		return row
+	}
+	const kind = "request_user_input_async"
+	first := reply(kind, "a", "Same?", 0)
+	items := []threadItem{reply(kind, "b", "Same?", 0), original, other, first, first, reply(kind, "b", "Same?", 1), reply(kind, "b", "Same?", nil), reply("other", "b", "Same?", 0)}
+	got := answeredQuestions(items)
+	if len(got["a"]) != 1 || len(got["b"]) != 0 {
+		t.Fatal(got)
+	}
+	items = append(items, reply(kind, "a", "Another?", 1))
+	if got = answeredQuestions(items); len(got["a"]) != 2 {
+		t.Fatal(got)
+	}
+	store := NewStore([]string{Codex}, nil)
+	store.SetOnline(Codex, true)
+	thread := &LocalThread{Info: ThreadInfo{ID: "demo"}, store: store, active: map[string]bool{}, issued: map[string]bool{}}
+	for _, tc := range []struct {
+		n     int
+		live  bool
+		state string
+	}{{0, false, "closed"}, {1, false, "closed"}, {1, true, "unconfirmed"}, {2, true, "answered"}, {2, false, "answered"}, {0, true, "pending"}} {
+		row := ChatRow{}
+		thread.projectQuestion(&row, "turn", original, tc.n, tc.live)
+		if row.QuestionState != tc.state || row.Text != "Same?\nAnother?" || (row.RequestID != "") != (tc.state == "pending") || store.HasSession(Codex, "demo") != (tc.state == "pending") {
+			t.Fatal(tc, row)
+		}
+	}
+}
+func TestLiveOnlyQuestionsStayWithinLink(t *testing.T) {
+	store := NewStore([]string{"agent"}, nil)
+	store.SetOnline("agent", true)
+	stop := store.TrackQuestions("agent", "first")
+	store.Open(Request{ID: "a", Source: "agent", Session: "first", Questions: []Question{{ID: "q", Text: "Ready?", Custom: true}}}, nil)
+	rows, ids, _ := store.ChatQuestions("agent", "first")
+	if len(rows) != 1 || len(ids) != 1 || rows[0].QuestionState != "pending" {
+		t.Fatal(rows, ids)
+	}
+	store.Resolve("a")
+	rows, ids, _ = store.ChatQuestions("agent", "first")
+	if len(rows) != 1 || len(ids) != 0 || rows[0].QuestionState != "closed" {
+		t.Fatal(rows, ids)
+	}
+	if other, _, _ := store.ChatQuestions("agent", "second"); len(other) != 0 {
+		t.Fatal("cross-session leak")
+	}
+	stop()
+	if rows, _, _ := store.ChatQuestions("agent", "first"); len(rows) != 0 {
+		t.Fatal("unlink retained private history")
+	}
+}

@@ -36,6 +36,8 @@ Open **Chats** on the host dashboard, expand **Manage shared conversations**, se
 
 Guaita can use an existing local Codex daemon when no explicit Codex WebSocket endpoint is configured. Start a first turn in the client before linking. OpenCode uses the configured local server. Other clients can use the [private adapter contract](docs/chat-adapters.md), or register the generic question tool with `guaita request-mcp MCP SOCKET` on an enabled request socket. Terminal monitoring remains available independently.
 
+In **Chats**, tap **Questions** to filter the loaded messages. Use **Earlier messages** for older turns. A question remains visible when its turn ends. Only live requests offer a reply link. **Answered** requires a recorded answer matched to the original question. **Closed without a confirmed reply** means the source no longer accepts a reply and Guaita cannot verify an answer. Providers that only emit live requests retain up to 64 closed questions in memory for the current link.
+
 In **Chats**, choose an available model before sending a new turn. In **Sessions**, choose a launch model from the local catalog, recent models or supported aliases when available. For a running Codex terminal, open **Session settings → Change model**, then choose the model and reasoning level. Wait for an idle, empty composer. Guaita uses the session-only shortcut when offered. Provider and account availability may differ.
 
 ## Activity and sessions

@@ -26,9 +26,13 @@ type ThreadInfo struct {
 	Features []string `json:"features,omitempty"`
 }
 type ChatRow struct {
-	ID   string `json:"id"`
-	Role string `json:"role"`
-	Text string `json:"text"`
+	QuestionState string `json:"question_state,omitempty"`
+	QuestionCount int    `json:"question_count,omitempty"`
+	AnsweredCount int    `json:"answered_count,omitempty"`
+	RequestID     string `json:"request_id,omitempty"`
+	ID            string `json:"id"`
+	Role          string `json:"role"`
+	Text          string `json:"text"`
 }
 type ChatPage struct {
 	Rows     []ChatRow `json:"rows"`

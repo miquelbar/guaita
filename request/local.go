@@ -296,41 +296,25 @@ func (t *LocalThread) page(ctx context.Context, cursor string) (ChatPage, error)
 		t.active = make(map[string]bool)
 	}
 	for _, turn := range slices.Backward(r.Data) {
+		answered := answeredQuestions(turn.Items)
 		for _, item := range turn.Items {
 			row := ChatRow{ID: ID(turn.ID, item.ID)}
 			switch item.Type {
 			case "userMessage":
 				row.Role = "user"
-				for _, part := range item.Content {
-					if part.Type == "text" {
-						row.Text += part.Text
+				row.Text = userText(item)
+				if replies := questionReplies(row.Text); len(replies) > 0 {
+					var lines []string
+					for _, reply := range replies {
+						lines = append(lines, reply.Answer)
 					}
-				}
-				if strings.HasPrefix(row.Text, "<send_user_message_question_reply>") {
-					var replies []struct{ QuestionItemID, Answer string }
-					if json.Unmarshal([]byte(strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(row.Text, "<send_user_message_question_reply>"), "</send_user_message_question_reply>"))), &replies) == nil {
-						row.Text = ""
-						for _, reply := range replies {
-							var parts []json.RawMessage
-							var itemID string
-							if json.Unmarshal([]byte(reply.QuestionItemID), &parts) == nil && len(parts) == 3 && json.Unmarshal(parts[1], &itemID) == nil {
-								if cursor == "" {
-									key := ID(Codex, t.Info.ID, turn.ID, itemID, "async")
-									delete(t.active, key)
-									if t.store != nil {
-										t.store.Resolve(key)
-									}
-								}
-								row.Text += reply.Answer + "\n"
-							}
-						}
-					}
+					row.Text = strings.Join(lines, "\n")
 				}
 			case "agentMessage":
 				row.Role = "agent"
 				row.Text = item.Text
-				if item.Delivery == "async" && page.Turn != "" && turn.ID == page.Turn && item.ID != "" && len(item.Questions) > 0 {
-					t.openAsync(turn.ID, item)
+				if item.Delivery == "async" && item.ID != "" && len(item.Questions) > 0 {
+					t.projectQuestion(&row, turn.ID, item, len(answered[item.ID]), page.Turn != "" && turn.ID == page.Turn)
 				}
 			default:
 				continue
@@ -410,7 +394,7 @@ func (t *LocalThread) openAsync(turn string, item threadItem) {
 		return
 	}
 	t.issued[id] = true
-	req := Request{ID: id, Source: Codex, Session: t.Info.ID}
+	req := Request{ID: id, Source: Codex, Session: t.Info.ID, inTranscript: true}
 	for i, q := range item.Questions {
 		question := Question{ID: strconv.Itoa(i), Text: q.Title, Custom: true}
 		for _, o := range q.Options {
