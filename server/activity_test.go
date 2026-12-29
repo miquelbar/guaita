@@ -48,14 +48,28 @@ func TestUnregisteredCodexActivityAddsSourceTimesWithoutRevealingHistory(t *test
 		snapshot.CapturedTimes["user:"+prompt] != sentAt || snapshot.CapturedTimes["agent:"+reply] != repliedAt {
 		t.Fatalf("unexpected capture timestamps: %+v", snapshot)
 	}
+	if snapshot.MatchedText["user:"+prompt] != prompt || snapshot.MatchedText["agent:"+reply] != reply {
+		t.Fatal("complete visible messages were not corroborated")
+	}
 	body, err := json.Marshal(snapshot)
 	if err != nil || strings.Contains(string(body), cwd) || strings.Contains(string(body), "Earlier unobserved text.") {
 		t.Fatalf("captured timestamps exposed unrelated history: %s (%v)", body, err)
 	}
 
+	partial := func(string) string {
+		return "› " + prompt + "\n\n• The generated report includes"
+	}
+	clipped, _ := New(Config{}).activitySnapshot(status, partial)
+	if len(clipped.MatchedText) != 1 || clipped.MatchedText["user:"+prompt] != prompt {
+		t.Fatal("a partial first line was treated as a complete reply")
+	}
+	raw, err := json.Marshal(clipped)
+	if err != nil || strings.Contains(string(raw), reply) {
+		t.Fatal("a partial line exposed hidden transcript content")
+	}
 	write("rollout-fixture-ambiguous.jsonl", cwd, false)
 	snapshot, _ = New(Config{}).activitySnapshot(status, capture)
-	if len(snapshot.CapturedTimes) != 0 {
+	if len(snapshot.CapturedTimes) != 0 || len(snapshot.MatchedText) != 0 {
 		t.Fatalf("ambiguous sources should not supply timestamps: %+v", snapshot.CapturedTimes)
 	}
 }

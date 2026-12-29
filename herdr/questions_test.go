@@ -348,3 +348,20 @@ func TestCodexQuestionRespectsSpeakerBoundary(t *testing.T) {
 		t.Errorf("user question surfaced as agent prompt: %q", prompt)
 	}
 }
+
+func TestFreeTextAndCollapsedQuestionVariants(t *testing.T) {
+	for _, tc := range []struct{ screen, want string }{
+		{"• Queued follow-up inputs\n\n  Which color?\n\n  Type your answer\n\n  enter submit   ⌃] skip   ⇧→ main prompt", PromptCodexReply},
+		{"• Queued follow-up inputs\n  Which color?\n  › Type your answer\n  enter submit ⇧→ main prompt", PromptCodexReply},
+		{"• Queued follow-up inputs\n  Which color?\n  › Type your answer (optional)\n  enter submit ⇧→ main prompt", PromptCodexReply},
+		{"• Queued follow-up inputs\n  Which color?\n  › Draft in progress\n  enter submit ⇧→ main prompt", PromptTerminalReview},
+		{"• Queued follow-up inputs\n  ? 1 question · 7s\n    ⇧← to answer\n  Other status", PromptPendingQuestion},
+		{"• Queued follow-up inputs\n  ? 1 question\n    ⇧← to answer\n• Done.", ""},
+		{"• Example\n  › Type your answer\n  enter submit ⇧→ main prompt", ""},
+	} {
+		_, kind, _, _ := observeTerminalPrompt(tc.screen, "codex", "working", "herdr", 1, false)
+		if kind != tc.want {
+			t.Errorf("%q got %q want %q", tc.screen, kind, tc.want)
+		}
+	}
+}

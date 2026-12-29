@@ -1,8 +1,16 @@
 package request
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 func TestCodexApprovalOnlyOffersExplicitSingleRequestChoices(t *testing.T) {
@@ -19,5 +27,75 @@ func TestCodexApprovalOnlyOffersExplicitSingleRequestChoices(t *testing.T) {
 	got, err := json.Marshal(encode(Answers{"decision": {"decline"}}))
 	if err != nil || string(got) != `{"decision":"decline"}` {
 		t.Fatalf("invalid wire decision: %s (%v)", got, err)
+	}
+}
+
+func TestCodexQuestionOnSecondInventoryPage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	replies := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			var m rpcMessage
+			if conn.ReadJSON(&m) != nil {
+				return
+			}
+			switch m.Method {
+			case "initialize":
+				conn.WriteJSON(map[string]any{"id": m.ID, "result": map[string]string{}})
+			case "thread/loaded/list":
+				var page struct{ Cursor string }
+				json.Unmarshal(m.Params, &page)
+				rows := map[string]any{"data": []string{"thread-a"}, "nextCursor": "page2"}
+				if page.Cursor == "page2" {
+					rows = map[string]any{"data": []string{"thread-b"}}
+				}
+				conn.WriteJSON(map[string]any{"id": m.ID, "result": rows})
+			case "thread/resume":
+				conn.WriteJSON(map[string]any{"id": m.ID, "result": map[string]string{}})
+				if strings.Contains(string(m.Params), "thread-b") {
+					conn.WriteJSON(map[string]any{"id": 71, "method": "item/tool/requestUserInput", "params": map[string]any{"threadId": "thread-b", "turnId": "turn", "itemId": "item", "questions": []any{map[string]string{"id": "color", "question": "Which color?"}}}})
+				}
+			case "":
+				replies <- string(m.Result)
+				conn.WriteJSON(map[string]any{"method": "serverRequest/resolved", "params": map[string]any{"threadId": "thread-b", "requestId": 71}})
+			}
+		}
+	}))
+	defer server.Close()
+	u, _ := url.Parse("ws" + strings.TrimPrefix(server.URL, "http"))
+	store := NewStore([]string{Codex}, nil)
+	go readCodex(ctx, u, "", store)
+	submitted := false
+	for {
+		snapshot, changed := store.Watch()
+		if len(snapshot.Requests) == 1 && !submitted {
+			q := snapshot.Requests[0]
+			if q.Session != "thread-b" || store.Submit(ctx, q.ID, Answers{"color": {"Blue"}}) != nil {
+				t.Fatal("wrong session or response rejected")
+			}
+			submitted = true
+		}
+		if submitted && len(snapshot.Requests) == 0 {
+			select {
+			case answer := <-replies:
+				if answer != `{"answers":{"color":{"answers":["Blue"]}}}` {
+					t.Fatal(answer)
+				}
+			case <-ctx.Done():
+				t.Fatal("answer missing")
+			}
+			return
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatal("question lifecycle incomplete")
+		}
 	}
 }

@@ -55,16 +55,21 @@ type Snapshot struct {
 
 // Store projects native request events into a shared inbox and claims replies atomically.
 type Store struct {
-	mu       sync.Mutex
-	entries  map[string]*entry
-	sources  map[string]bool
-	version  uint64
-	changed  chan struct{}
-	onChange func(Snapshot)
+	mu        sync.Mutex
+	entries   map[string]*entry
+	uncertain map[string]map[string]bool
+	sources   map[string]bool
+	version   uint64
+	changed   chan struct{}
+	onChange  func(Snapshot)
 }
 
 func NewStore(sources []string, onChange func(Snapshot)) *Store {
-	s := &Store{entries: make(map[string]*entry), sources: make(map[string]bool), version: uint64(time.Now().UnixMilli()), changed: make(chan struct{}), onChange: onChange}
+	s := &Store{
+		entries: make(map[string]*entry), sources: make(map[string]bool),
+		uncertain: make(map[string]map[string]bool),
+		version:   uint64(time.Now().UnixMilli()), changed: make(chan struct{}), onChange: onChange,
+	}
 	for _, source := range sources {
 		s.sources[source] = false
 	}
@@ -94,11 +99,18 @@ func (s *Store) SetOnline(source string, online bool) {
 	defer s.mu.Unlock()
 	s.sources[source] = online
 	if online {
+		// A lost connection after a write is not evidence that the reply
+		// failed. Retain claims across the source's inventory replay.
+		claims := make(map[string]bool)
 		for id, item := range s.entries {
 			if item.request.Source == source {
+				if item.request.State != "pending" {
+					claims[id] = true
+				}
 				delete(s.entries, id)
 			}
 		}
+		s.uncertain[source] = claims
 	}
 	s.signalLocked()
 }
@@ -110,6 +122,10 @@ func (s *Store) Open(r Request, respond Respond) {
 		return
 	}
 	r.State = "pending"
+	if s.uncertain[r.Source][r.ID] {
+		r.State = "unconfirmed"
+		delete(s.uncertain[r.Source], r.ID)
+	}
 	s.entries[r.ID] = &entry{request: r, respond: respond}
 	s.signalLocked()
 }

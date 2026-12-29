@@ -170,7 +170,8 @@ type Server struct {
 	activeVerifier    string
 	activeSessionEnd  time.Time
 	activeAdminCookie string
-	selectedPane      string
+	mobilePane        string
+	adminPane         string
 	telegramNotifier  *notify.TelegramNotifier
 	bannedIPs         map[string]time.Time
 	auditLog          []AuditEntry
@@ -416,6 +417,7 @@ func (s *Server) revokeRemoteSessionLocked() error {
 
 func (s *Server) clearRemoteSessionLocked() {
 	s.activeVerifier = ""
+	s.mobilePane = ""
 	s.activeSessionEnd = time.Time{}
 	s.hub.DisconnectRemote()
 }
@@ -863,6 +865,7 @@ func (s *Server) HandleIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 type wsPayload struct {
+	NativeRequest     bool                     `json:"native_request,omitempty"`
 	AttachmentSession string                   `json:"attachment_session,omitempty"`
 	Permissions       *herdr.PermissionControl `json:"permissions,omitempty"`
 	Files             map[string]projectFile   `json:"files,omitempty"`
@@ -889,9 +892,30 @@ type wsPayload struct {
 	QRBase64          string                   `json:"qr_base64,omitempty"`
 }
 
-func (s *Server) readStatus() (herdr.AgentStatus, []herdr.AgentStatus, string, error) {
+// Desktop navigation must not move the paired phone to another conversation.
+func (s *Server) preferredPane(r *http.Request) string {
+	admin := s.isLocalAdmin(r)
 	s.mu.RLock()
-	preferred := s.selectedPane
+	defer s.mu.RUnlock()
+	if admin {
+		return s.adminPane
+	}
+	return s.mobilePane
+}
+
+func (s *Server) selectPane(r *http.Request, pane string) {
+	admin := s.isLocalAdmin(r)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if admin {
+		s.adminPane = pane
+	} else {
+		s.mobilePane = pane
+	}
+}
+
+func (s *Server) readStatus(preferred string) (herdr.AgentStatus, []herdr.AgentStatus, string, error) {
+	s.mu.RLock()
 	customProvider := s.statusProvider
 	backend := s.cfg.Backend
 	s.mu.RUnlock()
@@ -935,7 +959,7 @@ func (s *Server) sendCoordinatedAction(paneID, action string) error {
 	s.promptMu.Lock()
 	defer s.promptMu.Unlock()
 	if (s.actionPaneSender == nil && s.actionSender == nil) || s.statusProvider != nil {
-		status, _, _, err := s.pollStatusLocked()
+		status, _, _, err := s.pollStatusLocked(paneID)
 		if err != nil {
 			return err
 		}
@@ -977,7 +1001,7 @@ func (s *Server) HandleTelegramAction(source *notify.TelegramNotifier, action no
 	}
 	s.promptMu.Lock()
 	defer s.promptMu.Unlock()
-	if _, _, _, err := s.pollStatusLocked(); err != nil {
+	if _, _, _, err := s.pollStatusLocked(action.PaneID); err != nil {
 		return errApprovalConsumed
 	}
 	prompt := s.prompts[action.PaneID]
@@ -1192,7 +1216,7 @@ func (s *Server) HandleStatus(w http.ResponseWriter, r *http.Request) {
 	if !s.checkRemoteAuth(w, r) {
 		return
 	}
-	status, _, preferred, _ := s.pollStatus()
+	status, _, preferred, _ := s.pollPane(s.preferredPane(r))
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(s.sessionSnapshot(status, preferred))
 }
@@ -1210,6 +1234,7 @@ func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsP
 		questionID = interaction.ID
 	}
 	return wsPayload{
+		NativeRequest:     status.NativeRequest,
 		AttachmentSession: herdr.ActivitySessionID(status),
 		Permissions:       herdr.SessionPermissions(status),
 		Files:             projectFiles(status.WorkingDir, activity),
@@ -1344,7 +1369,7 @@ func (s *Server) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	var lastPairingURL string
 	writeStatus := func() error {
-		status, _, preferred, _ := s.pollStatus()
+		status, _, preferred, _ := s.pollPane(s.preferredPane(r))
 		payload := s.sessionSnapshot(status, preferred)
 		if isLocal {
 			payload.Clients = s.hub.ListClients()
@@ -1545,9 +1570,7 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if paneID == "" {
-			s.mu.RLock()
-			paneID = s.selectedPane
-			s.mu.RUnlock()
+			paneID = s.preferredPane(r)
 		}
 		detail := clean
 		if composer {
@@ -1559,7 +1582,7 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 		var err error
 		switch {
 		case composer:
-			err = s.sendConversationMessage(paneID, clean)
+			err = s.sendConversationMessage(paneID, r.PostForm.Get("session_id"), clean)
 		default:
 			err = s.sendCoordinatedAction(paneID, clean)
 		}
@@ -1617,9 +1640,7 @@ func (s *Server) HandleSelectPane(w http.ResponseWriter, r *http.Request) {
 		paneID = strings.TrimSpace(payload.PaneID)
 	}
 
-	s.mu.Lock()
-	s.selectedPane = paneID
-	s.mu.Unlock()
+	s.selectPane(r, paneID)
 
 	label := paneID
 	if label == "" {
@@ -1658,7 +1679,7 @@ func (s *Server) handlePermissions(w http.ResponseWriter, r *http.Request) {
 	}
 	s.promptMu.Lock()
 	defer s.promptMu.Unlock()
-	status, _, _, err := s.pollStatusLocked()
+	status, _, _, err := s.pollStatusLocked(s.preferredPane(r))
 	if err != nil || status.PaneID == "" || status.PaneID != r.PostForm.Get("pane_id") || s.prompts[status.PaneID].unavailable || s.isNativeRequest(status.NativeSession) {
 		http.Error(w, "Session changed", 409)
 		return
@@ -1693,9 +1714,7 @@ func (s *Server) HandleCreatePane(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.mu.Lock()
-	s.selectedPane = paneID
-	s.mu.Unlock()
+	s.selectPane(r, paneID)
 	s.RecordAudit(s.effectiveRemoteIP(r), "PANE_CREATE", paneID)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
@@ -1717,8 +1736,11 @@ func (s *Server) HandleClosePane(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	if s.selectedPane == paneID {
-		s.selectedPane = ""
+	if s.adminPane == paneID {
+		s.adminPane = ""
+	}
+	if s.mobilePane == paneID {
+		s.mobilePane = ""
 	}
 	s.mu.Unlock()
 	s.RecordAudit(s.effectiveRemoteIP(r), "PANE_CLOSE", paneID)

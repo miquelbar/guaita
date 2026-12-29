@@ -72,3 +72,34 @@ func TestRequestsRecoverAndClaimIndependently(t *testing.T) {
 		t.Fatalf("resolution changed the other session: %+v", snapshot)
 	}
 }
+
+func TestReconnectDoesNotReopenDispatchedReply(t *testing.T) {
+	store := NewStore([]string{"fixture"}, nil)
+	q := Request{ID: "first", Source: "fixture", Session: "session", Questions: []Question{{ID: "q", Text: "Question", Custom: true}}}
+	writes := 0
+	send := func(context.Context, Answers) error { writes++; return nil }
+	answers := Answers{"q": {"answer"}}
+	store.SetOnline("fixture", true)
+	store.Open(q, send)
+	if err := store.Submit(t.Context(), q.ID, answers); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		store.SetOnline("fixture", false)
+		store.SetOnline("fixture", true)
+		store.Open(q, send)
+		state, _ := store.Watch()
+		if len(state.Requests) != 1 || state.Requests[0].State != "unconfirmed" {
+			t.Fatal("replay lost the previous claim")
+		}
+		if store.Submit(t.Context(), q.ID, answers) == nil || writes != 1 {
+			t.Fatal("duplicate response after reconnect")
+		}
+	}
+	store.Resolve(q.ID)
+	q.ID = "second"
+	store.Open(q, send)
+	if err := store.Submit(t.Context(), q.ID, answers); err != nil || writes != 2 {
+		t.Fatal("new request incorrectly blocked")
+	}
+}

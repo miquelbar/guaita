@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeActivityFixture(t *testing.T, dir, name, content string) {
@@ -170,5 +171,27 @@ func TestCodexTipPreservesReply(t *testing.T) {
 	}
 	if anchors := codexTimeAnchors(capture); len(anchors) != 1 || anchors[0].line != "Completed." {
 		t.Fatalf("unexpected anchors: %v", anchors)
+	}
+}
+
+func TestMissingTranscriptDoesNotKeepPreviousSpeech(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	file := "sessions/2026/01/02/rollout-demo-first.jsonl"
+	writeActivityFixture(t, home, file, `{"type":"event_msg","payload":{"type":"user_message","message":"Previous text."}}`)
+	status := AgentStatus{PaneID: "p", TerminalID: "t", NativeSession: NativeSession{Agent: "codex", Kind: "id", Value: "first"}}
+	var reader ActivityReader
+	before := reader.Snapshot(status)
+	if before.Messages == nil || len(*before.Messages) != 1 {
+		t.Fatal("missing initial transcript")
+	}
+	if err := os.Remove(filepath.Join(home, file)); err != nil {
+		t.Fatal(err)
+	}
+	entry := reader.cache[before.Session]
+	entry.checked = time.Time{}
+	reader.cache[before.Session] = entry
+	if reader.Snapshot(status).Messages != nil {
+		t.Fatal("missing transcript kept stale messages")
 	}
 }

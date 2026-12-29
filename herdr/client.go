@@ -232,7 +232,7 @@ var queuedQuestion = regexp.MustCompile(`^\?\s+([1-9][0-9]* questions?)(?:\s+·\
 var queuedQuestionShortcut = regexp.MustCompile(`(?i)^(?:⇧\s*←|shift\+left)\s+to answer$`)
 var codexQuestionFooter = regexp.MustCompile(`(?i)^(?:[>❯›»]\s*ask codex to do anything$|(?:gpt-|codex)\S*(?: [^·]+)?\s+·|←\s+for agents\b|⚠\s+\d+ warnings?\b)`)
 var asyncQuestionProgress = regexp.MustCompile(`^[1-9][0-9]* of [1-9][0-9]*$`)
-var asyncQuestionSubmit = regexp.MustCompile(`(?i)^\S+\s+submit(?:\s{2,}|$)`)
+var asyncQuestionSubmit = regexp.MustCompile(`(?i)^(?:enter|↵|⏎)\s+submit(?:\s+|$)`)
 var asyncQuestionNavigation = regexp.MustCompile(`(?i)\b(?:main prompt|prev question|next question|queued messages)\b`)
 
 // PromptPendingQuestion identifies a question whose form is collapsed in Codex.
@@ -258,6 +258,12 @@ func pendingQuestionText(lines []string) string {
 		}
 		if !isTUIChromeLine(line) && !codexQuestionFooter.MatchString(line) &&
 			!(i > 0 && strings.Contains(line, " · ") && codexQuestionFooter.MatchString(lines[i-1])) {
+			// A single status row can follow the shortcut in a compact queue.
+			if i >= 3 && strings.TrimLeft(lines[i-3], "•● ") == "Queued follow-up inputs" &&
+				queuedQuestionShortcut.MatchString(lines[i-1]) && !strings.ContainsAny(line, "•●›?:[]") &&
+				!promptRegex.MatchString(line) && !inputPromptRegex.MatchString(line) {
+				continue
+			}
 			break
 		}
 	}

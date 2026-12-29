@@ -45,6 +45,10 @@ Choose **Permissions** under **Sessions** before starting an agent. The choice a
 
 Activity reads the selected agent's native transcript locally when its integration reports the session. Otherwise it keeps the conversation composer available and shows recent terminal output in Activity. Recognized questions and approvals appear in Activity with the controls Guaita can verify. **Terminal** provides raw output and manual key controls for prompts that need review. Native transcripts with attachment support can show embedded PNG, JPEG, or GIF images. OpenCode history requires `sqlite3` on the Guaita host.
 
+The desktop and paired mobile session keep independent pane selections. The conversation title indicates the available source. Without a registered transcript, Guaita can compare visible Codex messages with local history for the same working directory. It only labels complete matches as **You** or **Agent**. Unmatched text stays under **Terminal**. A match grants no access to additional history, files or images. Menu choices appear as **Action**.
+
+For a queued question, select **Open question** in Activity. The reply editor becomes available when the terminal displays a recognized input field. Chat drafts and question replies are separate. If the terminal already contains a partially typed answer, review it in **Terminal**. For a request owned by the native inbox, select **Answer in Requests**. A changed terminal or a closed request alone cannot confirm which answer reached the agent.
+
 ### Send attachments
 
 Select the **Attach files** paperclip on mobile or desktop, or paste a screenshot into the message field. Add an optional message and press **Send**. Keep the page open until the transfer finishes. **Stop sharing** closes the stream. Up to five nonempty files (25 MiB combined) can be offered for five minutes, one batch at a time.

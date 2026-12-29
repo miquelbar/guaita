@@ -109,6 +109,7 @@ func readCodex(ctx context.Context, endpoint *url.URL, token string, store *Stor
 	requests := make(map[nativeKey]string)
 	var seq = 1
 	inventoryPending := false
+	cursors := make(map[string]bool)
 	ready := false
 	call := func(method string, params any, thread string) error {
 		seq++
@@ -116,6 +117,7 @@ func readCodex(ctx context.Context, endpoint *url.URL, token string, store *Stor
 		return c.write(map[string]any{"method": method, "id": seq, "params": params})
 	}
 	discover := func() error {
+		clear(cursors)
 		inventoryPending = true
 		return call("thread/loaded/list", map[string]any{}, "")
 	}
@@ -156,10 +158,22 @@ func readCodex(ctx context.Context, endpoint *url.URL, token string, store *Stor
 					}
 					continue
 				}
-				inventoryPending = false
-				var list struct{ Data []string }
+				var list struct {
+					Data       []string
+					NextCursor string
+				}
 				if len(msg.Error) != 0 || json.Unmarshal(msg.Result, &list) != nil {
 					return errors.New("agent session discovery failed")
+				}
+				inventoryPending = list.NextCursor != ""
+				if inventoryPending {
+					if cursors[list.NextCursor] || len(cursors) >= 1024 {
+						return errors.New("invalid session inventory cursor")
+					}
+					cursors[list.NextCursor] = true
+					if err := call("thread/loaded/list", map[string]string{"cursor": list.NextCursor}, ""); err != nil {
+						return err
+					}
 				}
 				if !ready {
 					store.SetOnline(Codex, true)

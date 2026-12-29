@@ -29,7 +29,7 @@ var safeExtension = regexp.MustCompile("^[a-z0-9]{1,12}$")
 func (s *Server) offerAttachments(offer attachmentOffer, prompt string) int {
 	s.promptMu.Lock()
 	defer s.promptMu.Unlock()
-	status, _, _, err := s.pollStatusLocked()
+	status, _, _, err := s.pollStatusLocked(offer.Pane)
 	if err != nil || status.PaneID != offer.Pane || status.Waiting || status.NativeRequest {
 		return 409
 	}

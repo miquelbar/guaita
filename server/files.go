@@ -163,7 +163,7 @@ func (s *Server) handleProjectFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Revalidate the selected conversation for each transfer, including range requests.
-	status, _, preferred, err := s.pollStatus()
+	status, _, preferred, err := s.pollPane(s.preferredPane(r))
 	if err != nil || status.NativeSession.Value == "" || preferred != "" && status.PaneID != preferred {
 		http.NotFound(w, r)
 		return

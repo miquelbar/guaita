@@ -363,6 +363,14 @@ const workspaceCSS = `
             font-size: 0.875rem;
             line-height: 1.5;
         }
+        .conversation-message.terminal, .conversation-message.action {
+            background: var(--surface);
+            border-radius: 10px;
+            align-self: stretch;
+            width: auto;
+        }
+        .conversation-message.action .conversation-meta,
+        .conversation-message.terminal .conversation-meta { color: var(--text-dim); }
         .conversation-message.user {
             align-self: flex-end;
             background: var(--user-bubble);
@@ -804,7 +812,7 @@ const workspaceScript = attachmentScript + `
             for (let i = 0; i < lines.length; i++) lines[i] = lines[i].replace(/\s*│\s*$/, '');
         }
         const draftFooter = /^(?:(?:gpt-|codex)\S*[^·]*·|←\s+for agents\b)/i;
-        const status = /^(?:[•●]\s+)?(?:Queued follow-up inputs|Working \(|Worked for |Searched |Ran |Edited |Explored |Planning |Called |Reconnecting|Conversation compacted)/;
+        const status = /^(?:[•●]\s+)?(?:Queued follow-up inputs|Messages to be submitted after next tool call|Working \(|Worked for |Searched |Ran |Edited |Explored |Planning |Called |Reconnecting|Context compacted|Conversation compacted)/;
         const turnBoundary = /^(?:Worked for \d|Working \(|Queued follow-up inputs$)/;
         let end = lines.length;
         for (let i = end - 1; i >= 0; i--) {
@@ -876,7 +884,9 @@ const workspaceScript = attachmentScript + `
         const lastVisible = visible.findLast(item => item.role === 'agent');
         const lastRecent = recent.findLast(item => item.role === 'agent');
         const normalize = text => text.trim().replace(/\s+/g, ' ');
-        if (!lastVisible || normalize(lastRecent?.text || '').startsWith(normalize(lastVisible.text))) return recent;
+        if (!visible.length) return recent;
+        const newPrompt = visible.at(-1).role === 'user' && recent.at(-1)?.role !== 'user';
+        if (!newPrompt && (!lastVisible || normalize(lastRecent?.text || '').startsWith(normalize(lastVisible.text)))) return recent;
 
         // A fresh answer may be on screen before it reaches the passive capture.
         const same = (left, right) => left?.role === right?.role && normalize(left.text) === normalize(right.text);
@@ -890,6 +900,32 @@ const workspaceScript = attachmentScript + `
         if (first === -1) return visible;
         const seam = recent.findIndex((item, index) => same(visible[first], item) && same(visible[first + 1], recent[index + 1]));
         return recent.slice(0, seam).concat(visible.slice(first));
+    }
+
+    // Terminal markers suggest boundaries. Only attribute complete text
+    // corroborated by the server, keeping unmatched rows visibly separate.
+    function corroborateCapture(items, activity) {
+        const normalize = text => text.replace(/\x60|\*\*|__/g, '').trim().replace(/\s+/g, ' ');
+        const result = [];
+        for (const item of items) {
+            const lines = item.text.split('\n');
+            const key = item.role + ':' + normalize(lines[0]);
+            const expected = activity?.matched_text?.[key];
+            let end = 0;
+            let body = '';
+            while (expected && end < lines.length && body.length < expected.length) {
+                const part = normalize(lines[end++]);
+                if (part) body += (body ? ' ' : '') + part;
+            }
+            if (expected && body === expected) {
+                result.push({role: item.role, text: lines.slice(0, end).join('\n'), timestamp: activity.captured_times?.[key]});
+            } else {
+                end = 0;
+            }
+            const remaining = lines.slice(end).join('\n').trim();
+            if (remaining) result.push({role: 'terminal', text: remaining});
+        }
+        return result;
     }
 
     function reconcileCapture(previous, captured, nextID) {
@@ -1483,7 +1519,8 @@ const workspaceScript = attachmentScript + `
         icon.appendChild(shape);
         const author = document.createElement('strong');
         author.textContent = label;
-        meta.append(icon, author);
+        if (role === 'terminal' || role === 'action') meta.append(author);
+        else meta.append(icon, author);
         return meta;
     }
 
@@ -1511,18 +1548,22 @@ const workspaceScript = attachmentScript + `
         let liveQuestion = null;
         let questionKey = '';
         const questionText = questionPanel.querySelector('.conversation-text');
+        const requests = document.createElement('a');
+        requests.href = '/requests';
+        requests.className = 'review-terminal';
+        requests.textContent = 'Answer in Requests';
+        requests.hidden = true;
         const questionFooter = createConversationFooter(questionText);
         const questionTime = questionFooter.querySelector('[data-time="seen"]');
         questionText.before(createConversationMeta('agent', 'Agent'));
-        questionText.after(questionFooter);
+        questionText.after(requests, questionFooter);
 
         function echoText(text) {
             return text.trim().replace(/\s+/g, ' ');
         }
 
-        function matchesEcho(observed, sent, captured) {
-            if (echoText(observed) === echoText(sent)) return true;
-            return captured && observed.trim() === '[Pasted Content ' + Array.from(sent).length + ' chars]';
+        function matchesEcho(observed, sent) {
+            return echoText(observed) === echoText(sent);
         }
 
         function recentSends(pane, at) {
@@ -1611,18 +1652,18 @@ const workspaceScript = attachmentScript + `
                 }
                 observedByPane.delete(activePane);
             }
-            if (Array.isArray(current.messages) && !previous?.native) {
+            if (previous && Array.isArray(current.messages) !== previous.native) {
                 for (const item of observedByPane.get(activePane) || []) item.message.remove();
                 observedByPane.delete(activePane);
             }
             activityByPane.set(activePane, {
                 session: current.session,
                 terminal: current.terminal,
-                native: Array.isArray(current.messages) || (previous?.session === current.session && previous.native)
+                native: Array.isArray(current.messages)
             });
         }
 
-        function receiveConversationMessages(messages, captured = false, references) {
+        function receiveConversationMessages(messages, references) {
             const files = references && new Map(Object.entries(references));
             const fileKey = files && Array.from(files.values(), file => file.id).join();
             const previous = new Map((observedByPane.get(activePane) || []).map(item => [item.id, item]));
@@ -1654,11 +1695,11 @@ const workspaceScript = attachmentScript + `
                     observed.push(existing);
                     continue;
                 }
-                const sentIndex = item.role === 'user' ? recent.findIndex(send => matchesEcho(item.text, send.text, captured) &&
+                const sentIndex = item.role === 'user' ? recent.findIndex(send => matchesEcho(item.text, send.text) &&
                     (!originalTime || originalTime >= send.at - 2000)) : -1;
                 const send = sentIndex === -1 ? null : recent.splice(sentIndex, 1)[0];
                 if (!send?.questionID) send?.message.remove();
-                const message = append(activePane, item.role, item.role === 'user' ? 'You' : 'Agent', captured && send ? send.text : item.text, {
+                const message = append(activePane, item.role, item.role === 'user' ? 'You' : item.role === 'agent' ? 'Agent' : 'Terminal', item.text, {
                     sentAt: originalTime || send?.at,
                     seenAt,
                     files, observed: true
@@ -1683,21 +1724,15 @@ const workspaceScript = attachmentScript + `
             if (!activePane) return;
             syncActivitySession(data);
             if (Array.isArray(data.activity?.messages)) {
-                receiveConversationMessages(data.activity.messages, false, data.files);
+                receiveConversationMessages(data.activity.messages, data.files);
                 return;
             }
             if (!data.codex_activity || activityByPane.get(activePane)?.native) return;
             const next = codexActivityCapture(data.output, data.conversation_capture).slice(-150);
             const previous = observedByPane.get(activePane) || [];
             if (!next.length && previous.length) return;
-            const capturedTimes = data.activity?.captured_times;
-            if (capturedTimes) {
-                for (const item of next) {
-                    const firstLine = item.text.split('\n', 1)[0].replace(/\x60|\*\*|__/g, '').trim().replace(/\s+/g, ' ');
-                    item.timestamp = capturedTimes[item.role + ':' + firstLine];
-                }
-            }
-            receiveConversationMessages(reconcileCapture(previous, next, () => 'capture-' + ++captureID), true);
+            const rows = corroborateCapture(next, data.activity);
+            receiveConversationMessages(reconcileCapture(previous, rows, () => 'capture-' + ++captureID));
         }
 
         function updateTerminalPreview(data) {
@@ -1715,6 +1750,7 @@ const workspaceScript = attachmentScript + `
 
         return {
             updateQuestion(data) {
+                requests.hidden = !data.native_request;
                 const pendingID = data.question_id || '';
                 questionPanel.dataset.pendingQuestion = pendingID;
                 const visible = hasActiveQuestion(data) && !findQuestion(data.pane_id, pendingID)?.hasAttribute('data-answered');
@@ -1747,6 +1783,8 @@ const workspaceScript = attachmentScript + `
                     if (pane.pane_id !== activePane && !pane.waiting) pendingByPane.delete(pane.pane_id);
                 }
                 if (!activePane || !data.waiting) {
+                    const pending = pendingByPane.get(activePane);
+                    if (pending?.opening) pending.message.remove();
                     markLiveQuestion(null);
                     pendingByPane.delete(activePane);
                     controls.remove();
@@ -1758,6 +1796,8 @@ const workspaceScript = attachmentScript + `
                     return;
                 }
                 if (data.prompt_type === 'terminal_review') {
+                    const pending = pendingByPane.get(activePane);
+                    if (pending?.opening) pending.message.remove();
                     markLiveQuestion(null);
                     pendingByPane.delete(activePane);
                     empty.hidden = true;
@@ -1769,6 +1809,7 @@ const workspaceScript = attachmentScript + `
                 const isNew = !pending || key !== pending.key;
                 const standalone = hasActiveQuestion(data);
                 if (isNew) {
+                    if (pending?.opening) pending.message.remove();
                     const label = data.prompt_type === 'codex_approval' ? 'Agent · Approval' :
                         data.prompt_options?.length ? 'Agent · Choice' :
                         data.prompt_type === 'pending_question' ? 'Agent · Pending question' :
@@ -1776,7 +1817,7 @@ const workspaceScript = attachmentScript + `
                     const text = activeQuestionText(data);
                     const message = findQuestion(activePane, data.question_id) ||
                         append(activePane, 'agent', label, text, { seenAt: new Date() });
-                    pending = { key, message };
+                    pending = { key, message, opening: data.interaction?.input === 'open' };
                     pendingByPane.set(activePane, pending);
                 }
                 if (data.question_id) pending.message.dataset.questionId = data.question_id;
@@ -1801,20 +1842,19 @@ const workspaceScript = attachmentScript + `
                     // A terminal echo may arrive before the action response.
                     const echo = observedByPane.get(pane)?.find(item => item.role === 'user' &&
                         !item.sentAt && item.seenAt >= at && (!item.originalTime || item.originalTime >= at - 2000) &&
-                        matchesEcho(item.text, text, !activityByPane.get(pane)?.native));
+                        matchesEcho(item.text, text));
                     if (echo) {
                         if (question && (echo.message.compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING)) {
                             container.insertBefore(question, echo.message);
                         }
                         echo.sentAt = at;
-                        if (!activityByPane.get(pane)?.native) renderConversationText(echo.message.querySelector('.conversation-text'), text);
                         if (!echo.originalTime) setConversationTime(echo.message.querySelector('[data-time="sent"]'), at, 'Sent');
                         updateEmpty();
                         return;
                     }
 
                 }
-                const message = append(pane, 'user', 'You', text, { questionID, sentAt: at });
+                const message = append(pane, composer ? 'user' : 'action', composer ? 'You' : 'Action', text, { questionID, sentAt: at });
                 if (composer) {
                     const recent = recentSends(pane, at);
                     recent.push({ text, at, message, questionID });
@@ -2309,6 +2349,10 @@ const workspaceScript = attachmentScript + `
         };
     }
 
+    function composerKey(pane, session, reply) {
+        return JSON.stringify([pane, session, reply]);
+    }
+
     function createSessionWorkspace({ sidebar, toggle, title, feedback, form, input, activity, onSessionChange, onSend, onSuccess }) {
         const panel = document.getElementById(sidebar);
         const list = panel.querySelector('.session-list');
@@ -2322,6 +2366,7 @@ const workspaceScript = attachmentScript + `
         let fileSession = '';
         const drafts = new Map();
         const draftsToReview = new Map();
+        let draftKey = '';
         const reviewSubmission = 'The agent did not confirm the response. Review Terminal. Your draft is still here.';
         const pendingSubmission = 'Sent to terminal. Check Activity or Terminal for confirmation.';
         const staleDraft = 'This draft belongs to an earlier prompt. Copy anything you want to keep, then use Clear.';
@@ -2524,18 +2569,18 @@ const workspaceScript = attachmentScript + `
         }
 
         function needsReview(draft) {
-            const review = draftsToReview.get(active)?.draft;
+            const review = draftsToReview.get(draftKey)?.draft;
             return draft && review?.text === draft.text && review.questionID === draft.questionID;
         }
 
         function confirmReviewedDraft() {
-            const review = draftsToReview.get(active);
+            const review = draftsToReview.get(draftKey);
             if (!review || review.draft.questionID || !latestMessages?.some(item => item.role === 'user' &&
                 item.text.trim() === review.draft.text.trim() && Date.parse(item.timestamp) >= review.at.getTime())) return;
-            draftsToReview.delete(active);
-            const draft = drafts.get(active);
+            draftsToReview.delete(draftKey);
+            const draft = drafts.get(draftKey);
             if (draft === review.draft) {
-                drafts.delete(active);
+                drafts.delete(draftKey);
                 showDraft();
             }
             if (!draft || draft === review.draft) report('Accepted by Codex');
@@ -2546,19 +2591,19 @@ const workspaceScript = attachmentScript + `
         }
 
         function updateSendButton() {
-            const draft = drafts.get(active);
-            restoreButton.hidden = Boolean(draft) || !draftsToReview.has(active) || pendingSelection !== null || changingSessions;
+            const draft = drafts.get(draftKey);
+            restoreButton.hidden = Boolean(draft) || !draftsToReview.has(draftKey) || pendingSelection !== null || changingSessions;
             settingsButton.disabled = !connected || !active || sending || changingSessions || pendingSelection !== null || dictation.active();
             const recording = dictation.update(JSON.stringify([active, sessionID, activeQuestion]),
                 connected && active && !sending && !changingSessions && pendingSelection === null &&
                 (!activeQuestion || acceptsQuestionReply) && !draftContextChanged(draft));
-            input.readOnly = recording || Boolean(sendingDraftPane && sendingDraftPane === active);
+            input.readOnly = recording || Boolean(activeQuestion && !acceptsQuestionReply) || Boolean(sendingDraftPane && sendingDraftPane === active);
             restoreButton.disabled = sending || recording;
             attachments.update(fileSession,connected && active && !activeQuestion && !recording && !sending && !changingSessions && pendingSelection === null && !draftContextChanged(draft));
             clearButton.disabled = !active || (!draft && !attachments.ready()) || input.readOnly || pendingSelection !== null || changingSessions;
             sendButton.textContent = sendingDraftPane && sendingDraftPane === active ? 'Sending…' : 'Send';
             sendButton.disabled = recording || !connected || !active || (Boolean(activeQuestion) && !acceptsQuestionReply) || pendingSelection !== null ||
-                sending || changingSessions || (!input.value.trim() && !attachments.ready()) || (attachments.ready() && !!activeQuestion) || needsReview(draft) || draftContextChanged(draft);
+                sending || changingSessions || (!input.value.trim() && (activeQuestion || !attachments.ready())) || needsReview(draft) || draftContextChanged(draft);
             launchMode.disabled = agent.disabled = createButton.disabled = !connected || !herdrAvailable || !agent.value ||
                 loadingAgents || changingSessions || pendingSelection !== null;
             for (const close of list.querySelectorAll('.session-close')) {
@@ -2588,8 +2633,8 @@ const workspaceScript = attachmentScript + `
         }
 
         function showDraft() {
-            input.readOnly = Boolean(sendingDraftPane && sendingDraftPane === active);
-            const text = drafts.get(active)?.text || '';
+            input.readOnly = Boolean(activeQuestion && !acceptsQuestionReply) || Boolean(sendingDraftPane && sendingDraftPane === active);
+            const text = drafts.get(draftKey)?.text || '';
             if (input.value !== text) input.value = text;
             resizeDraft();
         }
@@ -2740,8 +2785,9 @@ const workspaceScript = attachmentScript + `
                         list.querySelector('[aria-current="true"], button')?.focus();
                     }
                 } else {
-                    drafts.delete(params.pane_id);
-                    draftsToReview.delete(params.pane_id);
+                    for (const map of [drafts, draftsToReview]) {
+                        for (const key of map.keys()) if (JSON.parse(key)[0] === params.pane_id) map.delete(key);
+                    }
                     if (sourcePane === params.pane_id) sourcePane = '';
                     reportOperation('Session closed');
                     list.querySelector('[aria-current="true"], button')?.focus();
@@ -2796,16 +2842,17 @@ const workspaceScript = attachmentScript + `
         });
 
         async function send(action, composer = false, label = '', questionID = '', terminalKey = false) {
-            const sharing = composer && attachments.ready();
+            const sentKey = draftKey;
+            const sharing = composer && !activeQuestion && attachments.ready();
             if ((!action.trim() && !sharing) || (composer && dictation.active()) || (sharing && activeQuestion)) return;
-            if (sharing && !drafts.has(active)) drafts.set(active,{text:action,questionID:''});
-            const draft = composer ? drafts.get(active) : null;
+            if (sharing && !drafts.has(draftKey)) drafts.set(draftKey,{text:action,questionID:''});
+            const draft = composer ? drafts.get(draftKey) : null;
             if (composer && (!draft || draftContextChanged(draft))) {
                 report(staleDraft, true);
                 return;
             }
             if (composer && needsReview(draft)) {
-                const pending = draftsToReview.get(active).pending;
+                const pending = draftsToReview.get(draftKey).pending;
                 report(pending ? pendingSubmission : reviewSubmission, !pending);
                 return;
             }
@@ -2829,10 +2876,12 @@ const workspaceScript = attachmentScript + `
             if (composer) questionID = draft.questionID;
             if (terminalKey) questionID = activeQuestion;
             const confirm = confirmsSubmission;
+            const targetSession = sessionID;
             const params = new URLSearchParams({ action, pane_id: target });
             if (questionID) params.set('question_id', questionID);
             if (terminalKey) params.set('terminal_key', '1');
             if (composer) params.set('message', '1');
+            if (composer && !questionID && sessionID) params.set('session_id', sessionID);
             if (composer && action.includes('\n')) params.set('multiline', '1');
             sending = true;
             if (composer) {
@@ -2846,31 +2895,31 @@ const workspaceScript = attachmentScript + `
                 const at = new Date();
                 if (sharing) {
                     const result = await attachments.share(target,action);
-                    if (drafts.get(target) === draft) drafts.delete(target);
-                    onSend(result.text,target,{questionID,at,composer});
+                    if (drafts.get(sentKey) === draft) drafts.delete(sentKey);
+                    if (active === target && targetSession === sessionID) onSend(result.text,target,{questionID,at,composer});
                     if (active === target) report(result.status === 202 ? pendingSubmission : 'Sent to agent');
                     if (onSuccess) onSuccess();
                     return;
                 }
                 const response = await fetch('/action', { method: 'POST', body: params });
                 if (composer && response.status === 202) {
-                    draftsToReview.set(target, { draft, at, pending: true });
-                    if (drafts.get(target) === draft) drafts.delete(target);
-                    if (active === target && pendingSelection === null) {
+                    draftsToReview.set(sentKey, { draft, at, pending: true });
+                    if (drafts.get(sentKey) === draft) drafts.delete(sentKey);
+                    if (sentKey === draftKey && pendingSelection === null) {
                         report(pendingSubmission);
                         confirmReviewedDraft();
                     }
                     return;
                 }
                 if (!response.ok) {
-                    if (composer && response.status === 504) draftsToReview.set(target, { draft, at });
+                    if (composer && response.status === 504) draftsToReview.set(sentKey, { draft, at });
                     const messages = {
                         400: 'Invalid message. Check the text and try again.',
+                        412: 'Read the entire option in Codex before choosing it.',
                         413: composer ? 'Message exceeds 120 KiB of UTF-8 text. Shorten it before sending.' : 'Request too large.',
                         409: terminalKey ? 'The terminal changed. Check the current prompt before sending a key.' :
                             questionID ? 'This request changed. Check Activity for the current options.' :
-                            composer ? 'The agent needs input. Review Activity or Terminal.' : 'This request was already handled.',
-                        412: 'Read the entire option in Codex before choosing it.',
+                            composer ? 'The session changed or needs input. Review Activity before sending.' : 'This request was already handled.',
                         422: 'This pane is not ready for multiline input. Check the agent in Terminal.',
                         429: 'A message is already being sent to this session.',
                         502: 'Could not confirm delivery. Review the current prompt in Terminal.',
@@ -2878,16 +2927,16 @@ const workspaceScript = attachmentScript + `
                     };
                     throw new Error(messages[response.status] || 'The agent did not accept the message.');
                 }
-                if (composer && drafts.get(target) === draft) {
-                    drafts.delete(target);
+                if (composer && drafts.get(sentKey) === draft) {
+                    drafts.delete(sentKey);
                 }
-                if (!terminalKey && (composer || !questionID || action !== 'open')) {
+                if (!terminalKey && active === target && targetSession === sessionID && (composer || !questionID || action !== 'open')) {
                     onSend(composer ? action : (label || action.toUpperCase()), target, { questionID, at, composer });
                 }
                 if (active === target && pendingSelection === null) {
                     report(terminalKey ? 'Key sent to terminal' :
                         !composer && questionID && action === 'open' ? (activeQuestion === questionID ? 'Opening question…' : '') :
-                        questionID ? 'Agent advanced' : composer && confirm ? 'Accepted by Codex' : composer ? 'Sent to terminal' : 'Sent');
+                        questionID ? 'Terminal updated' : composer && confirm ? 'Submission observed' : composer ? 'Sent to terminal' : 'Sent');
                 }
                 if (onSuccess) onSuccess();
             } catch (error) {
@@ -2907,17 +2956,17 @@ const workspaceScript = attachmentScript + `
         }
 
         clearButton.addEventListener('click', () => {
-            attachments.clear();
-            drafts.delete(active);
+            if (!activeQuestion) attachments.clear();
+            drafts.delete(draftKey);
             showDraft();
             report('');
             updateSendButton();
             input.focus();
         });
         restoreButton.addEventListener('click', () => {
-            const review = draftsToReview.get(active);
-            if (sending || drafts.has(active) || !review) return;
-            drafts.set(active, review.draft);
+            const review = draftsToReview.get(draftKey);
+            if (sending || drafts.has(draftKey) || !review) return;
+            drafts.set(draftKey, review.draft);
             showDraft();
             report(review.pending ? pendingSubmission : reviewSubmission, !review.pending);
             updateSendButton();
@@ -2926,15 +2975,15 @@ const workspaceScript = attachmentScript + `
         input.addEventListener('input', () => {
             resizeDraft();
             if (input.value) {
-                const questionID = drafts.get(active)?.questionID ?? replyTarget();
+                const questionID = drafts.get(draftKey)?.questionID ?? replyTarget();
                 const draft = { text: input.value, questionID };
-                drafts.set(active, draft);
+                drafts.set(draftKey, draft);
                 if (!sending && needsReview(draft)) {
-                    const pending = draftsToReview.get(active).pending;
+                    const pending = draftsToReview.get(draftKey).pending;
                     report(pending ? pendingSubmission : reviewSubmission, !pending);
                 }
             } else {
-                drafts.delete(active);
+                drafts.delete(draftKey);
                 if (status.textContent === staleDraft) report('');
             }
             updateSendButton();
@@ -2966,20 +3015,24 @@ const workspaceScript = attachmentScript + `
                 activeQuestion = nextQuestion;
                 acceptsQuestionReply = data.interaction?.input === 'reply';
                 for (const key of form.parentElement.querySelectorAll('[data-terminal-key]')) {
-                    key.disabled = missingReview || Boolean(data.interaction && data.interaction.input !== 'review');
+                    key.disabled = Boolean(data.native_request) || missingReview || Boolean(data.interaction && data.interaction.input !== 'review');
                 }
                 const next = data.pane_id || '';
                 selected = data.selected_pane || '';
-                sessionID = data.activity?.session || '';
+                sessionID = data.attachment_session || data.activity?.session || '';
+                const key = composerKey(next, sessionID, replyTarget());
+                if (key !== draftKey) {
+                    draftKey = key;
+                    showDraft();
+                }
                 latestMessages = data.activity?.messages;
                 if (next !== active) {
                     active = next;
-                    showDraft();
                     for (const row of activity.querySelectorAll('[data-message-pane]')) {
                         row.hidden = row.dataset.messagePane !== active;
                     }
                     if (pendingSelection === null) {
-                        const review = draftsToReview.get(active);
+                        const review = draftsToReview.get(draftKey);
                         const pending = review?.pending;
                         report(!review ? '' : pending ? pendingSubmission : reviewSubmission, Boolean(review && !pending));
                     }
@@ -2989,9 +3042,12 @@ const workspaceScript = attachmentScript + `
                     finishSelection();
                 }
                 const sessionName = data.title || active || 'Agent output';
-                if (paneTitle.textContent !== sessionName) {
-                    paneTitle.textContent = sessionName;
-                    paneTitle.title = sessionName;
+                const source = Array.isArray(latestMessages) ? 'Native transcript' :
+                    data.activity?.matched_text ? 'Terminal with transcript matches' : 'Terminal only';
+                const title = sessionName + ' · ' + source;
+                if (paneTitle.textContent !== title) {
+                    paneTitle.textContent = title;
+                    paneTitle.title = title;
                 }
                 const panes = data.panes || [];
                 const activeSession = panes.find(pane => pane.pane_id === active);
@@ -2999,7 +3055,7 @@ const workspaceScript = attachmentScript + `
                 fileSession = activeSession?.agent ? data.attachment_session || '' : '';
                 confirmsSubmission = Boolean(data.codex_activity && activeSession?.backend === 'herdr');
                 confirmReviewedDraft();
-                if (!sending && draftContextChanged(drafts.get(active))) report(staleDraft, true);
+                if (!sending && draftContextChanged(drafts.get(draftKey))) report(staleDraft, true);
                 else if (status.textContent === staleDraft) report('');
                 sourcePane = activeSession?.backend === 'herdr' ? active : '';
                 herdrAvailable = panes.some(pane => pane.backend === 'herdr') || (data.herdr_online && !panes.length);

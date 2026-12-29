@@ -189,3 +189,49 @@ func TestCodexApprovalSurvivesRedrawWithoutAcceptingStaleClicks(t *testing.T) {
 		t.Fatalf("new picker accepted its predecessor's approval: %v, %d writes", err, calls)
 	}
 }
+
+func TestQuestionLifecycleBinding(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		kind    string
+		change  func(*herdr.AgentStatus)
+		allowed bool
+	}{
+		{"first blocked observation", herdr.PromptCodexReply, func(*herdr.AgentStatus) {}, true},
+		{"new thread", herdr.PromptCodexReply, func(s *herdr.AgentStatus) { s.NativeSession.Value = "second" }, false},
+		{"new sequence", herdr.PromptCodexReply, func(s *herdr.AgentStatus) { s.StateSeq = 2 }, false},
+		{"different terminal", herdr.PromptCodexReply, func(s *herdr.AgentStatus) { s.TerminalID = "other" }, false},
+		{"completed turn", herdr.PromptCodexReply, func(s *herdr.AgentStatus) { s.Panes[0].CompletionSeq++ }, false},
+		{"edited", herdr.PromptCodexReply, func(s *herdr.AgentStatus) { s.PromptText = "Different" }, false},
+		{"approval", herdr.PromptCodexApproval, func(*herdr.AgentStatus) {}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := New(Config{})
+			st := herdr.AgentStatus{Waiting: true, PaneID: "p", TerminalID: "t", AgentState: "unknown", PromptText: "Which color?", PromptType: tc.kind, NativeSession: herdr.NativeSession{Agent: "codex", Kind: "id", Value: "first"}, Panes: []herdr.PaneSummary{{PaneID: "p"}}}
+			s.statusProvider = func() (herdr.AgentStatus, error) { return st, nil }
+			sent := 0
+			s.interactionSender = func(_ string, _ string, _ string, _ bool, observed herdr.AgentStatus) error {
+				sent++
+				if observed.StateSeq != 1 {
+					t.Error("stale dispatch")
+				}
+				return nil
+			}
+			before, _, _, _ := s.pollStatus()
+			st.StateSeq = 1
+			st.AgentState = "blocked"
+			tc.change(&st)
+			next, _, _, _ := s.pollStatus()
+			if (before.PromptID == next.PromptID) != tc.allowed {
+				t.Fatal("incorrect request identity")
+			}
+			err := s.sendObservedQuestion("p", before.PromptID, "Blue", true)
+			if tc.allowed && (err != nil || sent != 1) || !tc.allowed && (err == nil || sent != 0) {
+				t.Fatalf("writes=%d err=%v", sent, err)
+			}
+			if s.sendObservedQuestion("p", before.PromptID, "Blue", true) == nil {
+				t.Error("duplicate response accepted")
+			}
+		})
+	}
+}

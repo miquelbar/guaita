@@ -10,7 +10,7 @@ import (
 )
 
 var codexScreenBullet = regexp.MustCompile(`^[•●][ \t]+(\S.*)$`)
-var codexScreenStatus = regexp.MustCompile(`^(?:Queued follow-up inputs|Working \(|Worked for |Searched |Ran |Edited |Explored |Planning |Called |Reconnecting|Conversation compacted)`)
+var codexScreenStatus = regexp.MustCompile(`^(?:Queued follow-up inputs|Messages to be submitted after next tool call|Working \(|Worked for |Searched |Ran |Edited |Explored |Planning |Called |Reconnecting|Context compacted|Conversation compacted)`)
 var codexScreenModel = regexp.MustCompile(`(?i)^(?:(?:gpt-|codex)\S*[^·]*·|←\s+for agents\b)`)
 var codexTranscriptMarkup = strings.NewReplacer("`", "", "**", "", "__", "")
 

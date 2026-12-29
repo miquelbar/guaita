@@ -98,7 +98,8 @@ func parseQuestionChoices(lines []string, blockStarts []bool, footer []string, a
 	}
 	if len(options) == 0 {
 		for i, line := range lines[1:] {
-			if strings.TrimSpace(strings.TrimLeft(line, "›❯ ")) == "Type your answer (optional)" {
+			placeholder := strings.TrimSpace(strings.TrimLeft(line, "›❯ "))
+			if placeholder == "Type your answer (optional)" || placeholder == "Type your answer" {
 				return strings.Join(lines[:i+1], "\n"), nil, canSubmit
 			}
 		}
@@ -236,6 +237,9 @@ func analyzePanePrompt(output, agent, state string, blocked bool) (bool, string,
 		}
 	}
 	waiting, kind, prompt, options := analyzePrompt(output, state, blocked)
+	if kind == "question" && strings.EqualFold(agent, "codex") && questionFormVisible(output) {
+		return true, PromptTerminalReview, prompt, nil
+	}
 	// Generic prompt extraction can include the preceding user turn as context.
 	// Only expose the following response as an agent question.
 	if waiting && strings.EqualFold(agent, "codex") && len(options) == 0 && (kind == "question" || kind == "confirm") {

@@ -50,6 +50,7 @@ type ActivitySnapshot struct {
 	Session       string             `json:"session"`
 	Terminal      string             `json:"terminal,omitempty"`
 	Messages      *[]ActivityMessage `json:"messages,omitempty"`
+	MatchedText   map[string]string  `json:"matched_text,omitempty"`
 	CapturedTimes map[string]string  `json:"captured_times,omitempty"`
 }
 
@@ -124,6 +125,9 @@ func (reader *ActivityReader) Snapshot(status AgentStatus) *ActivitySnapshot {
 			return strings.TrimSpace(item.Text) == "" && len(item.Images) == 0
 		})
 		entry.messages = &bounded
+	} else {
+		entry.messages = nil
+		entry.imageSource = NativeSession{}
 	}
 	if reader.cache == nil {
 		reader.cache = make(map[string]activityCache)
