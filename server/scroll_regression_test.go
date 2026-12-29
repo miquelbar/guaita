@@ -17,6 +17,18 @@ const footer = '\n\n› unsent draft\n  GPT-6.2-Sol · Main\n  ← for agents ·
 assert.deepEqual(codexMessages('• Totals match.  │\n  │\n  More details.  │' + footer), [
     {role:'agent', text:'Totals match.\n\nMore details.'}
 ]);
+const exchange = '› Review the sample\n\n• I will check it.';
+for (const menu of [
+    'Would you like to run the following command?\n$ check\n› 1. Yes, proceed (y)\n  2. No (esc)\nPress enter to confirm or esc to cancel',
+    '• Queued follow-up inputs\nWhich environment?\n  1. Staging\n› 2. Production\nenter submit   ⌃] skip   ⇧→ main prompt',
+    'Update Model Permissions\n› 1. Ask for approval (current)\n  2. Review actions\n  enter select · esc back'
+]) {
+    for (const logical of [false, true]) {
+        const later = '\n\n› Continue\n\n• Done.';
+        assert.deepEqual(codexMessages(exchange + '\n\n' + menu + later, logical), codexMessages(exchange + later));
+        assert.deepEqual(codexMessages(exchange + '\n\n' + menu, logical), codexMessages(exchange));
+    }
+}
 const tip = '\n  └ Tip: Press ⌃o to copy the latest agent response as Markdown.';
 const reply = '• Ready.\n\n  Open https://example.org/\n\n  Use the same network.';
 const screen = '› Start the demo\n\n' + reply + tip + '\n\n  1 background terminal running' + footer;

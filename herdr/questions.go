@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -235,6 +236,25 @@ func analyzePanePrompt(output, agent, state string, blocked bool) (bool, string,
 		}
 	}
 	waiting, kind, prompt, options := analyzePrompt(output, state, blocked)
+	// Generic prompt extraction can include the preceding user turn as context.
+	// Only expose the following response as an agent question.
+	if waiting && strings.EqualFold(agent, "codex") && len(options) == 0 && (kind == "question" || kind == "confirm") {
+		lines := strings.Split(prompt, "\n")
+		for i := len(lines) - 1; i >= 0; i-- {
+			if !strings.HasPrefix(lines[i], "› ") {
+				continue
+			}
+			response := lines[i+1:]
+			if start := slices.IndexFunc(response, codexScreenBullet.MatchString); start >= 0 {
+				prompt = strings.Join(response[start:], "\n")
+				break
+			}
+			if blocked {
+				return true, PromptTerminalReview, "", nil
+			}
+			return false, "", "", nil
+		}
+	}
 	if waiting && len(options) > 0 && agySelectedOption(output, options) >= 0 {
 		switch strings.ToLower(agent) {
 		case "agy":

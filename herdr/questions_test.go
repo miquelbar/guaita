@@ -331,3 +331,20 @@ func TestAgyQuestionChoiceUsesCursorAndEnter(t *testing.T) {
 		t.Fatalf("sent %q, want %q", sent, want)
 	}
 }
+
+func TestCodexQuestionRespectsSpeakerBoundary(t *testing.T) {
+	const request = "› Should we review the sample report?"
+	const reply = "• Which section should I check?"
+	for _, blocked := range []bool{false, true} {
+		waiting, _, prompt, _ := analyzePanePrompt(request+"\n\n"+reply+"\n\n? for shortcuts", "codex", "idle", blocked)
+		if !waiting || prompt != reply {
+			t.Errorf("blocked=%v, waiting=%v, prompt=%q", blocked, waiting, prompt)
+		}
+	}
+	if waiting, kind, prompt, _ := analyzePanePrompt(request+"\n\n? for shortcuts", "codex", "idle", true); !waiting || kind != PromptTerminalReview || prompt != "" {
+		t.Errorf("ambiguous blocked prompt: waiting=%v kind=%q prompt=%q", waiting, kind, prompt)
+	}
+	if waiting, _, prompt, _ := analyzePanePrompt(request+"\n\n? for shortcuts", "codex", "idle", false); waiting {
+		t.Errorf("user question surfaced as agent prompt: %q", prompt)
+	}
+}

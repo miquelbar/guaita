@@ -817,6 +817,19 @@ const workspaceScript = attachmentScript + `
                 break;
             }
         }
+        // A menu uses the same chevron as a submitted message. Require its
+        // controls as well so ordinary numbered user lists stay in the chat.
+        const menuFooter = /^(?:press enter to confirm|enter (?:select|submit|to submit)\b|↑↓ navigate.*toggle)/i;
+        let menuStart = -1;
+        for (let i = 0; i < end; i++) {
+            if (/^[›•●]/.test(lines[i])) {
+                menuStart = /^›\s+\d+[.)]\s/.test(lines[i]) ? i : -1;
+            } else if (menuStart >= 0 && menuFooter.test(lines[i].trim())) {
+                while (menuStart && /^\s*\d+[.)]\s/.test(lines[menuStart - 1])) menuStart--;
+                lines.fill('', menuStart, i + 1);
+                menuStart = -1;
+            }
+        }
         const messages = [];
         const width = lines.reduce((max, line) => Math.max(max, line.trimEnd().length), 0);
         let current = null;
