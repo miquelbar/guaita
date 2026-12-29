@@ -32,10 +32,7 @@ func renderQuestionPage(page, nonce string) string {
 		"/* workspace.css */", styles,
 		"/* response.js */", responseJS,
 		"/* response.css */", responseCSS,
-		"<!-- sessions -->", sessionsIcon,
-		"<!-- state -->", sessionStateIcon,
 		"<!-- back -->", backIcon,
-		"<!-- inbox -->", inboxIcon,
 	).Replace(page)
 }
 
@@ -79,16 +76,31 @@ func (s *Server) inboxBySession() func(herdr.NativeSession) []request.Request {
 
 const backIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>`
 const inboxIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13 6 5h12l3 8v6H3zM3 13h5l2 3h4l2-3h5"/></svg>`
-const chatsIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h14v11H8l-5 4zm6 14h7l5 3V8"/></svg>`
+
+//go:embed chat.js
+var chatJS string
+
+//go:embed chat_controls.html
+var chatControls string
 
 func (s *Server) withRequestLink(page string) string {
-	path, label, icon := "/requests", "Requests", inboxIcon
-	if len(s.cfg.ChatProviders) > 0 {
-		path, label, icon = "/chat", "Chats", chatsIcon
-	} else if s.requests == nil {
+	if s.requests == nil {
 		return page
 	}
-	return strings.ReplaceAll(page, "<!-- request-inbox-link -->", `<a class="session-icon-button" href="`+path+`" aria-label="`+label+`" title="`+label+`">`+icon+`</a>`)
+	inbox := `<a class="session-icon-button" href="/requests" aria-label="Requests" title="Requests">` + inboxIcon + `</a>`
+	if len(s.cfg.ChatProviders) == 0 {
+		return strings.ReplaceAll(page, "<!-- request-inbox-link -->", inbox)
+	}
+	return strings.NewReplacer(
+		"<!-- request-inbox-link -->", `<button class="session-icon-button" id="filter" type="button" aria-pressed="false" hidden aria-label="Questions">
+<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4.5 2.6C12 12.5 12 13 12 14m0 3h.01"/></svg>
+</button>
+`,
+		"<!-- session-inbox -->", `<a id="inbox" href="/requests">Requests</a>`,
+		"<!-- session-sharing -->", chatControls,
+		"<!-- session-chat -->", renderQuestionPage(chatHTML, ""),
+		"/* session-chat.js */", strings.ReplaceAll(chatJS, "/* response.js */", responseJS),
+	).Replace(page)
 }
 
 func (s *Server) requestAccess(w http.ResponseWriter, r *http.Request) bool {

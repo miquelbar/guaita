@@ -7,10 +7,12 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"guaita/herdr"
 	"guaita/request"
 )
 
@@ -73,16 +75,80 @@ func (s *Server) chatPage(w http.ResponseWriter, r *http.Request) {
 	if !s.chatAccess(w, r) {
 		return
 	}
-	nonce := generateRandomHex(16)
-	setCSPWithNonce(w, nonce)
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(renderQuestionPage(chatHTML, nonce)))
+	// Preserve fragments from bookmarked links while using the single workspace.
+	http.Redirect(w, r, "/?sessions=1", http.StatusFound)
 }
 
 type chatOption struct {
 	Key    string             `json:"key,omitempty"`
 	Source string             `json:"source"`
 	Info   request.ThreadInfo `json:"info"`
+}
+
+type sessionChat struct {
+	chatOption
+	Pane  string `json:"pane,omitempty"`
+	State string `json:"state"`
+}
+
+// Only publish the temporary handle and metadata of already shared chats.
+// Paths, display names and abbreviated IDs cannot establish pane identity.
+func matchingPane(source, id string, refs map[string]herdr.NativeSession) string {
+	match := ""
+	for pane, ref := range refs {
+		if id == "" || ref.Kind != "id" || ref.Value != id || !strings.EqualFold(source, ref.Agent) {
+			continue
+		}
+		if match != "" {
+			return ""
+		}
+		match = pane
+	}
+	return match
+}
+
+func (s *Server) sessionChats(status herdr.AgentStatus) []sessionChat {
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	if len(s.chats) == 0 {
+		return nil
+	}
+	refs := make(map[string]herdr.NativeSession)
+	for _, pane := range status.Panes {
+		if obs, ok := pane.ObservedStatus(); ok {
+			refs[pane.PaneID] = obs.NativeSession
+		}
+		if pane.PaneID == status.PaneID && status.NativeSession.Value != "" {
+			refs[pane.PaneID] = status.NativeSession
+		}
+	}
+	var chats []sessionChat
+	snapshot, _ := s.requests.Watch()
+	for key, c := range s.chats {
+		select {
+		case <-c.thread.Done():
+			continue
+		default:
+		}
+		info := c.thread.Metadata()
+		state := "idle"
+		c.mu.Lock()
+		if !c.healthy {
+			state = "offline"
+		} else if c.current.Turn != "" {
+			state = "working"
+		}
+		c.mu.Unlock()
+		for _, r := range snapshot.Requests {
+			if r.Source == c.source && r.Session == info.ID && r.State == "pending" {
+				state = "waiting"
+				break
+			}
+		}
+		chats = append(chats, sessionChat{chatOption{key, c.source, info}, matchingPane(c.source, info.ID, refs), state})
+	}
+	sort.Slice(chats, func(i, j int) bool { return chats[i].Key < chats[j].Key })
+	return chats
 }
 
 func (s *Server) chatsAPI(w http.ResponseWriter, r *http.Request) {

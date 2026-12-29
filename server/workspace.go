@@ -122,6 +122,17 @@ const composerCSS = `        .input-pill-box {
 `
 
 const workspaceCSS = `
+        .has-linked:not(.terminal-mode) > :is(.activity-view,.active-question,.bottom-bar,.chat-footer) { display:none !important; }
+        body:has(.mobile-session.terminal-mode) #filter, .terminal-mode > #linkedChat, .terminal-mode .session-toolbar #filter, #filter[hidden], .permission-toggle[hidden] { display:none; }
+        .session-icon-button:disabled { opacity:.45;cursor:default; }
+        .session-sidebar:has(#setup) { overflow:auto; }
+        .session-sidebar:has(#setup) .session-list { flex-shrink:0; }
+        #setup { color:var(--text-dim);font-size:.8125rem;padding:0 8px; }
+        #setup summary { cursor:pointer; padding:10px 0; }
+        #setup small { display:block;margin-bottom:8px;line-height:1.5; }
+        #setup .session-create { padding-inline:0; }
+        #setup select { flex-basis:100%%; }
+        #inbox { color:var(--accent);font-size:.8125rem;display:block;padding:12px 8px; }
         .mobile-header { gap: 8px; padding: max(4px, env(safe-area-inset-top)) 10px 4px; }
         .mobile-version { flex-shrink: 0; color: var(--text-dim); font-size: 0.7rem; }
         .session-identity {
@@ -863,6 +874,7 @@ const workspaceCSS = `
 `
 
 const workspaceScript = attachmentScript + `
+    /* session-chat.js */
     function setSessionState(element, text, color, state = '') {
         const label = element.querySelector('span');
         if (label.textContent !== text) label.textContent = text;
@@ -2253,9 +2265,9 @@ const workspaceScript = attachmentScript + `
         const draftsToReview = new Map();
         let draftKey = '';
         const reviewSubmission = 'The agent did not confirm the response. Review Terminal. Your draft is still here.';
-        const pendingSubmission = 'Sent to terminal. Check Activity or Terminal for confirmation.';
+        const pendingSubmission = 'Sent to terminal. Check Chat or Terminal for confirmation.';
         const staleDraft = 'This draft belongs to an earlier prompt. Copy anything you want to keep, then use Clear.';
-        const createForm = panel.querySelector('.session-create');
+        const createForm = panel.querySelector('form.session-create');
         const agent = createForm.elements.namedItem('agent');
         const createButton = createForm.querySelector('button');
         const operationFeedback = panel.querySelector('.session-operation-status');
@@ -2565,20 +2577,91 @@ const workspaceScript = attachmentScript + `
             }
         }
 
+        const host = document.getElementById('linkedChat');
+        const shell = form.closest('.mobile-session,.chat-panel');
+        const terminalButton = document.querySelector('#tabTerminal,#btnAdminTerm');
+        const chatButton = document.querySelector('#tabChat,#btnAdminChat');
+        const badge = document.querySelector('.session-identity .session-state');
+        let chats = [], latestPanes = [], chosen = '', linked = null;
+        let paneLabel = '', firstFrame = true, awaitingLink = false;
+        let initialLink = /^[a-f0-9]{32}$/.test(location.hash.slice(1)) ? location.hash.slice(1) : '';
+        const chat = host ? mountChat(key => {
+            initialLink = key;
+            awaitingLink = true;
+            setOpen(false);
+        },reportOperation) : null;
+
+        function updateChat(inventory) {
+            if (!chat) return;
+            chats = inventory;
+            if (initialLink) {
+                if (chats.some(c => c.key === initialLink)) {
+                    chosen = initialLink;
+                    initialLink = '';
+                    awaitingLink = false;
+                    chatButton.click();
+                } else if (!awaitingLink) {
+                    initialLink = '';
+                    reportOperation('This link has expired. Choose a session.',true);
+                    setOpen(true);
+                }
+            } else if (new URLSearchParams(location.search).has('sessions')) {
+                if (chats.length === 1) chosen = chats[0].key;
+                else setOpen(true);
+            } else if (firstFrame && !active && chats.length === 1) chosen = chats[0].key;
+            firstFrame = false;
+            // Losing pane identity must never retarget an open provider conversation.
+            if (!chosen && linked?.pane && linked.pane === active && !shell.classList.contains('terminal-mode') &&
+                chats.some(c=>c.key===linked.key && c.pane!==active)) chosen = linked.key;
+            if (location.search === '?sessions=1' || chosen && location.hash !== '#'+chosen) {
+                history.replaceState(null,'',location.pathname+(chosen ? '#'+chosen : ''));
+            }
+            if (chosen && !chats.some(c => c.key === chosen)) {
+                chosen = '';
+                history.replaceState(null,'',location.pathname);
+                setOpen(true);
+                reportOperation('Conversation disconnected. Choose a session.',true);
+            }
+            linked = chosen ? chats.find(c => c.key === chosen) : chats.find(c => c.pane && c.pane === active);
+            const detached = Boolean(linked && (!linked.pane || linked.pane !== active));
+            if (detached && shell.classList.contains('terminal-mode')) chatButton.click();
+            terminalButton.disabled = detached;
+            settingsButton.hidden = detached;
+            if (detached && settings.open) settings.close();
+            host.hidden = !linked;
+            shell.classList.toggle('has-linked',Boolean(linked));
+            chat.select(linked);
+            const displayName = linked ? linked.info.name || linked.source : paneLabel;
+            if (paneTitle.textContent !== displayName) paneTitle.textContent = displayName;
+            if (!linked) {
+                paneTitle.title = paneLabel;
+                return;
+            }
+            paneTitle.title = [linked.source,linked.info.name,linked.info.model].filter(Boolean).join(' · ');
+            setSessionState(badge,linked.source+' · '+linked.state,
+                linked.state==='waiting'?'var(--warning)':linked.state==='working'?'var(--accent)':linked.state==='offline'?'var(--text-dim)':'var(--success)');
+        }
+
         function renderList(panes) {
             const sessions = panes.map(pane => {
                 const [state, label] = describe(pane);
+                const match = chats.find(c=>c.pane===pane.pane_id);
                 return {
                     id: pane.pane_id,
-                    name: pane.title || pane.agent || pane.pane_id,
-                    state,
+                    name: match?.info.name || pane.title || pane.agent || pane.pane_id,
+                    state: match?.state || state,
+                    chat: match?.key,
                     closeable: pane.backend === 'herdr',
-                    details: [label, pane.pane_id].join(' · ')
+                    details: [match?.source || pane.agent,match?.info.model,match?.state || label,pane.pane_id].filter(Boolean).join(' · ')
                 };
             });
+            for (const item of chats.filter(c=>!c.pane)) {
+                sessions.push({chat:item.key,name:item.info.name||item.source,state:item.state,
+                    details:[item.source,item.info.model,item.state,item.info.id.slice(-8)].filter(Boolean).join(' · ')});
+            }
             sessions.sort((a, b) => Number(b.state === 'waiting') - Number(a.state === 'waiting'));
             const rows = [{ id: '', name: 'Automatic', state: 'auto', details: 'Switches to sessions that need you' }, ...sessions];
-            const signature = JSON.stringify([rows, selected, active]);
+            const signature = JSON.stringify([rows, selected, active, chosen]);
             if (listSignature === signature) return;
             listSignature = signature;
             const focused = document.activeElement?.dataset.sessionId;
@@ -2589,17 +2672,18 @@ const workspaceScript = attachmentScript + `
                 const button = document.createElement('button');
                 button.type = 'button';
                 button.className = 'session-choice';
-                button.dataset.sessionId = row.id;
+                if (row.id !== undefined) button.dataset.sessionId = row.id;
+                else button.dataset.chatKey = row.chat;
                 button.dataset.state = row.state;
-                button.dataset.active = Boolean(row.id && row.id === active);
-                if (row.id === selected) button.setAttribute('aria-current', 'true');
+                button.dataset.active = chosen ? row.chat === chosen : Boolean(row.id && row.id === active);
+                if (chosen ? row.chat === chosen : row.id === selected) button.setAttribute('aria-current', 'true');
                 for (const [cls, text] of [['session-dot', ''], ['session-name', row.name], ['session-meta', row.details]]) {
                     const span = document.createElement('span');
                     span.className = cls;
                     span.textContent = text;
                     button.appendChild(span);
                 }
-                if (focused === row.id) focusTarget = button;
+                if (focused !== undefined && focused === row.id) focusTarget = button;
                 const line = document.createElement('div');
                 line.className = 'session-row';
                 line.appendChild(button);
@@ -2683,6 +2767,10 @@ const workspaceScript = attachmentScript + `
                 if (!response.ok) throw new Error('Session operation failed');
                 if (creating) {
                     const result = await response.json();
+                    if (chosen || initialLink) {
+                        chosen = initialLink = '';
+                        history.replaceState(null,'',location.pathname);
+                    }
                     resetModes();
                     if (result.ready) {
                         reportOperation('');
@@ -2732,6 +2820,22 @@ const workspaceScript = attachmentScript + `
                 setOpen(false);
                 toggleButton.focus();
             }
+            if (button.dataset.chatKey) {
+                initialLink = '';
+                chosen = button.dataset.chatKey;
+                history.replaceState(null,'',location.pathname+'#'+chosen);
+                chatButton.click();
+                updateChat(chats);
+                renderList(latestPanes);
+                return;
+            }
+            if (chosen || initialLink) {
+                chosen = initialLink = '';
+                linked = null;
+                history.replaceState(null,'',location.pathname);
+                updateChat(chats);
+                renderList(latestPanes);
+            }
             if (id === selected) return;
             pendingSelection = id;
             panel.setAttribute('aria-busy', 'true');
@@ -2773,7 +2877,7 @@ const workspaceScript = attachmentScript + `
                 return;
             }
             if (composer && activeQuestion && !acceptsQuestionReply) {
-                report('Use the question controls in Activity.');
+                report('Use the question controls in Chat.');
                 return;
             }
             if (!connected || !active || pendingSelection !== null || changingSessions) {
@@ -2826,8 +2930,8 @@ const workspaceScript = attachmentScript + `
                         412: 'Read the entire option in Codex before choosing it.',
                         413: composer ? 'Message exceeds 120 KiB of UTF-8 text. Shorten it before sending.' : 'Request too large.',
                         409: terminalKey ? 'The terminal changed. Check the current prompt before sending a key.' :
-                            questionID ? 'This request changed. Check Activity for the current options.' :
-                            composer ? 'The session changed or needs input. Review Activity before sending.' : 'This request was already handled.',
+                            questionID ? 'This request changed. Check Chat for the current options.' :
+                            composer ? 'The session changed or needs input. Review Chat before sending.' : 'This request was already handled.',
                         422: 'This pane is not ready for multiline input. Check the agent in Terminal.',
                         429: 'A message is already being sent to this session.',
                         502: 'Could not confirm delivery. Review the current prompt in Terminal.',
@@ -2953,7 +3057,8 @@ const workspaceScript = attachmentScript + `
                 const source = Array.isArray(latestMessages) ? 'Native transcript' :
                     data.captured?.some(item => item.role === 'agent' || item.role === 'user') ? 'Terminal with transcript matches' : 'Terminal only';
                 const title = sessionName + ' · ' + source;
-                if (paneTitle.textContent !== title) {
+                paneLabel = title;
+                if (!chat && paneTitle.textContent !== title) {
                     paneTitle.textContent = title;
                     paneTitle.title = title;
                 }
@@ -2967,6 +3072,8 @@ const workspaceScript = attachmentScript + `
                 else if (status.textContent === staleDraft) report('');
                 sourcePane = activeSession?.backend === 'herdr' ? active : '';
                 herdrAvailable = panes.some(pane => pane.backend === 'herdr') || (data.herdr_online && !panes.length);
+                latestPanes = panes;
+                updateChat(data.chats || []);
                 renderList(panes);
                 updateSendButton();
             }

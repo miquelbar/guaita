@@ -1,0 +1,237 @@
+function mountChat(choose,reportOperation){
+    /* response.js */
+    const host=document.getElementById('linkedChat');
+    if(!host.shadowRoot){
+        const template=host.querySelector('template');
+        host.attachShadow({mode:'open'}).append(template.content);
+    }
+    const root=host.shadowRoot;
+    const el=id=>root.getElementById(id)||document.getElementById(id);
+    const available=el('available'),model=el('model'),draft=el('draft'),timeline=el('timeline');
+    let choices=[],current=null,abort=null,page=null,version='',prior=[],online=false,waiting=false,busy=false;
+    let questionOnly=false,extraQuestions=[],liveRequests=[];
+    let forms=[];
+    const responses=el('responses');
+    const renderForms=responseForms(responses,el('receipt'),true);
+    function syncForms(){
+        renderForms(forms,online&&!busy);
+        el('composer').hidden=waiting;
+        updateJump();
+    }
+    function updateJump(){
+        const first=responses.firstElementChild;
+        el('question').hidden=!first||first.getBoundingClientRect().top<timeline.getBoundingClientRect().bottom-40;
+    }
+    timeline.addEventListener('scroll',updateJump);
+    el('question').onclick=()=>responses.scrollIntoView({block:'start'});
+    const drafts=new Map(),reports=new Map();
+    const label=c=>c.source+' · '+(c.info.name || 'Conversation')+' · '+c.info.id.slice(-8);
+    const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+    function buttons(){
+        syncForms();
+        const features=current?.info.features||[];
+        const connected=online&&!!page&&features.includes('send')&&(!page.turn||features.includes('steer'));
+        draft.disabled=!current||busy;
+        el('send').disabled=!connected||busy||waiting||!draft.value.trim();
+        model.disabled=model.options.length<2||!connected||busy||Boolean(page?.turn);
+        if(available){
+            el('remove').disabled=busy||!current;
+            el('link').disabled=busy||!choices.length;
+            el('refresh').disabled=busy;
+        }
+    }
+    async function load(){
+        const res=await fetch('/api/chats?discover=1',{cache:'no-store'});
+        if(!res.ok)throw Error();
+        const data=await res.json();
+        const chats=data.linked||[];
+        choices=(data.available||[]).filter(c=>!chats.some(a=>a.source===c.source&&a.info.id===c.info.id));
+        available.replaceChildren(...choices.map((c,i)=>new Option(label(c),i)));
+        if(!choices.length)available.append(new Option('No other sessions',''));
+        buttons();
+        reportOperation(data.offline?.length?'Unavailable · '+data.offline.join(', '):'');
+    }
+    function select(chat){
+        if(current?.key===chat?.key)return;
+        abort?.abort();
+        abort=new AbortController();
+        current=chat;
+        el('inbox').href=current?'/requests?chat='+current.key:'/requests';
+        questionOnly=false;extraQuestions=[];liveRequests=[];forms=[];
+        renderForms([],false);
+        el('filter').hidden=true;el('filter').setAttribute('aria-pressed','false');
+        version='';page=null;prior=[];online=false;waiting=false;
+        el('rows').replaceChildren();el('older').hidden=true;el('question').hidden=true;
+        el('empty').hidden=!!current;
+
+        el('state').textContent='';
+        el('receipt').textContent=reports.get(current?.key)||'';
+        draft.value=drafts.get(current?.key)||'';
+        model.replaceChildren(new Option(current?.info.model||'Session model',''),...(current?.info.models||[]).map(m=>new Option(m,m)));
+        model.hidden=model.options.length<2&&!current?.info.model;
+        buttons();
+        if(current)watch(current,abort.signal);
+    }
+    el('filter').onclick=()=>{
+        if(!page)return;
+        questionOnly=!questionOnly;
+        display();
+        if(waiting)responses.scrollIntoView({block:'start'});
+        else timeline.scrollTop=timeline.scrollHeight;
+    };
+    function display(){
+        const bottom=timeline.scrollHeight-timeline.clientHeight-timeline.scrollTop<65;
+        const ids=new Set();
+        const fragment=document.createDocumentFragment();
+        let count=forms.reduce((n,f)=>n+f.questions.length,0);
+        for(const item of [...prior,...page.rows,...extraQuestions]){
+            if(ids.has(item.id))continue;
+            ids.add(item.id);
+            const state=item.question_state;
+            if(state&&forms.some(f=>f.id===item.request_id))continue;
+            if(state)count+=item.question_count||1;
+            if(questionOnly&&!state)continue;
+            const row=document.createElement('article'),title=document.createElement('strong');
+            title.textContent=item.role==='agent'?'Agent':item.role==='user'?'You':'Unknown';
+            row.className='conversation-message conversation-text '+(item.role==='user'?'user':'agent');
+            title.className='conversation-meta';
+            row.append(title,document.createTextNode(item.text));
+            if(state){
+                const canReply=state==='pending'&&liveRequests.includes(item.request_id);
+                const status=state==='pending'&&!canReply?'unconfirmed':state;
+                const labels={pending:'Pending reply',answered:'Answered',closed:'Closed · No reply confirmed',unconfirmed:'Reply unconfirmed'};
+                row.dataset.question=status;
+                title.textContent='Question · '+(labels[status]||labels.unconfirmed);
+                if(item.question_count>1)title.textContent+=' · '+(item.answered_count||0)+'/'+item.question_count+' answered';
+                if(canReply){
+                    const link=document.createElement('a');
+                    link.href='/requests?chat='+current.key+'#'+encodeURIComponent(item.request_id);
+                    link.textContent='Answer this question';
+                    row.append(link);
+                }else if(status==='closed'&&!waiting&&current.info.features?.includes('send')){
+                    const resume=document.createElement('button');
+                    resume.textContent='Quote in new message';
+                    resume.onclick=()=>{
+                        if(busy||waiting||!row.isConnected)return;
+                        const quote=item.text.split('\n').map(line=>'> '+line).join('\n')+'\n';
+                        if(!draft.value.startsWith(quote))draft.value=quote+draft.value;
+                        draft.oninput();
+                        if(questionOnly)el('filter').click();
+                        el('receipt').textContent='Add your reply below. Send starts a new message.';
+                        draft.focus();
+                        draft.setSelectionRange(draft.value.length,draft.value.length);
+                    };
+                    row.append(resume);
+                }
+            }
+            fragment.append(row);
+        }
+        el('filter').hidden=!count&&!questionOnly;
+        el('filter').title=questionOnly?'All messages':'Questions ('+count+')';
+        el('filter').setAttribute('aria-label',el('filter').title);
+        el('filter').setAttribute('aria-pressed',String(questionOnly));
+        el('rows').replaceChildren(fragment);
+        el('older').hidden=!page.cursor;
+        if(bottom&&!waiting)timeline.scrollTop=timeline.scrollHeight;
+    }
+    async function watch(chat,signal){
+        while(!signal.aborted){
+            try{
+                const params=new URLSearchParams({after:version,base:page?.revision||''});
+                const res=await fetch('/api/chats/'+chat.key+'?'+params,{signal:AbortSignal.any([signal,AbortSignal.timeout(19000)]),cache:'no-store'});
+                if(signal.aborted)return;
+                if([401,403,404,410].includes(res.status)){
+                    online=false;page=null;prior=[];waiting=false;forms=[];el('filter').hidden=true;el('rows').replaceChildren();el('question').hidden=true;el('older').hidden=true;
+                    el('empty').hidden=false;el('empty').textContent='Session closed. Choose a session.';buttons();return;
+                }
+                if(!res.ok)throw Error();
+                if(res.status!==204){
+                    const update=await res.json();
+                    if(signal.aborted)return;
+                    const prev=page?.rows||[];
+                    const next=update.page;
+                    next.rows=prev.slice(0,update.keep ?? 0).concat(next.rows||[]);
+                    if(page && prev.length && next.rows.length && prev[0].id!==next.rows[0].id){
+                        const cut=prev.findIndex(row=>row.id===next.rows[0].id);
+                        prior=cut>0 ? prior.concat(prev.slice(0,cut)) : [];
+                    }
+                    if(prior.length&&page)next.cursor=page.cursor;
+                    page=next;version=update.version;
+                    const added=(update.forms||[]).some(f=>!forms.some(old=>old.id===f.id));
+                    forms=update.forms||[];
+                    liveRequests=update.requests||[];extraQuestions=update.questions||[];
+                    waiting=forms.length>0;
+                    const follow=timeline.scrollHeight-timeline.clientHeight-timeline.scrollTop<65;
+                    syncForms();
+                    el('state').textContent=waiting?'Needs input':page.turn?'Working':'Ready';
+                    if(page.turn)model.value='';
+                    display();
+                    if(added&&follow)responses.scrollIntoView({block:'start'});
+                    updateJump();
+                }
+                online=true;
+                buttons();
+            }catch{
+                if(signal.aborted)return;
+                online=false;buttons();el('state').textContent='Reconnecting…';await delay(1400);
+            }
+        }
+    }
+    async function manage(link){
+        const c=choices[available.value];
+        if(busy||!(link?c:current))return;
+        if(link&&!confirm('Share history and allow replies for '+label(c)+'?'))return;
+        busy=true;buttons();
+        try{
+            const body=new URLSearchParams(link?{source:c.source,id:c.info.id}:{key:current.key});
+            const r=await fetch('/api/chats',{method:'POST',body});
+            if(!r.ok)throw Error();
+            if(link)choose((await r.json()).key);
+            await load();
+        }catch{reportOperation('Could not change the link. Start a first turn in the client, then refresh.',true)}
+        finally{busy=false;buttons()}
+    }
+    el('older').onclick=async()=>{
+        const signal=abort.signal,button=el('older');
+        button.disabled=true;
+        try{
+            const r=await fetch('/api/chats/'+current.key+'?cursor='+encodeURIComponent(page.cursor),{signal});
+            if(!r.ok)throw Error();
+            const old=await r.json();
+            if(signal.aborted)return;
+            const height=timeline.scrollHeight,top=timeline.scrollTop;
+            prior=[...(old.rows||[]),...prior];page.cursor=old.cursor;display();
+            timeline.scrollTop=top+timeline.scrollHeight-height;
+        }catch{if(!signal.aborted)el('receipt').textContent='Earlier history unavailable.'}
+        finally{button.disabled=false}
+    };
+    draft.oninput=()=>{drafts.set(current.key,draft.value);buttons()};
+    draft.onkeydown=e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();draft.form.requestSubmit()}};
+    draft.form.onsubmit=async e=>{
+        e.preventDefault();if(el('send').disabled)return;
+        const chat=current;
+        busy=true;buttons();
+        const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+        const payload={text:draft.value,revision:page.revision,model:model.value,nonce};
+        let result='Delivery unconfirmed. Check history before retrying.';
+        try{
+            const res=await fetch('/api/chats/'+chat.key,{method:'POST',body:JSON.stringify(payload),headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(20000)});
+            if(res.ok){
+                const ack=await res.json();
+                result=ack.receipt?'Provider accepted · '+ack.receipt.slice(-8):'Submitted · awaiting confirmation in history';
+                drafts.delete(chat.key);if(current===chat){draft.value='';model.value=''}
+            }else if(res.status===409)result='Conversation changed. Check the latest messages before sending.';
+        }catch{}
+        reports.set(chat.key,result);if(current===chat)el('receipt').textContent=result;
+        busy=false;buttons();
+    };
+    if(available){
+        el('link').onclick=()=>manage(true);
+        el('remove').onclick=()=>manage(false);
+        const refresh=()=>load().catch(()=>reportOperation('Unable to refresh',true));
+        el('refresh').onclick=refresh;
+        el('setup').ontoggle=()=>{if(el('setup').open)refresh()};
+    }
+    buttons();
+    return {select};
+}

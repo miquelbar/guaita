@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"guaita/herdr"
 	"guaita/request"
 )
 
@@ -122,7 +123,10 @@ func TestChatLinkAndIncrementalHistory(t *testing.T) {
 	if len(frame.Forms) != 0 {
 		t.Fatal("expired form retained")
 	}
-	for _, route := range []string{"/chat", "/requests"} {
+	if w := run("GET", "/chat", "", true); w.Code != 302 || w.Header().Get("Location") != "/?sessions=1" {
+		t.Fatal("old chat link")
+	}
+	for _, route := range []string{"/", "/requests"} {
 		body := run("GET", route, "", true).Body.String()
 		if !strings.Contains(body, "function responseForms(") || strings.Contains(body, "/* response.") {
 			t.Fatal("missing response controls", route)
@@ -137,14 +141,32 @@ func TestChatUsesWorkspaceControls(t *testing.T) {
 	s := New(Config{ChatProviders: map[string]request.ChatProvider{"demo": testProvider{}}})
 	for _, page := range []string{RenderMobileHTML(2), RenderAdminHTML(AdminPageData{})} {
 		html := s.withRequestLink(page)
-		if strings.Count(html, `class="session-icon-button" href="/chat"`) != 1 || strings.Contains(html, `class="nav-tab" href="/chat"`) {
-			t.Fatal("chat navigation must use the session toolbar")
+		if strings.Count(html, `id="linkedChat"`) != 1 || strings.Contains(html, `href="/chat"`) || strings.Count(html, `class="session-list"`) != 1 || !strings.Contains(html, "function mountChat(") {
+			t.Fatal("one session workspace required")
 		}
 	}
 	for _, page := range []string{chatHTML, requestsPage} {
 		html := renderQuestionPage(page, "nonce")
-		if strings.Contains(html, "%%") || strings.Contains(html, "/* workspace.css */") || !strings.Contains(html, themeCSS) || !strings.Contains(html, `class="mobile-header"`) {
+		if strings.Contains(html, "%%") || strings.Contains(html, "/* workspace.css */") || !strings.Contains(html, themeCSS) {
 			t.Fatal("missing or malformed workspace primitives")
 		}
+	}
+}
+
+func TestChatPaneIdentity(t *testing.T) {
+	ref := herdr.NativeSession{Agent: "example", Kind: "id", Value: "original"}
+	refs := map[string]herdr.NativeSession{"pane": ref}
+	if matchingPane("Example", "original", refs) != "pane" || matchingPane("Other", "original", refs) != "" || matchingPane("Example", "inal", refs) != "" {
+		t.Fatal("provider and full ID required")
+	}
+	refs["duplicate"] = ref
+	if matchingPane("Example", "original", refs) != "" {
+		t.Fatal("ambiguous identity")
+	}
+	delete(refs, "duplicate")
+	ref.Kind = "path"
+	refs["pane"] = ref
+	if matchingPane("Example", "original", refs) != "" {
+		t.Fatal("path cannot identify a conversation")
 	}
 }

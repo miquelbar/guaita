@@ -346,7 +346,7 @@ const mobileTemplate = `<!DOCTYPE html>
         <div class="session-toolbar" role="group" aria-label="Session views">
             ` + permissionButton + `
             <!-- request-inbox-link -->
-            <button type="button" id="tabChat" aria-pressed="true" class="session-icon-button" aria-label="Activity" title="Activity" data-view="chat">` + activityIcon + `</button>
+            <button type="button" id="tabChat" aria-pressed="true" class="session-icon-button" aria-label="Chat" title="Chat" data-view="chat">` + activityIcon + `</button>
             <button type="button" id="tabTerminal" aria-pressed="false" class="session-icon-button" aria-label="Terminal" title="Terminal" data-view="terminal">` + terminalIcon + `</button>
         </div>
     </header>
@@ -356,6 +356,7 @@ const mobileTemplate = `<!DOCTYPE html>
             <h2>Sessions</h2>
             ` + sessionControls + `
             <div class="session-list">Loading sessions…</div>
+            <!-- session-inbox -->
             <div class="session-preferences">
                 <label class="telegram-toggle">
                     <input id="mobileTelegram" type="checkbox" role="switch" disabled aria-describedby="mobileTelegramStatus">
@@ -365,6 +366,7 @@ const mobileTemplate = `<!DOCTYPE html>
             </div>
         </nav>
         <main class="mobile-session">
+    <!-- session-chat -->
     <section id="mobileActiveQuestion" class="active-question" aria-label="Active question" hidden>
         <div class="conversation-text" aria-live="polite"></div>
     </section>
@@ -603,7 +605,7 @@ const mobileTemplate = `<!DOCTYPE html>
                     return btn;
                 });
                 if (mobileForm) mobileForm.classList.remove('awaiting-reply');
-                if (userInputEl) userInputEl.placeholder = isGuardedChoice ? 'Choose an option in Activity' : 'Enter a custom option';
+                if (userInputEl) userInputEl.placeholder = isGuardedChoice ? 'Choose an option in Chat' : 'Enter a custom option';
             } else if (isPendingQuestion || isQuestion) {
                 approvalCard.classList.add('question-mode');
                 optionsPillsMobile.style.display = 'none';
@@ -613,7 +615,7 @@ const mobileTemplate = `<!DOCTYPE html>
                 questionPillsMobile.style.display = isPendingQuestion || reviewOnly ? 'none' : 'grid';
                 if (mobileForm) mobileForm.classList.toggle('awaiting-reply', !isPendingQuestion && !reviewOnly);
                 if (userInputEl) userInputEl.placeholder = reviewOnly ? (data.native_request ? 'Answer in Requests' : 'Review in Terminal') :
-                    isPendingQuestion ? 'Open the question in Activity' : 'Write your reply';
+                    isPendingQuestion ? 'Open the question in Chat' : 'Write your reply';
             } else {
                 approvalCard.classList.remove('question-mode');
                 optionsPillsMobile.style.display = 'none';
@@ -1283,7 +1285,7 @@ const adminTemplate = `<!DOCTYPE html>
                     <div class="session-toolbar" role="group" aria-label="Session views">
                         ` + permissionButton + `
                         <!-- request-inbox-link -->
-                        <button type="button" id="btnAdminChat" aria-pressed="true" class="session-icon-button" aria-label="Activity" title="Activity" data-admin-view="chat">` + activityIcon + `</button>
+                        <button type="button" id="btnAdminChat" aria-pressed="true" class="session-icon-button" aria-label="Chat" title="Chat" data-admin-view="chat">` + activityIcon + `</button>
                         <button type="button" id="btnAdminTerm" aria-pressed="false" class="session-icon-button" aria-label="Terminal" title="Terminal" data-admin-view="term">` + terminalIcon + `</button>
                     </div>
                 </div>
@@ -1293,9 +1295,12 @@ const adminTemplate = `<!DOCTYPE html>
                     <h2>Sessions</h2>
                     ` + sessionControls + `
                     <div class="session-list">Loading sessions…</div>
+                    <!-- session-sharing -->
+                    <!-- session-inbox -->
                 </nav>
                 </div>
 
+            <!-- session-chat -->
             <section id="adminActiveQuestion" class="active-question" aria-label="Active question" hidden>
                 <div class="conversation-text" aria-live="polite"></div>
             </section>
@@ -1616,7 +1621,7 @@ const adminTemplate = `<!DOCTYPE html>
                     return btn;
                 });
                 if (adminInputPill) adminInputPill.classList.remove('awaiting-reply');
-                if (adminInputEl) adminInputEl.placeholder = isGuardedChoice ? 'Choose an option in Activity' : 'Enter a custom option';
+                if (adminInputEl) adminInputEl.placeholder = isGuardedChoice ? 'Choose an option in Chat' : 'Enter a custom option';
             } else if (isPendingQuestion || isQuestion) {
                 approvalBanner.classList.add('question-mode');
                 optionsActionsAdmin.style.display = 'none';
@@ -1626,7 +1631,7 @@ const adminTemplate = `<!DOCTYPE html>
                 questionActionsAdmin.style.display = isPendingQuestion || reviewOnly ? 'none' : 'flex';
                 if (adminInputPill) adminInputPill.classList.toggle('awaiting-reply', !isPendingQuestion && !reviewOnly);
                 if (adminInputEl) adminInputEl.placeholder = reviewOnly ? (data.native_request ? 'Answer in Requests' : 'Review in Terminal') :
-                    isPendingQuestion ? 'Open the question in Activity' : 'Write your reply';
+                    isPendingQuestion ? 'Open the question in Chat' : 'Write your reply';
             } else {
                 approvalBanner.classList.remove('question-mode');
                 optionsActionsAdmin.style.display = 'none';
@@ -1680,9 +1685,9 @@ const adminTemplate = `<!DOCTYPE html>
         ws.onmessage = (event) => {
             try {
                 const data = JSON.parse(event.data);
+                updateAdminStateUI(data);
                 workspace.update(data);
                 terminal.receive(data.pane_id, data.output, data.attachment_session);
-                updateAdminStateUI(data);
                 activity.updateQuestion(data);
                 adminChatTracker.update(() => activity.receive(data));
 

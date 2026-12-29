@@ -877,6 +877,7 @@ func (s *Server) HandleIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 type wsPayload struct {
+	Chats             []sessionChat            `json:"chats,omitempty"`
 	NativeRequest     bool                     `json:"native_request,omitempty"`
 	NativeRequestIDs  []string                 `json:"native_request_ids,omitempty"`
 	AttachmentSession string                   `json:"attachment_session,omitempty"`
@@ -1257,6 +1258,7 @@ func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsP
 		questionID = interaction.ID
 	}
 	return wsPayload{
+		Chats:             s.sessionChats(status),
 		NativeRequest:     status.NativeRequest,
 		NativeRequestIDs:  status.NativeRequestIDs,
 		AttachmentSession: herdr.ActivitySessionID(status),
