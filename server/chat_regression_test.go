@@ -61,29 +61,16 @@ if(!first.removed||second.label!=='Agent'||second.role!=='agent'||second.text!==
 	}
 }
 
-func TestCapturedSpeechNeedsCorroboration(t *testing.T) {
+func TestComposerKeys(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node unavailable")
 	}
 	script := workspaceScript + `
 const assert=require('node:assert/strict');
-const user={role:'user',text:'Inspect the fixture.'}, agent={role:'agent',text:'Ready.'};
-const activity={matched_text:{'user:Inspect the fixture.':user.text,'agent:Ready.':agent.text}, captured_times:{}};
-assert.deepEqual(corroborateCapture([user,agent],{}).map(x=>x.role),['terminal','terminal']);
-assert.deepEqual(corroborateCapture([user,agent],activity).map(x=>x.role),['user','agent']);
-for(const item of [user,agent]){
- const extra={...item,text:item.text+'\n\nWhich fixture?'};
- assert.deepEqual(corroborateCapture([extra],activity).map(x=>[x.role,x.text]),[[item.role,item.text],['terminal','Which fixture?']]);
- assert.equal(corroborateCapture([{...item,text:item.text+' Changed.'}],activity)[0].role,'terminal');
-}
 assert.notEqual(composerKey('p','first',''),composerKey('p','second',''));
 assert.notEqual(composerKey('p','first',''),composerKey('p','first','question'));
 assert.notEqual(composerKey('p','first','one'),composerKey('p','first','two'));
-assert.deepEqual(codexMessages('• Context compacted · 1m\n\n• Messages to be submitted after next tool call\n  ↳ A queued answer'),[]);
-const old='› Inspect the fixture.\n\n• Ready.';
-assert.deepEqual(codexActivityCapture(old+'\n\n› Next',old).map(x=>x.text),[user.text,agent.text,'Next']);
-assert.deepEqual(codexActivityCapture(old,old+'\n\n› Next').map(x=>x.text),[user.text,agent.text,'Next']);
 `
 	cmd := exec.Command(node, "-")
 	cmd.Stdin = strings.NewReader(script)

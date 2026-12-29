@@ -64,6 +64,7 @@ func (s *Server) pollPane(preferred string) (herdr.AgentStatus, []herdr.AgentSta
 }
 
 func (s *Server) pollStatusLocked(preferred string) (herdr.AgentStatus, []herdr.AgentStatus, string, error) {
+	s.dashboard = dashboardObservation{}
 	status, waiting, preferred, err := s.readStatus(preferred)
 	if err != nil {
 		return status, waiting, preferred, err
@@ -92,23 +93,51 @@ func (s *Server) pollStatusLocked(preferred string) (herdr.AgentStatus, []herdr.
 			}
 		}
 	}
-	// Native requests can arrive before a blocked terminal frame.
-	if !status.Waiting && s.isNativeRequest(status.NativeSession) {
-		status.Waiting = true
-		waiting = append(waiting, status)
+	inbox := s.inboxBySession()
+	// Ownership belongs to the source even when no browser has selected
+	// the pane yet and the terminal has not entered the blocked state.
+	if s.requests != nil {
+		for i, summary := range status.Panes {
+			pane, ok := summary.ObservedStatus()
+			if !ok || pane.Waiting || len(inbox(pane.NativeSession)) == 0 {
+				continue
+			}
+			pane.Waiting = true
+			status.Panes[i].Waiting = true
+			waiting = append(waiting, pane)
+			if pane.PaneID == status.PaneID {
+				status.Waiting = true
+			}
+		}
+		if !status.Waiting && len(inbox(status.NativeSession)) > 0 {
+			status.Waiting = true
+			waiting = append(waiting, status)
+		}
 	}
 	for i, pane := range waiting {
-		if s.isNativeRequest(pane.NativeSession) {
+		if items := inbox(pane.NativeSession); len(items) > 0 {
 			pane.NativeRequest = true
 			pane.PromptType = herdr.PromptTerminalReview
 			pane.PromptInput = herdr.InteractionReview
-			pane.PromptText = "Open Requests to answer this request."
+			var questions []string
+			for _, item := range items {
+				pane.NativeRequestIDs = append(pane.NativeRequestIDs, item.ID)
+				for _, q := range item.Questions {
+					if q.Text != "" {
+						questions = append(questions, q.Text)
+					}
+				}
+			}
+			pane.PromptText = strings.Join(questions, "\n\n")
+			if pane.PromptText == "" {
+				pane.PromptText = "Open Requests to answer this request."
+			}
 			pane.PromptOptions = nil
 		}
 		if pane.PaneID == "" || !shouldNotifyInteraction(pane) {
 			continue
 		}
-		if old := next[pane.PaneID]; old.unavailable {
+		if old := next[pane.PaneID]; old.unavailable && !pane.NativeRequest {
 			continue
 		}
 		fingerprint := promptFingerprint{
@@ -137,22 +166,15 @@ func (s *Server) pollStatusLocked(preferred string) (herdr.AgentStatus, []herdr.
 		next[pane.PaneID] = prompt
 	}
 	s.prompts = next
-	if prompt := next[status.PaneID]; !prompt.unavailable {
-		status.PromptID = prompt.id
-		status.PromptOutcome = prompt.outcome
-		if prompt.status.NativeRequest {
-			status.NativeRequest = true
-			status.PromptType = prompt.status.PromptType
-			status.PromptInput = prompt.status.PromptInput
-			status.PromptText = prompt.status.PromptText
-			status.PromptOptions = nil
-		}
-	}
+	status = s.withPrompt(status)
 	s.dispatchWaitingStatuses(notifications)
 	return status, waiting, preferred, nil
 }
 
 func promptContent(status herdr.AgentStatus) string {
+	if status.NativeRequest {
+		return "inbox:" + strings.Join(status.NativeRequestIDs, ",")
+	}
 	if id := herdr.QuestionActionID(status.PromptType, status.PromptText, status.PromptOptions); id != "" {
 		return id
 	}
@@ -237,7 +259,7 @@ func (s *Server) sendConversationMessage(paneID, session, message string) error 
 
 func (s *Server) resolveInteractionLocked(paneID, requestID, action string, reply bool) error {
 	prompt := s.prompts[paneID]
-	if prompt.id != requestID || requestID == "" || prompt.unavailable || prompt.outcome != "" || !acceptsInteractionAction(prompt.status, action, reply) {
+	if s.isNativeRequest(prompt.status.NativeSession) || prompt.id != requestID || requestID == "" || prompt.unavailable || prompt.outcome != "" || !acceptsInteractionAction(prompt.status, action, reply) {
 		return herdr.ErrQuestionChanged
 	}
 	dispatcher := s.cfg.Dispatcher

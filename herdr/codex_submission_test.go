@@ -51,6 +51,8 @@ func TestCodexLongSubmissionUsesNewNativeHistory(t *testing.T) {
 				switch strings.Join(args[:2], " ") {
 				case "pane read":
 					return exec.Command("/usr/bin/printf", "%s", output)
+				case "agent get":
+					return exec.Command("printf", "%s", `{"result":{"agent":{"agent":"codex","agent_status":"idle","agent_session":{"kind":"id","value":"fixture-session"}}}}`)
 				case "agent prompt":
 					if args[3] != message {
 						t.Fatal("terminal did not receive the intact message")
@@ -78,7 +80,7 @@ func TestCodexLongSubmissionUsesNewNativeHistory(t *testing.T) {
 			if !withHistory {
 				want = ErrSubmissionPending
 			}
-			if err := sendCodexMessage("fixture-herdr", "w1:p2", message, ref); !errors.Is(err, want) || pastes != 1 {
+			if err := sendCodexMessage("fixture-herdr", "w1:p2", message, paneMeta{nativeSession: ref}); !errors.Is(err, want) || pastes != 1 {
 				t.Fatalf("got %v and %d pastes, want %v and one paste", err, pastes, want)
 			}
 		})
@@ -139,10 +141,34 @@ func TestCodexPastesOnceWhenEnterIsMissed(t *testing.T) {
 				}
 				return exec.Command("/usr/bin/true")
 			}
-			err := sendCodexMessage("fixture-herdr", "w1:p2", fixtureSubmission, NativeSession{})
+			err := sendCodexMessage("fixture-herdr", "w1:p2", fixtureSubmission, paneMeta{})
 			if !errors.Is(err, tt.wantErr) || pasted != tt.pastes || entered != tt.enters {
 				t.Fatalf("got %v, %d pastes, %d Enters; want %v, %d, %d", err, pasted, entered, tt.wantErr, tt.pastes, tt.enters)
 			}
 		})
+	}
+}
+
+func TestCodexSubmissionChecksThreadBeforePasteAndRetry(t *testing.T) {
+	old := execCommand
+	t.Cleanup(func() { execCommand = old })
+	execCommand = func(_ string, args ...string) *exec.Cmd {
+		switch args[1] {
+		case "get":
+			return exec.Command("printf", "%s", `{"result":{"agent":{"agent":"codex","agent_status":"idle","terminal_id":"fixture","agent_session":{"kind":"id","value":"second"}}}}`)
+		case "read":
+			return exec.Command("printf", "%s", "› Ask Codex to do anything"+fixtureComposerFooter)
+		default:
+			t.Fatalf("unexpected write: %s", args[1])
+			return nil
+		}
+	}
+	meta := paneMeta{terminalID: "fixture", nativeSession: NativeSession{Agent: "codex", Kind: "id", Value: "first"}}
+	if !errors.Is(sendCodexMessage("fixture", "pane", "draft", meta), ErrAgentBlocked) || !errors.Is(enterCodexDraft("fixture", "pane", meta), ErrAgentBlocked) {
+		t.Fatal("thread switch accepted")
+	}
+	meta.nativeSession.Value = "second"
+	if err := checkCodexDestination("fixture", "pane", meta); err != nil {
+		t.Fatal(err)
 	}
 }

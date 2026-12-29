@@ -23,17 +23,37 @@ func (s *Server) RequestStore() *request.Store {
 	return s.requests
 }
 
-func (s *Server) isNativeRequest(session herdr.NativeSession) bool {
-	if s.requests == nil || session.Value == "" {
-		return false
-	}
+func requestSource(session herdr.NativeSession) string {
 	switch strings.ToLower(session.Agent) {
 	case "codex":
-		return s.requests.HasSession(request.Codex, session.Value)
+		return request.Codex
 	case "opencode":
-		return s.requests.HasSession(request.OpenCode, session.Value)
-	default:
-		return false
+		return request.OpenCode
+	}
+	return ""
+}
+
+func (s *Server) isNativeRequest(session herdr.NativeSession) bool {
+	source := requestSource(session)
+	return s.requests != nil && session.Value != "" && source != "" && s.requests.HasSession(source, session.Value)
+}
+
+// Use one inbox revision for the whole inventory, including background panes.
+func (s *Server) inboxBySession() func(herdr.NativeSession) []request.Request {
+	type key struct{ source, id string }
+	entries := make(map[key][]request.Request)
+	if s.requests != nil {
+		snapshot, _ := s.requests.Watch()
+		for _, item := range snapshot.Requests {
+			if item.Session == "" || item.Source == "" {
+				continue
+			}
+			k := key{item.Source, item.Session}
+			entries[k] = append(entries[k], item)
+		}
+	}
+	return func(ref herdr.NativeSession) []request.Request {
+		return entries[key{requestSource(ref), ref.Value}]
 	}
 }
 

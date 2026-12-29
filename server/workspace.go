@@ -806,144 +806,6 @@ const workspaceScript = attachmentScript + `
         element.dataset.state = state;
     }
 
-    function codexMessages(output, logicalLines = false) {
-        const lines = terminalLines(output);
-        if (lines.some(line => line.trim() === '│')) {
-            for (let i = 0; i < lines.length; i++) lines[i] = lines[i].replace(/\s*│\s*$/, '');
-        }
-        const draftFooter = /^(?:(?:gpt-|codex)\S*[^·]*·|←\s+for agents\b)/i;
-        const status = /^(?:[•●]\s+)?(?:Queued follow-up inputs|Messages to be submitted after next tool call|Working \(|Worked for |Searched |Ran |Edited |Explored |Planning |Called |Reconnecting|Context compacted|Conversation compacted)/;
-        const turnBoundary = /^(?:Worked for \d|Working \(|Queued follow-up inputs$)/;
-        let end = lines.length;
-        for (let i = end - 1; i >= 0; i--) {
-            if (draftFooter.test(lines[i].trim())) {
-                // A composer is followed by the model and shortcut footer.
-                for (let j = i - 1; j >= 0; j--) {
-                    if (/^›(?:\s|$)/.test(lines[j])) { end = j; break; }
-                    if (/^[•●]|^\s*Question \d+\/\d+|^\s*\? \d+ questions?/.test(lines[j])) break;
-                }
-                break;
-            }
-        }
-        // A menu uses the same chevron as a submitted message. Require its
-        // controls as well so ordinary numbered user lists stay in the chat.
-        const menuFooter = /^(?:press enter to confirm|enter (?:select|submit|to submit)\b|↑↓ navigate.*toggle)/i;
-        let menuStart = -1;
-        for (let i = 0; i < end; i++) {
-            if (/^[›•●]/.test(lines[i])) {
-                menuStart = /^›\s+\d+[.)]\s/.test(lines[i]) ? i : -1;
-            } else if (menuStart >= 0 && menuFooter.test(lines[i].trim())) {
-                while (menuStart && /^\s*\d+[.)]\s/.test(lines[menuStart - 1])) menuStart--;
-                lines.fill('', menuStart, i + 1);
-                menuStart = -1;
-            }
-        }
-        const messages = [];
-        const width = lines.reduce((max, line) => Math.max(max, line.trimEnd().length), 0);
-        let current = null;
-        let blank = false;
-        let previousWidth = 0;
-        for (const line of lines.slice(0, end)) {
-            const body = line.trim();
-            if (/^Question \d+\/\d+|^\? \d+ questions?/.test(body)) break;
-            const match = /^([›•●])[ \t](.+)$/.exec(line);
-            if (match) {
-                current = null;
-                blank = false;
-                if (status.test(line) || (match[1] === '›' && /^Ask Codex to do anything/.test(match[2]))) continue;
-                current = {role: match[1] === '›' ? 'user' : 'agent', text: match[2].trimEnd()};
-                messages.push(current);
-                previousWidth = line.trimEnd().length;
-            } else if (turnBoundary.test(body) || /^└\s+Tip:/.test(body)) {
-                current = null;
-            } else if (current && !blank && /^ {2}[└├│]\s/.test(line)) {
-                // Tool output groups begin with a nested tree row.
-                messages.pop();
-                current = null;
-            } else if (!body) {
-                if (!logicalLines && current?.role === 'user') current = null;
-                blank = true;
-            } else if (/^\+\s+(?:show details|\d+ lines?\b)/i.test(body)) {
-                current = null;
-            } else if (current && /^ {2,}\S/.test(line) && !draftFooter.test(body) &&
-                (current.role === 'agent' || logicalLines || (/^ {2}\S/.test(line) && previousWidth >= Math.max(24, width - 16)))) {
-                current.text += (blank ? '\n\n' : '\n') + line.slice(2).trimEnd();
-                previousWidth = line.trimEnd().length;
-                blank = false;
-            } else {
-                current = null;
-            }
-        }
-        return messages;
-    }
-
-    function codexActivityCapture(output, capture) {
-        const recent = codexMessages(capture || output, Boolean(capture));
-        if (!capture) return recent;
-        const visible = codexMessages(output);
-        const lastVisible = visible.findLast(item => item.role === 'agent');
-        const lastRecent = recent.findLast(item => item.role === 'agent');
-        const normalize = text => text.trim().replace(/\s+/g, ' ');
-        if (!visible.length) return recent;
-        const newPrompt = visible.at(-1).role === 'user' && recent.at(-1)?.role !== 'user';
-        if (!newPrompt && (!lastVisible || normalize(lastRecent?.text || '').startsWith(normalize(lastVisible.text)))) return recent;
-
-        // A fresh answer may be on screen before it reaches the passive capture.
-        const same = (left, right) => left?.role === right?.role && normalize(left.text) === normalize(right.text);
-        const first = visible.findIndex((item, index) => {
-            const next = visible[index + 1];
-            if (!next) return false;
-            const shared = recent.findIndex((candidate, at) => same(item, candidate) && same(next, recent[at + 1]));
-            return shared >= 0 && !recent.slice(shared + 1).some((candidate, at, rest) =>
-                same(item, candidate) && same(next, rest[at + 1]));
-        });
-        if (first === -1) return visible;
-        const seam = recent.findIndex((item, index) => same(visible[first], item) && same(visible[first + 1], recent[index + 1]));
-        return recent.slice(0, seam).concat(visible.slice(first));
-    }
-
-    // Terminal markers suggest boundaries. Only attribute complete text
-    // corroborated by the server, keeping unmatched rows visibly separate.
-    function corroborateCapture(items, activity) {
-        const normalize = text => text.replace(/\x60|\*\*|__/g, '').trim().replace(/\s+/g, ' ');
-        const result = [];
-        for (const item of items) {
-            const lines = item.text.split('\n');
-            const key = item.role + ':' + normalize(lines[0]);
-            const expected = activity?.matched_text?.[key];
-            let end = 0;
-            let body = '';
-            while (expected && end < lines.length && body.length < expected.length) {
-                const part = normalize(lines[end++]);
-                if (part) body += (body ? ' ' : '') + part;
-            }
-            if (expected && body === expected) {
-                result.push({role: item.role, text: lines.slice(0, end).join('\n'), timestamp: activity.captured_times?.[key]});
-            } else {
-                end = 0;
-            }
-            const remaining = lines.slice(end).join('\n').trim();
-            if (remaining) result.push({role: 'terminal', text: remaining});
-        }
-        return result;
-    }
-
-    function reconcileCapture(previous, captured, nextID) {
-        const ids = new Map();
-        for (const item of previous) {
-            const key = JSON.stringify([item.role, item.text]);
-            if (!ids.has(key)) ids.set(key, []);
-            ids.get(key).push(item.id);
-        }
-        const result = [];
-        for (let i = captured.length - 1; i >= 0; i--) {
-            const item = captured[i];
-            const key = JSON.stringify([item.role, item.text]);
-            result.push({ ...item, id: ids.get(key)?.pop() || nextID() });
-        }
-        return result.reverse();
-    }
-
     function renderActivityImages(message, session, images) {
         message.querySelector('.conversation-attachments')?.remove();
         if (!images?.length || !/^[a-f0-9]{32}$/.test(session || '')) return;
@@ -1529,7 +1391,6 @@ const workspaceScript = attachmentScript + `
         const observedByPane = new Map();
         const activityByPane = new Map();
         const recentByPane = new Map();
-        let captureID = 0;
         const empty = container.querySelector('.conversation-empty');
         const emptyStatus = empty.querySelector('.conversation-status');
         const emptyHint = empty.querySelector('.conversation-hint');
@@ -1636,8 +1497,7 @@ const workspaceScript = attachmentScript + `
         }
 
         function syncActivitySession(data) {
-            if (!data.activity) return;
-            const current = data.activity;
+            const current = data.activity || {session: '', terminal: ''};
             const previous = activityByPane.get(activePane);
             if (previous && current.session !== previous.session) {
                 if (current.terminal === previous.terminal && !previous.native) {
@@ -1728,11 +1588,7 @@ const workspaceScript = attachmentScript + `
                 return;
             }
             if (!data.codex_activity || activityByPane.get(activePane)?.native) return;
-            const next = codexActivityCapture(data.output, data.conversation_capture).slice(-150);
-            const previous = observedByPane.get(activePane) || [];
-            if (!next.length && previous.length) return;
-            const rows = corroborateCapture(next, data.activity);
-            receiveConversationMessages(reconcileCapture(previous, rows, () => 'capture-' + ++captureID));
+            receiveConversationMessages(data.captured || []);
         }
 
         function updateTerminalPreview(data) {
@@ -1751,6 +1607,9 @@ const workspaceScript = attachmentScript + `
         return {
             updateQuestion(data) {
                 requests.hidden = !data.native_request;
+                requests.href = data.native_request_ids?.length
+                    ? '/requests#' + data.native_request_ids.map(encodeURIComponent).join(',')
+                    : '/requests';
                 const pendingID = data.question_id || '';
                 questionPanel.dataset.pendingQuestion = pendingID;
                 const visible = hasActiveQuestion(data) && !findQuestion(data.pane_id, pendingID)?.hasAttribute('data-answered');
@@ -3043,7 +2902,7 @@ const workspaceScript = attachmentScript + `
                 }
                 const sessionName = data.title || active || 'Agent output';
                 const source = Array.isArray(latestMessages) ? 'Native transcript' :
-                    data.activity?.matched_text ? 'Terminal with transcript matches' : 'Terminal only';
+                    data.captured?.some(item => item.role === 'agent' || item.role === 'user') ? 'Terminal with transcript matches' : 'Terminal only';
                 const title = sessionName + ' · ' + source;
                 if (paneTitle.textContent !== title) {
                     paneTitle.textContent = title;

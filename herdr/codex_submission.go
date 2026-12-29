@@ -138,7 +138,7 @@ func codexSubmittedItems(ref NativeSession, message string, since time.Time) map
 	return matching
 }
 
-func enterCodexDraft(bin, paneID string) error {
+func checkCodexDestination(bin, paneID string, expected paneMeta) error {
 	out, err := execCommand(bin, "agent", "get", paneID).Output()
 	if err != nil {
 		return ErrSubmissionUnconfirmed
@@ -147,9 +147,13 @@ func enterCodexDraft(bin, paneID string) error {
 	if json.Unmarshal(out, &reply) != nil || !strings.EqualFold(reply.Result.Agent.Name, "codex") {
 		return ErrSubmissionUnconfirmed
 	}
-	switch reply.Result.Agent.Status {
+	current := reply.Result.Agent
+	if (expected.terminalID != "" && current.TerminalID != expected.terminalID) || sessionForAgent(current.Session, "codex") != expected.nativeSession {
+		return ErrAgentBlocked
+	}
+	switch current.Status {
 	case "idle", "done", "working", "unknown":
-		return execCommand(bin, "agent", "send-keys", paneID, "enter").Run()
+		return nil
 	case "blocked":
 		return ErrAgentBlocked
 	default:
@@ -157,16 +161,26 @@ func enterCodexDraft(bin, paneID string) error {
 	}
 }
 
+func enterCodexDraft(bin, paneID string, expected paneMeta) error {
+	if err := checkCodexDestination(bin, paneID, expected); err != nil {
+		return err
+	}
+	return execCommand(bin, "agent", "send-keys", paneID, "enter").Run()
+}
+
 type agentStatusReply struct {
 	Result struct {
 		Agent struct {
-			Name   string `json:"agent"`
-			Status string `json:"agent_status"`
+			Name       string        `json:"agent"`
+			TerminalID string        `json:"terminal_id"`
+			Session    NativeSession `json:"agent_session"`
+			Status     string        `json:"agent_status"`
 		} `json:"agent"`
 	} `json:"result"`
 }
 
-func sendCodexMessage(bin, paneID, message string, ref NativeSession) error {
+func sendCodexMessage(bin, paneID, message string, expected paneMeta) error {
+	ref := expected.nativeSession
 	if _, occupied := codexSubmissions.LoadOrStore(paneID, struct{}{}); occupied {
 		return ErrSubmissionInProgress
 	}
@@ -191,12 +205,19 @@ func sendCodexMessage(bin, paneID, message string, ref NativeSession) error {
 
 	retried := false
 	if before.hasComposer && before.draft == exact && before.draft != "Ask Codex to do anything" {
-		if err := enterCodexDraft(bin, paneID); err != nil {
+		if err := enterCodexDraft(bin, paneID, expected); err != nil {
 			return err
 		}
 		retried = true
-	} else if err := sendHerdrAgentMessage(bin, paneID, message, "codex"); err != nil {
-		return err
+	} else {
+		if expected.terminalID != "" || ref.Value != "" {
+			if err := checkCodexDestination(bin, paneID, expected); err != nil {
+				return err
+			}
+		}
+		if err := sendHerdrAgentMessage(bin, paneID, message, "codex"); err != nil {
+			return err
+		}
 	}
 
 	start := time.Now()
@@ -222,7 +243,7 @@ func sendCodexMessage(bin, paneID, message string, ref NativeSession) error {
 		}
 		if !retried && time.Since(start) >= codexPasteSettle && before.hasComposer && frame.hasComposer &&
 			(frame.draft == exact || frame.draft == pastePlaceholder) {
-			if err := enterCodexDraft(bin, paneID); err != nil {
+			if err := enterCodexDraft(bin, paneID, expected); err != nil {
 				return ErrSubmissionUnconfirmed
 			}
 			retried = true

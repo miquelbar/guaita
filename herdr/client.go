@@ -37,29 +37,32 @@ type PaneSummary struct {
 	CompletionSeq  uint64         `json:"-"`
 	StateSeq       uint64         `json:"-"`
 	CaptureMissing bool           `json:"-"`
+	// Keep every pane in the same observation without publishing its contents.
+	observation *paneObservation
 }
 
 // AgentStatus represents the state of the monitored AI agent via Herdr or tmux.
 type AgentStatus struct {
-	Output        string           `json:"output"`
-	Waiting       bool             `json:"waiting"`
-	PromptType    string           `json:"prompt_type,omitempty"`
-	PromptText    string           `json:"prompt_text,omitempty"`
-	PromptOptions []PromptOption   `json:"prompt_options,omitempty"`
-	PaneID        string           `json:"pane_id,omitempty"`
-	AgentState    string           `json:"agent_state,omitempty"`
-	Title         string           `json:"title,omitempty"`
-	HerdrOnline   bool             `json:"herdr_online"`
-	Panes         []PaneSummary    `json:"panes,omitempty"`
-	CodexActivity bool             `json:"-"`
-	NativeSession NativeSession    `json:"-"`
-	WorkingDir    string           `json:"-"`
-	TerminalID    string           `json:"-"`
-	PromptID      string           `json:"-"`
-	PromptOutcome string           `json:"-"`
-	PromptInput   InteractionInput `json:"-"`
-	NativeRequest bool             `json:"-"`
-	StateSeq      uint64           `json:"-"`
+	Output           string           `json:"output"`
+	Waiting          bool             `json:"waiting"`
+	PromptType       string           `json:"prompt_type,omitempty"`
+	PromptText       string           `json:"prompt_text,omitempty"`
+	PromptOptions    []PromptOption   `json:"prompt_options,omitempty"`
+	PaneID           string           `json:"pane_id,omitempty"`
+	AgentState       string           `json:"agent_state,omitempty"`
+	Title            string           `json:"title,omitempty"`
+	HerdrOnline      bool             `json:"herdr_online"`
+	Panes            []PaneSummary    `json:"panes,omitempty"`
+	CodexActivity    bool             `json:"-"`
+	NativeSession    NativeSession    `json:"-"`
+	WorkingDir       string           `json:"-"`
+	TerminalID       string           `json:"-"`
+	PromptID         string           `json:"-"`
+	PromptOutcome    string           `json:"-"`
+	PromptInput      InteractionInput `json:"-"`
+	NativeRequest    bool             `json:"-"`
+	NativeRequestIDs []string         `json:"-"`
+	StateSeq         uint64           `json:"-"`
 }
 
 type paneMeta struct {
@@ -71,6 +74,7 @@ type paneMeta struct {
 	serverPID     string
 	blocked       bool
 	nativeSession NativeSession
+	terminalID    string
 }
 
 // ErrMultilineUnsupported indicates that a pane cannot safely submit multiline input.
@@ -778,6 +782,7 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 	// 2. Query native `herdr agent list` for direct agent telemetry (agy, claude, etc.)
 	panes := make([]PaneSummary, 0)
 	metaMap := make(map[string]paneMeta)
+	terminalIDs := make(map[string]string)
 	nativeSessions := make(map[string]NativeSession)
 	paneDirectories := make(map[string]string)
 
@@ -802,6 +807,7 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 					StateSeq:      a.StateSeq,
 				})
 				metaMap[a.PaneID] = paneMeta{isAgent: true, backend: "herdr", agent: a.Agent}
+				terminalIDs[a.PaneID] = a.TerminalID
 				nativeSessions[a.PaneID] = sessionForAgent(a.NativeSession, a.Agent)
 				paneDirectories[a.PaneID] = a.Directory
 				if a.Directory == "" {
@@ -822,8 +828,17 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 					paneDirectories[p.PaneID] = p.Directory
 				}
 				if meta, exists := metaMap[p.PaneID]; exists {
-					if nativeSessions[p.PaneID].Value == "" {
-						nativeSessions[p.PaneID] = sessionForAgent(p.NativeSession, meta.agent)
+					// The inventories are separate reads. Never combine identities
+					// across a terminal replacement or a conversation switch.
+					agentRef := nativeSessions[p.PaneID]
+					paneRef := sessionForAgent(p.NativeSession, meta.agent)
+					if (p.TerminalID != "" && terminalIDs[p.PaneID] != "" && p.TerminalID != terminalIDs[p.PaneID]) ||
+						(p.Agent != "" && !strings.EqualFold(meta.agent, p.Agent)) ||
+						(agentRef.Value != "" && paneRef.Value != "" && agentRef != paneRef) {
+						return AgentStatus{}, nil, errors.New("pane identity changed during observation")
+					}
+					if agentRef.Value == "" {
+						nativeSessions[p.PaneID] = paneRef
 					}
 					continue
 				}
@@ -860,38 +875,30 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 	}
 
 	// 3. Read and analyze all panes so prompts/questions on unfocused panes are always detected and notified
-	outputs := make(map[string]string, len(panes))
+	outputs := readPaneBatch(bin, panes, readPane)
 	waitingStatuses := make([]AgentStatus, 0)
 	for i := range panes {
-		pOut := readPane(bin, panes[i].PaneID)
+		pOut := outputs[i]
 		if strings.TrimSpace(pOut) == "" {
 			panes[i].CaptureMissing = true
 			pOut = "Terminal active (waiting for agent activity in pane " + panes[i].PaneID + ")"
 		}
-		outputs[panes[i].PaneID] = pOut
 		isWait, pType, pText, pOpts := observeTerminalPrompt(pOut, panes[i].Agent, panes[i].AgentState, "herdr", panes[i].StateSeq, panes[i].Waiting)
 		panes[i].Waiting = isWait
 		meta := metaMap[panes[i].PaneID]
 		meta.blocked = isWait
+		meta.terminalID = panes[i].TerminalID
 		metaMap[panes[i].PaneID] = meta
 		panes[i].PromptType = pType
 		panes[i].PromptText = pText
 		panes[i].PromptOptions = pOpts
+		id := panes[i].PaneID
+		if nativeSessions[id].Value == "" && strings.EqualFold(panes[i].Agent, "vibe") {
+			nativeSessions[id] = vibeSession(panes[i].TerminalID)
+		}
+		panes[i].observation = &paneObservation{pOut, paneDirectories[id], nativeSessions[id]}
 		if isWait {
-			waitingStatuses = append(waitingStatuses, AgentStatus{
-				Output:        pOut,
-				Waiting:       true,
-				PromptType:    pType,
-				PromptText:    pText,
-				PromptOptions: pOpts,
-				PaneID:        panes[i].PaneID,
-				AgentState:    panes[i].AgentState,
-				Title:         panes[i].Title,
-				HerdrOnline:   true,
-				TerminalID:    panes[i].TerminalID,
-				StateSeq:      panes[i].StateSeq,
-				NativeSession: nativeSessions[panes[i].PaneID],
-			})
+			waitingStatuses = append(waitingStatuses, panes[i].status())
 		}
 	}
 
@@ -924,41 +931,19 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 
 	selected := panes[selectedIdx]
 	selectedMeta := metaMap[selected.PaneID]
-	native := nativeSessions[selected.PaneID]
-	if native.Value == "" && strings.EqualFold(selected.Agent, "vibe") {
-		native = vibeSession(selected.TerminalID)
-	}
-
 	activePaneMu.Lock()
 	lastActivePane = selected.PaneID
 	lastActiveIsAgent = selectedMeta.isAgent
 	activeBackend = "herdr"
 	for k, v := range metaMap {
 		v.nativeSession = nativeSessions[k]
-		if k == selected.PaneID {
-			v.nativeSession = native
-		}
 		knownPanes[k] = v
 	}
 	activePaneMu.Unlock()
 
-	return AgentStatus{
-		Output:        outputs[selected.PaneID],
-		Waiting:       selected.Waiting,
-		PromptType:    selected.PromptType,
-		PromptText:    selected.PromptText,
-		PromptOptions: selected.PromptOptions,
-		PaneID:        selected.PaneID,
-		AgentState:    selected.AgentState,
-		Title:         selected.Title,
-		HerdrOnline:   true,
-		Panes:         panes,
-		CodexActivity: strings.EqualFold(selected.Agent, "codex"),
-		NativeSession: native,
-		WorkingDir:    paneDirectories[selected.PaneID],
-		TerminalID:    selected.TerminalID,
-		StateSeq:      selected.StateSeq,
-	}, waitingStatuses, nil
+	status := selected.status()
+	status.Panes = panes
+	return status, waitingStatuses, nil
 }
 
 // SendAction dispatches an action (approve, reject, enter, or text input) to the currently active pane.
@@ -1049,7 +1034,7 @@ func SendMessageToPane(paneID, message string) error {
 	if meta.backend == "herdr" && meta.isAgent {
 		bin := FindHerdrBinary()
 		if strings.EqualFold(meta.agent, "codex") {
-			return sendCodexMessage(bin, paneID, message, meta.nativeSession)
+			return sendCodexMessage(bin, paneID, message, meta)
 		}
 		return sendHerdrAgentMessage(bin, paneID, message, meta.agent)
 	}

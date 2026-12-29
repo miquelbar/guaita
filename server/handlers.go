@@ -184,6 +184,7 @@ type Server struct {
 	interactionSender func(string, string, string, bool, herdr.AgentStatus) error
 	activityReader    herdr.ActivityReader
 	promptMu          sync.Mutex
+	dashboard         dashboardObservation
 	prompts           map[string]observedPrompt
 	telegramActionMu  sync.Mutex
 	requests          *request.Store
@@ -866,6 +867,7 @@ func (s *Server) HandleIndex(w http.ResponseWriter, r *http.Request) {
 
 type wsPayload struct {
 	NativeRequest     bool                     `json:"native_request,omitempty"`
+	NativeRequestIDs  []string                 `json:"native_request_ids,omitempty"`
 	AttachmentSession string                   `json:"attachment_session,omitempty"`
 	Permissions       *herdr.PermissionControl `json:"permissions,omitempty"`
 	Files             map[string]projectFile   `json:"files,omitempty"`
@@ -877,7 +879,7 @@ type wsPayload struct {
 	QuestionID        string                   `json:"question_id,omitempty"`
 	Interaction       *interactionSnapshot     `json:"interaction,omitempty"`
 	CodexActivity     bool                     `json:"codex_activity,omitempty"`
-	Conversation      string                   `json:"conversation_capture,omitempty"`
+	Captured          []herdr.ActivityMessage  `json:"captured,omitempty"`
 	Activity          *herdr.ActivitySnapshot  `json:"activity,omitempty"`
 	PaneID            string                   `json:"pane_id,omitempty"`
 	SelectedPane      string                   `json:"selected_pane,omitempty"`
@@ -1216,7 +1218,8 @@ func (s *Server) HandleStatus(w http.ResponseWriter, r *http.Request) {
 	if !s.checkRemoteAuth(w, r) {
 		return
 	}
-	status, _, preferred, _ := s.pollPane(s.preferredPane(r))
+	preferred := s.preferredPane(r)
+	status := s.dashboardStatus(preferred)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(s.sessionSnapshot(status, preferred))
 }
@@ -1229,12 +1232,21 @@ func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsP
 		status.PromptOptions = nil
 	}
 	activity, capture := s.activitySnapshot(status, herdr.ReadConversationCapture)
+	var captured []herdr.ActivityMessage
+	if status.CodexActivity && (activity == nil || activity.Messages == nil) {
+		projection := activity
+		if projection == nil {
+			projection = &herdr.ActivitySnapshot{}
+		}
+		captured = projection.ProjectCapture(status.Output, capture)
+	}
 	var questionID string
 	if interaction != nil && interaction.Input != herdr.InteractionReview {
 		questionID = interaction.ID
 	}
 	return wsPayload{
 		NativeRequest:     status.NativeRequest,
+		NativeRequestIDs:  status.NativeRequestIDs,
 		AttachmentSession: herdr.ActivitySessionID(status),
 		Permissions:       herdr.SessionPermissions(status),
 		Files:             projectFiles(status.WorkingDir, activity),
@@ -1246,7 +1258,7 @@ func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsP
 		QuestionID:        questionID,
 		Interaction:       interaction,
 		CodexActivity:     status.CodexActivity,
-		Conversation:      capture,
+		Captured:          captured,
 		Activity:          activity,
 		PaneID:            status.PaneID,
 		SelectedPane:      preferred,
@@ -1369,7 +1381,8 @@ func (s *Server) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	var lastPairingURL string
 	writeStatus := func() error {
-		status, _, preferred, _ := s.pollPane(s.preferredPane(r))
+		preferred := s.preferredPane(r)
+		status := s.dashboardStatus(preferred)
 		payload := s.sessionSnapshot(status, preferred)
 		if isLocal {
 			payload.Clients = s.hub.ListClients()

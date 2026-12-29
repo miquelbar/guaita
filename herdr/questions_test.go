@@ -365,3 +365,19 @@ func TestFreeTextAndCollapsedQuestionVariants(t *testing.T) {
 		}
 	}
 }
+
+func TestQuestionRejectsThreadSwitchWithIdenticalSequence(t *testing.T) {
+	old := execCommand
+	t.Cleanup(func() { execCommand = old })
+	execCommand = func(_ string, args ...string) *exec.Cmd {
+		return exec.Command("printf", "%s", `{"result":{"agent":{"agent":"codex","terminal_id":"terminal","state_change_seq":7,"agent_session":{"kind":"id","value":"current"}}}}`)
+	}
+	status := AgentStatus{PaneID: "pane", TerminalID: "terminal", StateSeq: 7, NativeSession: NativeSession{Agent: "codex", Kind: "id", Value: "previous"}}
+	if MatchesPromptVersion(status) {
+		t.Fatal("accepted different thread")
+	}
+	status.NativeSession.Value = "current"
+	if !MatchesPromptVersion(status) {
+		t.Fatal("rejected matching thread")
+	}
+}

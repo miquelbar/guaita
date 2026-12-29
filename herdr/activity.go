@@ -47,11 +47,12 @@ type ActivityMessage struct {
 // ActivitySnapshot is a bounded window for one session. A nil Messages value means
 // the native source is unavailable. An empty, non-nil window is a valid transcript.
 type ActivitySnapshot struct {
-	Session       string             `json:"session"`
-	Terminal      string             `json:"terminal,omitempty"`
-	Messages      *[]ActivityMessage `json:"messages,omitempty"`
-	MatchedText   map[string]string  `json:"matched_text,omitempty"`
-	CapturedTimes map[string]string  `json:"captured_times,omitempty"`
+	Session  string             `json:"session"`
+	Terminal string             `json:"terminal,omitempty"`
+	Messages *[]ActivityMessage `json:"messages,omitempty"`
+
+	MatchedText   map[string]string `json:"-"`
+	CapturedTimes map[string]string `json:"-"`
 }
 
 const (

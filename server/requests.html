@@ -36,6 +36,8 @@
     const feedback = document.getElementById('feedback');
     const list = document.getElementById('requests');
     const cards = new Map();
+    const selected = new Set(location.hash.slice(1).split(',').filter(Boolean));
+    window.addEventListener('hashchange', () => location.reload());
     const messages = {
         pending: '', disconnected: 'Disconnected from agent. Waiting to reconnect.',
         submitting: 'Waiting for the agent to confirm…', unconfirmed: 'Delivery could not be confirmed.'
@@ -155,7 +157,8 @@
     }
 
     function render(data) {
-        const active = new Set(data.requests.map(request => request.id));
+        const visible = selected.size ? data.requests.filter(item => selected.has(encodeURIComponent(item.id))) : data.requests;
+        const active = new Set(visible.map(request => request.id));
         for (const [id, card] of cards) {
             if (!active.has(id)) {
                 if (card.request.state === 'submitting') feedback.textContent = 'Request closed. Check the conversation for the result.';
@@ -163,7 +166,7 @@
                 cards.delete(id);
             }
         }
-        for (const request of data.requests) {
+        for (const request of visible) {
             let card = cards.get(request.id);
             if (!card) {
                 card = createCard(request);
@@ -176,7 +179,7 @@
         }
         const offline = Object.entries(data.sources).filter(([, online]) => !online).map(([name]) => name);
         sourceStatus.textContent = offline.length ? 'Reconnecting to ' + offline.join(', ') + '…' :
-            (cards.size ? cards.size + (cards.size === 1 ? ' pending request' : ' pending requests') : 'No pending requests.');
+            (cards.size ? cards.size + (cards.size === 1 ? ' pending request' : ' pending requests') : selected.size ? 'This request is no longer available.' : 'No pending requests.');
     }
 
     async function watch() {

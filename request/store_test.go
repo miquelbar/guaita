@@ -87,6 +87,9 @@ func TestReconnectDoesNotReopenDispatchedReply(t *testing.T) {
 	for range 2 {
 		store.SetOnline("fixture", false)
 		store.SetOnline("fixture", true)
+		// Lose the connection before the first replay.
+		store.SetOnline("fixture", false)
+		store.SetOnline("fixture", true)
 		store.Open(q, send)
 		state, _ := store.Watch()
 		if len(state.Requests) != 1 || state.Requests[0].State != "unconfirmed" {

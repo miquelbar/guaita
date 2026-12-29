@@ -336,19 +336,21 @@ func SendQuestionReply(paneID, expectedID, reply string) error {
 
 // MatchesPromptVersion checks Herdr's authoritative lifecycle marker when available.
 func MatchesPromptVersion(observed AgentStatus) bool {
-	if observed.StateSeq == 0 {
+	if observed.StateSeq == 0 && observed.NativeSession.Value == "" {
 		return true
 	}
 	current, ok := readPromptVersion(FindHerdrBinary(), observed.PaneID)
-	return ok && current.TerminalID == observed.TerminalID && current.StateSeq == observed.StateSeq
+	return ok && current.TerminalID == observed.TerminalID && current.StateSeq == observed.StateSeq && current.NativeSession == observed.NativeSession
 }
 
 func readPromptVersion(binary, paneID string) (AgentStatus, bool) {
 	var response struct {
 		Result struct {
 			Agent struct {
-				TerminalID string `json:"terminal_id"`
-				StateSeq   uint64 `json:"state_change_seq"`
+				Agent         string        `json:"agent"`
+				NativeSession NativeSession `json:"agent_session"`
+				TerminalID    string        `json:"terminal_id"`
+				StateSeq      uint64        `json:"state_change_seq"`
 			} `json:"agent"`
 		} `json:"result"`
 	}
@@ -357,10 +359,10 @@ func readPromptVersion(binary, paneID string) (AgentStatus, bool) {
 		return AgentStatus{}, false
 	}
 	agent := response.Result.Agent
-	if agent.StateSeq == 0 || agent.TerminalID == "" {
+	if agent.TerminalID == "" || (agent.StateSeq == 0 && agent.NativeSession.Value == "") {
 		return AgentStatus{}, false
 	}
-	return AgentStatus{TerminalID: agent.TerminalID, StateSeq: agent.StateSeq}, true
+	return AgentStatus{TerminalID: agent.TerminalID, StateSeq: agent.StateSeq, NativeSession: sessionForAgent(agent.NativeSession, agent.Agent)}, true
 }
 
 // SendObservedQuestion validates the form and its backend lifecycle before writing input.

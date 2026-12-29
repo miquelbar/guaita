@@ -101,7 +101,10 @@ func (s *Store) SetOnline(source string, online bool) {
 	if online {
 		// A lost connection after a write is not evidence that the reply
 		// failed. Retain claims across the source's inventory replay.
-		claims := make(map[string]bool)
+		claims := s.uncertain[source]
+		if claims == nil {
+			claims = make(map[string]bool)
+		}
 		for id, item := range s.entries {
 			if item.request.Source == source {
 				if item.request.State != "pending" {

@@ -33,6 +33,26 @@ func codexToolOutput(line string) bool {
 // also appears near the end of the reported transcript. A terminal without a
 // visible assistant message provides no evidence about the transcript.
 func CodexActivityAgrees(messages []ActivityMessage, capture string) (agrees, observed bool) {
+	// A familiar assistant answer cannot validate a different user turn.
+	// Ignore the unsent composer and menus before checking the newest user.
+	rows := captureRows(capture, false)
+	for _, row := range slices.Backward(rows) {
+		if row.hint != "user" || strings.HasPrefix(row.text, "[Pasted Content ") {
+			continue
+		}
+		visible := codexActivityText(row.text)
+		for _, message := range slices.Backward(messages) {
+			if message.Role != "user" {
+				continue
+			}
+			native := codexActivityText(message.Text)
+			if visible != native && !strings.HasPrefix(native, visible+" ") {
+				return false, true
+			}
+			break
+		}
+		break
+	}
 	lines := strings.Split(withoutCodexSidebar(capture), "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		bullet := codexScreenBullet.FindStringSubmatch(lines[i])
