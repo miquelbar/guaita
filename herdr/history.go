@@ -178,7 +178,7 @@ func historyBoundary(messages []ActivityMessage, output string) (int, bool) {
 						prompt := codexActivityText(messages[j-2].Text)
 						answer := codexActivityText(messages[j-1].Text)
 						if len(prompt) >= 24 && len(answer) >= 24 && prompt != answer &&
-							codexActivityText(rows[i-2].text) == prompt && historyReply(answer, rows[i-1].text) {
+							codexActivityText(rows[i-2].text) == prompt && historyReply(messages[j-1].Text, rows[i-1].text) {
 							return j - 2, true
 						}
 					}
@@ -214,11 +214,8 @@ func historyBoundary(messages []ActivityMessage, output string) (int, bool) {
 			if messages[j].Role != "agent" {
 				continue
 			}
-			expected := codexActivityText(messages[j].Text)
-			if !strings.HasPrefix(expected, line) {
-				continue
-			}
-			if historyReply(expected, row.text) {
+			if historyReply(messages[j].Text, row.text) {
+				expected := codexActivityText(replyBody(row.text))
 				matched = j
 				if len(expected) >= 24 {
 					evidence[expected] = true
@@ -262,13 +259,19 @@ func replyBody(body string) string {
 	return body
 }
 
-func historyReply(expected, body string) bool {
+func historyReply(original, body string) bool {
 	visible := codexActivityText(replyBody(body))
+	expected := codexActivityText(original)
 	if visible == expected {
 		return true
 	}
+	// Hidden link targets and fence labels cannot supply evidence.
+	if len(visible) >= 24 && strings.ContainsAny(original, "-*[`") && visible == terminalMarkdown(original) {
+		return true
+	}
 	// Tables use borders instead of Markdown separators in the terminal.
-	if !strings.Contains(expected, "|") || !strings.ContainsAny(visible, "━─│") {
+	first, _, _ := strings.Cut(body, "\n")
+	if !strings.HasPrefix(expected, codexActivityText(first)) || !strings.Contains(expected, "|") || !strings.ContainsAny(visible, "━─│") {
 		return false
 	}
 	return tableContents(expected) == tableContents(visible)
@@ -289,12 +292,48 @@ func tableContents(text string) string {
 	return strings.Join(parts, " ")
 }
 
-// Match independent lines in order across Markdown layout and wrapping.
-// Never use individual words or a repeated line as a second observation.
+var (
+	historyFence    = regexp.MustCompile(`^\x60{3,}[a-zA-Z0-9_+#.-]*$`)
+	historyFileLink = regexp.MustCompile(`\[([^\]\n]+)\]\([^():\s]+\)`)
+)
+
+// Project only the transcript for comparison. Keep the actual message, code
+// and link targets intact for the reader. A visible change in the conclusion
+// must still invalidate the entire match.
+func terminalMarkdown(original string) string {
+	var out strings.Builder
+	var fence string
+	for line := range strings.SplitSeq(original, "\n") {
+		line = strings.TrimSpace(line)
+		if fence != "" {
+			if line == fence {
+				fence = ""
+				continue
+			}
+		} else if historyFence.MatchString(line) {
+			fence = line[:len(line)-len(strings.TrimLeft(line, "`"))]
+			continue
+		} else {
+			if strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ") {
+				line = "• " + line[2:]
+			}
+			line = historyFileLink.ReplaceAllString(line, "$1")
+		}
+		out.WriteString(line)
+		out.WriteByte('\n')
+	}
+	return codexActivityText(out.String())
+}
+
 func historyParagraphs(original, body string) bool {
 	body = replyBody(body)
 	visible := codexActivityText(body)
-	return strings.HasSuffix(codexActivityText(original), visible) && historyLines(original, body)
+	raw := codexActivityText(original)
+	if strings.HasSuffix(raw, visible) {
+		return historyLines(raw, body)
+	}
+	rendered := terminalMarkdown(original)
+	return strings.HasSuffix(rendered, visible) && historyLines(rendered, body)
 }
 
 func historyLines(original, body string) bool {

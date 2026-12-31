@@ -128,7 +128,21 @@ func captureRows(output string, logical bool) []captureRow {
 // cannot establish continuity. Never concatenate two acquisition windows.
 func captureWindow(output, capture string) []captureRow {
 	if output != "" {
-		return captureRows(output, false)
+		rows := captureRows(output, false)
+		// A pinned, abbreviated prompt can be the only marker left above
+		// an unmarked answer. Retain the visible tail as terminal text.
+		if len(rows) == 1 && rows[0].hint == "user" {
+			first, _, _ := strings.Cut(rows[0].text, "\n")
+			if strings.HasSuffix(first, "…") {
+				logical := captureRows(output, true)
+				if len(logical) == 1 {
+					if tail, ok := strings.CutPrefix(logical[0].text, first+"\n"); ok {
+						return []captureRow{{hint: "user", text: first}, {hint: "terminal", text: strings.TrimSpace(tail)}}
+					}
+				}
+			}
+		}
+		return rows
 	}
 	return captureRows(capture, true)
 }

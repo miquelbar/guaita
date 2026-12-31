@@ -173,3 +173,34 @@ func TestHistoryCompleteResponses(t *testing.T) {
 		}
 	})
 }
+
+func TestHistoryMatchesFormattedTailWithoutLosingConclusion(t *testing.T) {
+	prompt := strings.Repeat("Review the example release and report remaining work. ", 100)
+	first := "The first group of examples contains the completed checks for the current release."
+	last := "The remaining samples require a second review before the release can be approved."
+	original := "# Original heading\n" + strings.Repeat("Earlier content. ", 300) + "\n- " + first + "\n```text\n- literal code\n```\n- [Notes](docs/sample.md)\n" + last
+	tail := "• " + first + "\n- literal code\n• Notes\n" + last
+	screen := "› " + prompt[:155] + "…\n  " + strings.ReplaceAll(tail, "\n", "\n  ")
+	messages := []ActivityMessage{{Role: "user", Text: prompt}, {Role: "agent", Text: original}}
+	if n, ok := historyBoundary(messages, screen); !ok || n != 2 {
+		t.Fatal("formatted suffix did not recover the complete reply")
+	}
+	for _, bad := range []string{screen + "\n  Correction: approved.", strings.Replace(screen, "• Notes", "• Other", 1), strings.Replace(screen, "- literal", "• literal", 1), strings.Replace(screen, last, "Approved.", 1)} {
+		if _, ok := historyBoundary(messages, bad); ok {
+			t.Fatal("changed content accepted")
+		}
+	}
+	if !historyReply(original, terminalMarkdown(original)) {
+		t.Fatal("complete Markdown rendering rejected")
+	}
+	if historyReply("[OK](docs/very-long-hidden-file-name.md)", "OK") {
+		t.Fatal("hidden path supplied evidence for a short response")
+	}
+	unbound := ActivitySnapshot{}
+	for _, frame := range []string{screen, strings.Replace(screen, "…\n", "…\n\n", 1)} {
+		rows := unbound.ProjectCapture(frame+"\n\n› Unsent draft\n  GPT-6 · demo", "")
+		if len(rows) != 2 || rows[1].Role != "terminal" || rows[1].Text != tail {
+			t.Fatal("fallback dropped the visible answer or attributed it to the user")
+		}
+	}
+}
