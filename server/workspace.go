@@ -1705,9 +1705,8 @@ const workspaceScript = attachmentScript + `
         function updateTerminalPreview(data) {
             const previous = observedByPane.get(activePane) || [];
             const native = activityByPane.get(activePane)?.native;
-            const output = activePane && data.herdr_online && !native && !previous.length && !data.waiting
+            const excerpt = activePane && data.herdr_online && !native && !previous.length && !data.waiting
                 ? (data.output || '').trim() : '';
-            const excerpt = output.split('\n').slice(-24).join('\n').slice(-6000);
             terminalPreview.hidden = !excerpt;
             if (excerpt === previewText.textContent && terminalPreview.dataset.pane === activePane) return;
             terminalPreview.dataset.pane = activePane;
@@ -1854,7 +1853,7 @@ const workspaceScript = attachmentScript + `
         function render() {
             if (!visible) return;
             const record = histories.get(active);
-            const text = record ? record.older.concat(record.screen).join('\n') : 'No active terminal.';
+            const text = record ? record.history + record.older.concat(record.screen).join('\n') : 'No active terminal.';
             if (text === rendered && !needsBottom) return;
             rendered = text;
             if (needsBottom) tracker.scrollToBottom();
@@ -1893,7 +1892,7 @@ const workspaceScript = attachmentScript + `
                     loadScrollback();
                 }
             },
-            receive(pane, output, session) {
+            receive(pane, output, session, activity) {
                 pane = pane || '';
                 if (pane !== active) {
                     active = pane;
@@ -1906,6 +1905,10 @@ const workspaceScript = attachmentScript + `
                         record = { session, output: '', older: [], screen: [] };
                         histories.set(pane, record);
                     }
+                    const earlier = activity?.recovered && activity.earlier ? activity.messages.slice(0, activity.earlier) : [];
+                    record.history = earlier.length ? '── Earlier conversation ──\n\n' +
+                        earlier.map(item => (item.role === 'user' ? 'You' : 'Agent') + '\n' + item.text).join('\n\n') +
+                        '\n\n── Live terminal ──\n' : '';
                     if (output !== record.output) {
                         const next = terminalLines(output);
                         if (next.length) {

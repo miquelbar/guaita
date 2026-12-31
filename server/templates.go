@@ -640,7 +640,7 @@ const mobileTemplate = `<!DOCTYPE html>
 
     function renderSnapshot(data, usingFallback) {
         workspace.update(data);
-        terminal.receive(data.pane_id, data.output, data.attachment_session);
+        terminal.receive(data.pane_id, data.output, data.attachment_session, data.activity);
         const newPrompt = data.waiting && !wasWaiting;
         wasWaiting = Boolean(data.waiting);
         updateMobileStateUI(data, usingFallback);
@@ -1687,7 +1687,7 @@ const adminTemplate = `<!DOCTYPE html>
                 const data = JSON.parse(event.data);
                 updateAdminStateUI(data);
                 workspace.update(data);
-                terminal.receive(data.pane_id, data.output, data.attachment_session);
+                terminal.receive(data.pane_id, data.output, data.attachment_session, data.activity);
                 activity.updateQuestion(data);
                 adminChatTracker.update(() => activity.receive(data));
 

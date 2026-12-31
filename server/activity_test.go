@@ -168,3 +168,43 @@ func TestUnboundTerminalDoesNotCarryHistoryAcrossMatchingTurns(t *testing.T) {
 		t.Fatalf("history from a different terminal was reused:\n%s", got)
 	}
 }
+
+func TestScopedHistoryRestoresAbbreviatedUserText(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	base := filepath.Join(home, "sessions", "2026", "01", "01")
+	if err := os.MkdirAll(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("All original paragraphs must survive.\n", 270)
+	reply := "The final report has been generated."
+	var data strings.Builder
+	for i, m := range []struct{ role, text string }{{"user", "Previous question"}, {"agent", "Previous reply"}, {"user", long}, {"agent", reply}} {
+		fmt.Fprintf(&data, `{"timestamp":"2026-01-01T10:00:0%dZ","type":"event_msg","payload":{"type":"%s_message","message":%q}}`+"\n", i, m.role, m.text)
+	}
+	if err := os.WriteFile(filepath.Join(base, "rollout-demo-approved.jsonl"), []byte(data.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	status := herdr.AgentStatus{PaneID: "one", TerminalID: "original", CodexActivity: true, Output: "› " + long[:35] + "…\n\n• " + reply}
+	key := herdr.ActivitySessionID(status)
+	srv := New(Config{HistoryLinks: map[string]string{key: "approved"}})
+	snapshot := srv.sessionSnapshot(status, "")
+	if snapshot.Activity == nil || !snapshot.Activity.Recovered || snapshot.Activity.Earlier != 3 || snapshot.Activity.Messages == nil || snapshot.Activity.Session != key || snapshot.AttachmentSession != key || len(snapshot.Captured) != 0 || len(snapshot.Files) != 0 {
+		t.Fatal("incorrect history scope")
+	}
+	ms := *snapshot.Activity.Messages
+	if len(ms) != 4 || ms[2].Role != "user" || ms[2].Text != long || ms[3].Role != "agent" {
+		t.Fatal("lost original text or role")
+	}
+	for _, frame := range []string{"› " + long[:35] + "…", "› Another prompt\n• " + reply, "• Unrelated answer", ""} {
+		status.Output = frame
+		if got := srv.historyReader.RecoverHistory(status, srv.cfg.HistoryLinks); got != nil {
+			t.Fatal("unconfirmed frame inherited history")
+		}
+	}
+	status.Output = "• " + reply
+	status.TerminalID = "other"
+	if got := srv.historyReader.RecoverHistory(status, srv.cfg.HistoryLinks); got != nil {
+		t.Fatal("reused pane inherited history")
+	}
+}

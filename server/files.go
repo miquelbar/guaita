@@ -95,7 +95,7 @@ func regularProjectFile(root *os.Root, path string) os.FileInfo {
 }
 
 func projectFiles(dir string, activity *herdr.ActivitySnapshot) map[string]projectFile {
-	if activity == nil || activity.Messages == nil || activity.Session == "" || !filepath.IsAbs(dir) {
+	if activity == nil || activity.Recovered || activity.Messages == nil || activity.Session == "" || !filepath.IsAbs(dir) {
 		return nil
 	}
 	dir = filepath.Clean(dir)

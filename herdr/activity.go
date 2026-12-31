@@ -51,6 +51,8 @@ type ActivitySnapshot struct {
 	Terminal string             `json:"terminal,omitempty"`
 	Messages *[]ActivityMessage `json:"messages,omitempty"`
 
+	Recovered     bool              `json:"recovered,omitempty"`
+	Earlier       int               `json:"earlier,omitempty"`
 	MatchedText   map[string]string `json:"-"`
 	CapturedTimes map[string]string `json:"-"`
 }

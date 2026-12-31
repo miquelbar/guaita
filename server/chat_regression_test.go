@@ -124,3 +124,29 @@ assert.equal(preference(current),"");
 		t.Fatalf("%v: %s", err, out)
 	}
 }
+
+func TestTerminalSeparatesRecoveredTextAndClearsItOnFallback(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	start := strings.Index(workspaceScript, "function terminalLines(")
+	end := strings.Index(workspaceScript, "const maxVoiceMinutes")
+	script := workspaceScript[start:end] + `
+const assert=require('node:assert/strict');
+const view={};
+const terminal=createTerminalHistory(view,{scrollToBottom(){},update(fn){fn()}});
+const activity={recovered:true,earlier:1,messages:[{role:'user',text:'Original'},{role:'agent',text:'Current'}]};
+terminal.receive('one','• Current','session',activity);
+terminal.show(true);
+assert.match(view.textContent,/You\nOriginal[\s\S]*Live terminal[^\n]*\n• Current$/);
+assert.equal(view.textContent.split('Current').length,2);
+terminal.receive('one','• Current','session');
+assert.equal(view.textContent,'• Current');
+terminal.receive('one','Other conversation','next');
+assert.equal(view.textContent,'Other conversation');
+`
+	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+}

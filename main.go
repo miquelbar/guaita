@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"flag"
 	"fmt"
@@ -168,6 +169,13 @@ func localTLSCertificate(store *config.ProfileStore, localIP string) (tls.Certif
 }
 
 func main() {
+	var historyLinks map[string]string
+	if raw := os.Getenv("GUAITA_HISTORY_LINKS"); raw != "" {
+		os.Unsetenv("GUAITA_HISTORY_LINKS")
+		if json.Unmarshal([]byte(raw), &historyLinks) != nil {
+			log.Fatal("Invalid GUAITA_HISTORY_LINKS")
+		}
+	}
 	if len(os.Args) > 1 && os.Args[1] == "request-mcp" {
 		if len(os.Args) != 4 {
 			log.Fatal("Usage: guaita request-mcp AGENT SOCKET")
@@ -366,6 +374,7 @@ func main() {
 		providers[request.OpenCode] = request.OpenCodeChat(openCodeURL, *openCodeDirectory, os.Getenv("OPENCODE_SERVER_PASSWORD"))
 	}
 	srv := server.New(server.Config{
+		HistoryLinks:    historyLinks,
 		ChatProviders:   providers,
 		Backend:         *backend,
 		Version:         version,

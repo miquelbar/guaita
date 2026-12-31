@@ -36,6 +36,7 @@ const (
 
 // Config specifies runtime parameters for the server.
 type Config struct {
+	HistoryLinks    map[string]string
 	Backend         string
 	Version         string
 	SessionToken    string
@@ -185,6 +186,7 @@ type Server struct {
 	actionPaneSender      func(string, string) error
 	interactionSender     func(string, string, string, bool, herdr.AgentStatus) error
 	activityReader        herdr.ActivityReader
+	historyReader         herdr.ActivityReader
 	promptMu              sync.Mutex
 	dashboard             dashboardObservation
 	prompts               map[string]observedPrompt
@@ -1287,6 +1289,9 @@ func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsP
 }
 
 func (s *Server) activitySnapshot(status herdr.AgentStatus, readCapture func(string) string) (*herdr.ActivitySnapshot, string) {
+	if history := s.historyReader.RecoverHistory(status, s.cfg.HistoryLinks); history != nil {
+		return history, ""
+	}
 	activity := s.activityReader.Snapshot(status)
 	if !status.CodexActivity || status.PaneID == "" {
 		return activity, ""
