@@ -169,9 +169,7 @@ func TestCodexTipPreservesReply(t *testing.T) {
 	if agrees, observed := CodexActivityAgrees(messages, capture); !agrees || !observed {
 		t.Fatal("reply above tip was not recognized")
 	}
-	if anchors := codexTimeAnchors(capture); len(anchors) != 1 || anchors[0].line != "Completed." {
-		t.Fatalf("unexpected anchors: %v", anchors)
-	}
+
 }
 
 func TestMissingTranscriptDoesNotKeepPreviousSpeech(t *testing.T) {

@@ -1,8 +1,6 @@
 package herdr
 
 import (
-	"crypto/sha256"
-	"fmt"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -122,97 +120,4 @@ func captureRows(output string, logical bool) []captureRow {
 	}
 	finish()
 	return rows[max(0, len(rows)-activityCount):]
-}
-
-// A terminal can host several threads. Scrollback and repeated text
-// cannot establish continuity. Never concatenate two acquisition windows.
-func captureWindow(output, capture string) []captureRow {
-	if output != "" {
-		rows := captureRows(output, false)
-		// A pinned, abbreviated prompt can be the only marker left above
-		// an unmarked answer. Retain the visible tail as terminal text.
-		if len(rows) == 1 && rows[0].hint == "user" {
-			first, _, _ := strings.Cut(rows[0].text, "\n")
-			if strings.HasSuffix(first, "…") {
-				logical := captureRows(output, true)
-				if len(logical) == 1 {
-					if tail, ok := strings.CutPrefix(logical[0].text, first+"\n"); ok {
-						return []captureRow{{hint: "user", text: first}, {hint: "terminal", text: strings.TrimSpace(tail)}}
-					}
-				}
-			}
-		}
-		return rows
-	}
-	return captureRows(capture, true)
-}
-
-func (s *ActivitySnapshot) ProjectCapture(output, capture string) []ActivityMessage {
-	rows := captureWindow(output, capture)
-	// Expand a paragraph only when its entire text is corroborated in
-	// this same frame. Keep the conservative parser for unattributed rows.
-	if output != "" && len(s.MatchedText) > 0 {
-		expanded := make(map[string]string)
-		for _, row := range captureRows(output, true) {
-			if row.hint != "user" {
-				continue
-			}
-			first, _, _ := strings.Cut(row.text, "\n")
-			key := "user:" + codexActivityText(first)
-			if expected := s.MatchedText[key]; expected != "" && codexActivityText(row.text) == expected {
-				expanded[key] = row.text
-			}
-		}
-		for i, row := range rows {
-			first, _, _ := strings.Cut(row.text, "\n")
-			if text := expanded[row.hint+":"+codexActivityText(first)]; text != "" {
-				rows[i].text = text
-			}
-		}
-	}
-	counts := make(map[string]int)
-	keys := make([]string, len(rows))
-	for i, row := range rows {
-		first, _, _ := strings.Cut(row.text, "\n")
-		keys[i] = row.hint + ":" + codexActivityText(first)
-		counts[keys[i]]++
-	}
-	var messages []ActivityMessage
-	for i, row := range rows {
-		key := keys[i]
-		expected := s.MatchedText[key]
-		rest := row.text
-		if expected != "" && counts[key] == 1 {
-			var normalized strings.Builder
-			for line := range strings.SplitSeq(row.text, "\n") {
-				part := codexActivityText(line)
-				if part != "" {
-					if normalized.Len() > 0 {
-						normalized.WriteByte(' ')
-					}
-					normalized.WriteString(part)
-				}
-				rest = strings.TrimPrefix(strings.TrimPrefix(rest, line), "\n")
-				if normalized.Len() >= len(expected) {
-					break
-				}
-			}
-			if normalized.String() == expected {
-				messages = append(messages, ActivityMessage{Role: row.hint, Text: strings.TrimSuffix(row.text[:len(row.text)-len(rest)], "\n"), Timestamp: s.CapturedTimes[key]})
-			} else {
-				rest = row.text
-			}
-		}
-		if text := strings.TrimSpace(rest); text != "" {
-			messages = append(messages, ActivityMessage{Role: "terminal", Text: text})
-		}
-	}
-	occurrences := make(map[[32]byte]int)
-	for i := len(messages) - 1; i >= 0; i-- {
-		m := &messages[i]
-		hash := sha256.Sum256([]byte(strings.Join([]string{s.Session, m.Role, m.Text, m.Timestamp}, "\x00")))
-		occurrences[hash]++
-		m.ID = fmt.Sprintf("capture-%x-%d", hash[:16], occurrences[hash])
-	}
-	return limitActivity(messages)
 }

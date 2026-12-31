@@ -9,9 +9,14 @@ type ChatProvider interface {
 	Link(context.Context, string, *Store) (Conversation, error)
 }
 
-type Conversation interface {
+// Transcript can be read independently of a terminal or a delivery channel.
+type Transcript interface {
 	Metadata() ThreadInfo
 	Page(context.Context, string) (ChatPage, error)
+}
+
+type Conversation interface {
+	Transcript
 	Send(ctx context.Context, revision, nonce, text, model string) (receipt string, err error)
 	Events() <-chan struct{}
 	Done() <-chan struct{}
@@ -26,6 +31,7 @@ type ThreadInfo struct {
 	Features []string `json:"features,omitempty"`
 }
 type ChatRow struct {
+	Timestamp     string `json:"timestamp,omitempty"`
 	QuestionState string `json:"question_state,omitempty"`
 	QuestionCount int    `json:"question_count,omitempty"`
 	AnsweredCount int    `json:"answered_count,omitempty"`

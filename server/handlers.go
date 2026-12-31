@@ -187,6 +187,7 @@ type Server struct {
 	interactionSender     func(string, string, string, bool, herdr.AgentStatus) error
 	activityReader        herdr.ActivityReader
 	historyReader         herdr.HistoryReader
+	archives              transcriptRegistry
 	promptMu              sync.Mutex
 	dashboard             dashboardObservation
 	prompts               map[string]observedPrompt
@@ -905,7 +906,7 @@ type wsPayload struct {
 	QuestionID        string                   `json:"question_id,omitempty"`
 	Interaction       *interactionSnapshot     `json:"interaction,omitempty"`
 	CodexActivity     bool                     `json:"codex_activity,omitempty"`
-	Captured          []herdr.ActivityMessage  `json:"captured,omitempty"`
+	Archive           *transcriptView          `json:"archive,omitempty"`
 	Activity          *herdr.ActivitySnapshot  `json:"activity,omitempty"`
 	PaneID            string                   `json:"pane_id,omitempty"`
 	SelectedPane      string                   `json:"selected_pane,omitempty"`
@@ -1313,15 +1314,8 @@ func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsP
 		status.PromptType = herdr.PromptTerminalReview
 		status.PromptOptions = nil
 	}
-	activity, capture := s.activitySnapshot(status, herdr.ReadConversationCapture)
-	var captured []herdr.ActivityMessage
-	if status.CodexActivity && (activity == nil || activity.Messages == nil) {
-		projection := activity
-		if projection == nil {
-			projection = &herdr.ActivitySnapshot{}
-		}
-		captured = projection.ProjectCapture(status.Output, capture)
-	}
+	activity := s.activitySnapshot(status)
+	archive := s.archiveView(status, activity)
 	var questionID string
 	if interaction != nil && interaction.Input != herdr.InteractionReview {
 		questionID = interaction.ID
@@ -1343,7 +1337,7 @@ func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsP
 		QuestionID:        questionID,
 		Interaction:       interaction,
 		CodexActivity:     status.CodexActivity,
-		Captured:          captured,
+		Archive:           archive,
 		Activity:          activity,
 		PaneID:            status.PaneID,
 		SelectedPane:      preferred,
@@ -1354,39 +1348,21 @@ func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsP
 	}
 }
 
-func (s *Server) activitySnapshot(status herdr.AgentStatus, readCapture func(string) string) (*herdr.ActivitySnapshot, string) {
+func (s *Server) activitySnapshot(status herdr.AgentStatus) *herdr.ActivitySnapshot {
 	if history := s.historyReader.RecoverHistory(status, s.cfg.HistoryLinks); history != nil {
-		return history, ""
+		return history
 	}
 	activity := s.activityReader.Snapshot(status)
-	if !status.CodexActivity || status.PaneID == "" {
-		return activity, ""
-	}
-	var capture string
-	if activity == nil || activity.Messages == nil {
-		capture = readCapture(status.PaneID)
-	} else {
+	if status.CodexActivity && activity != nil && activity.Messages != nil {
+		// An integration can lag behind a thread switch. A conflict can
+		// quarantine a reference, never supply replacement chat content.
 		agrees, observed := herdr.CodexActivityAgrees(*activity.Messages, status.Output)
-		if !agrees {
-			capture = readCapture(status.PaneID)
-			if !observed {
-				agrees, observed = herdr.CodexActivityAgrees(*activity.Messages, capture)
-			}
+		if !s.activityReader.KeepCodexTranscript(activity.Session, agrees, observed) {
+			status.NativeSession = herdr.NativeSession{}
+			return s.activityReader.Snapshot(status)
 		}
-		if s.activityReader.KeepCodexTranscript(activity.Session, agrees, observed) {
-			return activity, ""
-		}
-		// The still-reported thread is out of sync. Key the fallback to the current terminal.
-		status.NativeSession = herdr.NativeSession{}
-		activity = s.activityReader.Snapshot(status)
 	}
-	if strings.TrimSpace(capture) == "" {
-		s.activityReader.AddCodexCaptureTimes(activity, status.WorkingDir, status.Output)
-		return activity, ""
-	}
-	// History may corroborate visible rows, but never extends the current frame.
-	s.activityReader.AddCodexCaptureTimes(activity, status.WorkingDir, capture)
-	return activity, capture
+	return activity
 }
 
 // HandleActivityImage serves an attachment already returned by an activity snapshot.

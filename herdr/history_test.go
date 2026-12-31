@@ -50,14 +50,6 @@ func TestHistoryContinuity(t *testing.T) {
 			}
 		})
 	}
-	t.Run("multiline", func(t *testing.T) {
-		text := "First paragraph.\n\nSecond paragraph."
-		snapshot := ActivitySnapshot{MatchedText: map[string]string{"user:First paragraph.": codexActivityText(text)}}
-		got := snapshot.ProjectCapture("› First paragraph.\n\n  Second paragraph.\n\n• Ready.", "")
-		if len(got) == 0 || got[0].Role != "user" || got[0].Text != text {
-			t.Fatal("multiline prompt lost text or attribution")
-		}
-	})
 	t.Run("full window", func(t *testing.T) {
 		rows := []ActivityMessage{{ID: "long", Role: "user", Text: strings.Repeat("x", 120<<10)}}
 		for i := 0; i < 5; i++ {
@@ -196,11 +188,5 @@ func TestHistoryMatchesFormattedTailWithoutLosingConclusion(t *testing.T) {
 	if historyReply("[OK](docs/very-long-hidden-file-name.md)", "OK") {
 		t.Fatal("hidden path supplied evidence for a short response")
 	}
-	unbound := ActivitySnapshot{}
-	for _, frame := range []string{screen, strings.Replace(screen, "…\n", "…\n\n", 1)} {
-		rows := unbound.ProjectCapture(frame+"\n\n› Unsent draft\n  GPT-6 · demo", "")
-		if len(rows) != 2 || rows[1].Role != "terminal" || rows[1].Text != tail {
-			t.Fatal("fallback dropped the visible answer or attributed it to the user")
-		}
-	}
+
 }

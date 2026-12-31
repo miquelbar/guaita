@@ -108,6 +108,15 @@ func (reader *HistoryReader) read(id string) []ActivityMessage {
 	return bounded
 }
 
+// ReadThread returns a text-only window. Callers must authorize the thread
+// separately. The returned slice is shared and must remain immutable.
+func (reader *HistoryReader) ReadThread(id string) []ActivityMessage {
+	if !nativeSessionID.MatchString(id) {
+		return nil
+	}
+	return reader.read(id)
+}
+
 func (reader *HistoryReader) RecoverHistory(status AgentStatus, links map[string]string) *ActivitySnapshot {
 	if !status.CodexActivity || status.NativeSession.Value != "" || status.TerminalID == "" || status.PaneID == "" {
 		return nil

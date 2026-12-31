@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,66 +10,15 @@ import (
 	"guaita/herdr"
 )
 
-func TestUnregisteredCodexActivityAddsSourceTimesWithoutRevealingHistory(t *testing.T) {
-	home, cwd := t.TempDir(), t.TempDir()
-	t.Setenv("CODEX_HOME", home)
-	base := filepath.Join(home, "sessions", "2026", "04", "10")
-	if err := os.MkdirAll(base, 0700); err != nil {
-		t.Fatal(err)
-	}
-	const prompt = "Check that the demo report includes both totals."
-	const reply = "The generated report includes both totals."
-	const sentAt = "2026-04-10T12:00:00Z"
-	const repliedAt = "2026-04-10T12:01:00Z"
-	write := func(name, directory string, reversed bool) {
-		t.Helper()
-		promptRow := fmt.Sprintf(`{"timestamp":%q,"type":"event_msg","payload":{"type":"user_message","message":%q}}`, sentAt, prompt)
-		replyRow := fmt.Sprintf(`{"timestamp":%q,"type":"event_msg","payload":{"type":"agent_message","message":%q}}`, repliedAt, reply)
-		if reversed {
-			promptRow, replyRow = replyRow, promptRow
+func TestUnboundScreensNeverCreateMessages(t *testing.T) {
+	srv := New(Config{})
+	status := herdr.AgentStatus{PaneID: "one", TerminalID: "one", CodexActivity: true}
+	for _, frame := range []string{"› New request\n• Ready.", "• Ready.\n› Other request", "  Working (2s)", ""} {
+		status.Output = frame
+		snap := srv.sessionSnapshot(status, "")
+		if snap.Output != frame || snap.Archive != nil || snap.Activity == nil || snap.Activity.Messages != nil {
+			t.Fatal("terminal content crossed into chat")
 		}
-		content := fmt.Sprintf(`{"type":"session_meta","payload":{"cwd":%q}}`, directory) + "\n" +
-			`{"timestamp":"2026-04-10T11:00:00Z","type":"event_msg","payload":{"type":"user_message","message":"Earlier unobserved text."}}` + "\n" +
-			promptRow + "\n" + replyRow + "\n"
-		if err := os.WriteFile(filepath.Join(base, name), []byte(content), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write("rollout-fixture-one.jsonl", cwd, false)
-	write("rollout-fixture-two.jsonl", t.TempDir(), false)
-	write("rollout-fixture-three.jsonl", cwd, true)
-	status := herdr.AgentStatus{PaneID: "fixture-pane", TerminalID: "fixture-terminal", CodexActivity: true, WorkingDir: cwd}
-	capture := func(string) string {
-		return "› " + prompt + "\n\n• The generated **report** includes both totals.\n\n› Unsent draft\n  GPT-6.2 · main"
-	}
-	snapshot, _ := New(Config{}).activitySnapshot(status, capture)
-	if snapshot == nil || snapshot.Messages != nil || len(snapshot.CapturedTimes) != 2 ||
-		snapshot.CapturedTimes["user:"+prompt] != sentAt || snapshot.CapturedTimes["agent:"+reply] != repliedAt {
-		t.Fatalf("unexpected capture timestamps: %+v", snapshot)
-	}
-	if snapshot.MatchedText["user:"+prompt] != prompt || snapshot.MatchedText["agent:"+reply] != reply {
-		t.Fatal("complete visible messages were not corroborated")
-	}
-	body, err := json.Marshal(snapshot)
-	if err != nil || strings.Contains(string(body), cwd) || strings.Contains(string(body), "Earlier unobserved text.") {
-		t.Fatalf("captured timestamps exposed unrelated history: %s (%v)", body, err)
-	}
-
-	partial := func(string) string {
-		return "› " + prompt + "\n\n• The generated report includes"
-	}
-	clipped, _ := New(Config{}).activitySnapshot(status, partial)
-	if len(clipped.MatchedText) != 1 || clipped.MatchedText["user:"+prompt] != prompt {
-		t.Fatal("a partial first line was treated as a complete reply")
-	}
-	raw, err := json.Marshal(clipped)
-	if err != nil || strings.Contains(string(raw), reply) {
-		t.Fatal("a partial line exposed hidden transcript content")
-	}
-	write("rollout-fixture-ambiguous.jsonl", cwd, false)
-	snapshot, _ = New(Config{}).activitySnapshot(status, capture)
-	if len(snapshot.CapturedTimes) != 0 || len(snapshot.MatchedText) != 0 {
-		t.Fatalf("ambiguous sources should not supply timestamps: %+v", snapshot.CapturedTimes)
 	}
 }
 
@@ -100,72 +48,30 @@ func TestCodexActivityFallsBackWhileSessionReferenceIsStale(t *testing.T) {
 	status := herdr.AgentStatus{PaneID: "fixture-pane", TerminalID: "fixture-terminal", CodexActivity: true,
 		NativeSession: herdr.NativeSession{Agent: "codex", Kind: "id", Value: "previous-thread"}}
 	status.Output = "• I checked the example configuration.\n  The previous test failed.\n\n• Ran the fixture checks\n  └ Done."
-	got, capture := srv.activitySnapshot(status, func(string) string {
-		t.Fatal("matching live output should not require a separate capture")
-		return ""
-	})
-	if got == nil || got.Messages == nil || (*got.Messages)[0].Text != oldText || capture != "" {
+	got := srv.activitySnapshot(status)
+	if got == nil || got.Messages == nil || (*got.Messages)[0].Text != oldText {
 		t.Fatalf("the matching native conversation was not used: %+v", got)
 	}
 
 	status.Output = currentScreen
-	readCurrent := func(pane string) string {
-		if pane != status.PaneID {
-			t.Fatalf("read a different pane %q", pane)
-		}
-		return currentScreen
-	}
-	fallback, capture := srv.activitySnapshot(status, readCurrent)
+	fallback := srv.activitySnapshot(status)
 	if fallback == nil || fallback.Messages != nil || fallback.Session == got.Session ||
-		fallback.Terminal != got.Terminal || !strings.Contains(capture, "The new test passed.") {
+		fallback.Terminal != got.Terminal {
 		t.Fatalf("a stale reference hid the new conversation: %+v", fallback)
 	}
 
 	status.Output = "  Working (2s)"
-	fromHistory, capture := srv.activitySnapshot(status, readCurrent)
-	if fromHistory == nil || fromHistory.Session != fallback.Session || capture != currentScreen {
-		t.Fatalf("recent terminal history did not recover the new conversation: %+v", fromHistory)
-	}
-	unavailable, capture := srv.activitySnapshot(status, func(string) string { return "" })
-	if unavailable == nil || unavailable.Session != fallback.Session || unavailable.Messages != nil || capture != "" {
+	unavailable := srv.activitySnapshot(status)
+	if unavailable == nil || unavailable.Session != fallback.Session || unavailable.Messages != nil {
 		t.Fatalf("a redraw brought back the stale transcript: %+v", unavailable)
 	}
 
 	status.NativeSession.Value = "current-thread"
 	status.Output = currentScreen
-	recovered, capture := srv.activitySnapshot(status, readCurrent)
+	recovered := srv.activitySnapshot(status)
 	if recovered == nil || recovered.Messages == nil || (*recovered.Messages)[0].Text != newText ||
-		recovered.Terminal != fallback.Terminal || capture != "" {
+		recovered.Terminal != fallback.Terminal {
 		t.Fatalf("the current native conversation did not replace the fallback: %+v", recovered)
-	}
-}
-
-func TestUnboundTerminalDoesNotCarryHistoryAcrossMatchingTurns(t *testing.T) {
-	srv := New(Config{})
-	status := herdr.AgentStatus{PaneID: "fixture-pane", TerminalID: "fixture-terminal", CodexActivity: true}
-	const older = "› Draft the example release notes.\n\n• The release notes are ready.\n\n"
-	const overlap = "› Add the final migration warning.\n\n• The warning now describes the affected versions.\n\n"
-	const newer = "› Review the headings and links.\n\n• The headings and links are correct.\n"
-	frame := func(capture string) string {
-		t.Helper()
-		status.Output = capture
-		_, history := srv.activitySnapshot(status, func(string) string { return capture })
-		return history
-	}
-	frame(older + overlap)
-	if got := frame(overlap + newer); got != overlap+newer {
-		t.Fatalf("cross-thread history imported:\n%s", got)
-	}
-	if got := frame(overlap + newer); got != overlap+newer {
-		t.Fatalf("another client inherited history:\n%s", got)
-	}
-	const other = "› Start a different example conversation.\n\n• This is a new thread with different content.\n"
-	if got := frame(other); got != other {
-		t.Fatalf("unrelated threads were combined:\n%s", got)
-	}
-	status.TerminalID = "another-fixture-terminal"
-	if got := frame(overlap + newer); got != overlap+newer {
-		t.Fatalf("history from a different terminal was reused:\n%s", got)
 	}
 }
 
@@ -188,8 +94,13 @@ func TestScopedHistoryRestoresAbbreviatedUserText(t *testing.T) {
 	status := herdr.AgentStatus{PaneID: "one", TerminalID: "original", CodexActivity: true, Output: "› " + long[:35] + "…\n\n• " + reply}
 	key := herdr.ActivitySessionID(status)
 	srv := New(Config{HistoryLinks: map[string]string{key: "approved"}})
+	unconfirmed := status
+	unconfirmed.Output = ""
+	if srv.sessionSnapshot(unconfirmed, "").Archive != nil {
+		t.Fatal("profile alone opened an unconfirmed thread")
+	}
 	snapshot := srv.sessionSnapshot(status, "")
-	if snapshot.Activity == nil || !snapshot.Activity.Recovered || snapshot.Activity.Earlier != 3 || snapshot.Activity.Messages == nil || snapshot.Activity.Session != key || snapshot.AttachmentSession != key || len(snapshot.Captured) != 0 || len(snapshot.Files) != 0 {
+	if snapshot.Activity == nil || !snapshot.Activity.Recovered || snapshot.Activity.Earlier != 3 || snapshot.Activity.Messages == nil || snapshot.Activity.Session == key || snapshot.AttachmentSession != key || snapshot.Archive != nil || len(snapshot.Files) != 0 {
 		t.Fatal("incorrect history scope")
 	}
 	ms := *snapshot.Activity.Messages
@@ -202,8 +113,42 @@ func TestScopedHistoryRestoresAbbreviatedUserText(t *testing.T) {
 			t.Fatal("unconfirmed frame inherited history")
 		}
 	}
+	redraw := srv.sessionSnapshot(status, "")
+	if redraw.Archive == nil || redraw.Activity.Messages != nil || len(redraw.Archive.Page.Rows) != 4 || redraw.Archive.Page.Rows[2].Text != long || redraw.Archive.Session != snapshot.Activity.Session || redraw.Archive.Page.Rows[2].Timestamp != ms[2].Timestamp {
+		t.Fatal("redraw lost the separate read-only thread")
+	}
+	next := strings.Repeat("More detail. ", 1200)
+	f, err := os.OpenFile(filepath.Join(base, "rollout-demo-approved.jsonl"), os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = fmt.Fprintf(f, `{"type":"event_msg","payload":{"type":"agent_message","message":%q}}`+"\n", next)
+	if err != nil || f.Close() != nil {
+		t.Fatal("append failed")
+	}
+	status.Output = "• Something unrelated"
+	updated := srv.sessionSnapshot(status, "")
+	if updated.Archive == nil || updated.Archive.Page.Revision == redraw.Archive.Page.Revision || len(updated.Archive.Page.Rows) != 5 || updated.Archive.Page.Rows[4].Text != next || updated.Archive.Page.Rows[4].Role != "agent" || updated.Activity.Messages != nil || len(updated.Files) != 0 {
+		t.Fatal("independent transcript did not follow the original event stream")
+	}
+	status.Waiting = true
+	if srv.sessionSnapshot(status, "").Archive != nil {
+		t.Fatal("terminal request merged into history")
+	}
+	status.Waiting = false
+	status.NativeSession = herdr.NativeSession{Agent: "other", Kind: "id", Value: "new"}
+	if srv.sessionSnapshot(status, "").Archive != nil {
+		t.Fatal("different thread inherited history")
+	}
+	status.NativeSession = herdr.NativeSession{}
 	status.Output = "• " + reply
+	if srv.sessionSnapshot(status, "").Archive != nil {
+		t.Fatal("missing reference resurrected the previous thread")
+	}
 	status.TerminalID = "other"
+	if srv.sessionSnapshot(status, "").Archive != nil {
+		t.Fatal("reused pane inherited archive")
+	}
 	if got := srv.historyReader.RecoverHistory(status, srv.cfg.HistoryLinks); got != nil {
 		t.Fatal("reused pane inherited history")
 	}

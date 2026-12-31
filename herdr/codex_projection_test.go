@@ -49,41 +49,6 @@ func TestCaptureBoundaries(t *testing.T) {
 	}
 }
 
-func TestCaptureWindowAndRoles(t *testing.T) {
-	const old = "› Inspect the fixture.\n\n• Ready."
-	const more = "\n\n› Next"
-	const prefix = "› Earlier\n• Started.\n"
-	for _, pair := range [][2]string{{old + more, old}, {old, old + more}, {old + more, prefix + old}, {"Working", old}} {
-		if !slices.Equal(captureWindow(pair[0], pair[1]), captureRows(pair[0], false)) {
-			t.Fatal("another frame leaked into the visible window")
-		}
-	}
-	if got := captureWindow("› New request\n• Ready.", "› Old request\n• Ready."); got[0].text != "New request" {
-		t.Fatal("shared answer hid new user")
-	}
-	snapshot := ActivitySnapshot{}
-	if got := snapshot.ProjectCapture("", old); len(got) != 2 || got[0].Role != "terminal" || got[1].Role != "terminal" {
-		t.Fatal(got)
-	}
-	snapshot.MatchedText = map[string]string{"user:Inspect the fixture.": "Inspect the fixture.", "agent:Ready.": "Ready."}
-	got := snapshot.ProjectCapture("", old+"\n\n  Which fixture?")
-	if len(got) != 3 || got[0].Role != "user" || got[1].Role != "agent" || got[2].Role != "terminal" || got[2].Text != "Which fixture?" {
-		t.Fatal(got)
-	}
-	for _, marker := range []string{"› Inspect the fixture.", "• Ready."} {
-		rows := snapshot.ProjectCapture("", marker+"\n"+marker)
-		if len(rows) != 2 || rows[0].ID == rows[1].ID || rows[0].Role != "terminal" || rows[1].Role != "terminal" {
-			t.Fatal(rows)
-		}
-		if snapshot.ProjectCapture("", marker+" Changed.")[0].Role != "terminal" {
-			t.Fatal("changed body attributed")
-		}
-	}
-	if snapshot.ProjectCapture("", old)[0].ID != got[0].ID {
-		t.Fatal("unchanged identity lost")
-	}
-}
-
 func TestSharedAnswerCannotHideChangedUser(t *testing.T) {
 	messages := []ActivityMessage{{Role: "user", Text: "Old request"}, {Role: "agent", Text: "Ready."}}
 	for _, screen := range []string{"› New request\n• Ready.", "• Ready.\n› New request"} {

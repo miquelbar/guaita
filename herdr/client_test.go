@@ -310,13 +310,7 @@ func TestHistoryReadsPreserveRowsWithPassiveANSI(t *testing.T) {
 	if !reflect.DeepEqual(args, want) {
 		t.Errorf("expected passive ANSI read: got %v, want %v", args, want)
 	}
-	if output := ReadConversationCapture("w1:p2"); output != "Old line\n\n  Current line\n" {
-		t.Errorf("unexpected conversation capture %q", output)
-	}
-	want = []string{"pane", "read", "w1:p2", "--source", "recent-unwrapped", "--format", "ansi", "--lines", "400"}
-	if !reflect.DeepEqual(args, want) {
-		t.Errorf("expected passive ANSI conversation read: got %v, want %v", args, want)
-	}
+
 }
 
 func TestCodexActivityUsesCurrentHerdrSession(t *testing.T) {

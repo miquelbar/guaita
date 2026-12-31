@@ -168,7 +168,7 @@ func (s *Server) handleProjectFile(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	activity, _ := s.activitySnapshot(status, herdr.ReadConversationCapture)
+	activity := s.activitySnapshot(status)
 	for _, ref := range projectFiles(status.WorkingDir, activity) {
 		if ref.ID != r.PathValue("id") {
 			continue

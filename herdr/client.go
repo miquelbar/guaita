@@ -106,28 +106,6 @@ func ReadScrollback(paneID string) (string, error) {
 	return string(terminalEscapes.ReplaceAll(out, nil)), err
 }
 
-// ReadConversationCapture reads recent logical lines without changing the terminal viewport.
-func ReadConversationCapture(paneID string) string {
-	activePaneMu.RLock()
-	meta := knownPanes[paneID]
-	activePaneMu.RUnlock()
-	if meta.backend == "tmux" {
-		if bin, err := lookPath("tmux"); err == nil {
-			out, err := execCommand(bin, "capture-pane", "-p", "-J", "-t", paneID, "-S", "-400").Output()
-			if err == nil {
-				return string(out)
-			}
-		}
-		return ""
-	}
-	// Plain-text history reads can send mouse-wheel events to alternate-screen agents.
-	out, err := execCommand(FindHerdrBinary(), "pane", "read", paneID, "--source", "recent-unwrapped", "--format", "ansi", "--lines", "400").Output()
-	if err != nil {
-		return ""
-	}
-	return string(terminalEscapes.ReplaceAll(out, nil))
-}
-
 var (
 	execCommand       = exec.Command
 	lookPath          = exec.LookPath

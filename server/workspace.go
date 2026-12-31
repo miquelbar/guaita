@@ -133,6 +133,7 @@ const composerCSS = `        .input-pill-box {
 `
 
 const workspaceCSS = `
+        .reading-history:not(.terminal-mode) > :is(.bottom-bar,.chat-footer) { display:none !important; }
         .has-linked:not(.terminal-mode) > :is(.activity-view,.active-question,.bottom-bar,.chat-footer) { display:none !important; }
         body:has(.mobile-session.terminal-mode) #filter, .terminal-mode > #linkedChat, .terminal-mode .session-toolbar #filter, #filter[hidden], .permission-toggle[hidden] { display:none; }
         .session-icon-button:disabled { opacity:.45;cursor:default; }
@@ -514,17 +515,6 @@ const workspaceCSS = `
             font-size: 0.75rem;
         }
         .conversation-message.user .conversation-meta { color: var(--text); }
-        .conversation-capture {
-            width: min(100%%, 72ch);
-            max-width: 100%%;
-            border-radius: 12px;
-        }
-        .conversation-capture-label {
-            display: block;
-            margin-bottom: 6px;
-            color: var(--text-dim);
-            font-size: 0.75rem;
-        }
         .conversation-speaker {
             box-sizing: border-box;
             flex: 0 0 20px;
@@ -1540,17 +1530,6 @@ const workspaceScript = attachmentScript + `
         const empty = container.querySelector('.conversation-empty');
         const emptyStatus = empty.querySelector('.conversation-status');
         const emptyHint = empty.querySelector('.conversation-hint');
-        const terminalPreview = document.createElement('section');
-        terminalPreview.className = 'conversation-message conversation-capture';
-        terminalPreview.hidden = true;
-        terminalPreview.setAttribute('aria-label', 'Recent terminal output');
-        const previewLabel = document.createElement('span');
-        previewLabel.className = 'conversation-capture-label';
-        previewLabel.textContent = 'Recent terminal output';
-        const previewText = document.createElement('div');
-        previewText.className = 'conversation-text';
-        terminalPreview.append(previewLabel, previewText);
-        container.appendChild(terminalPreview);
         let activePane = '';
         let liveQuestion = null;
         let questionKey = '';
@@ -1591,6 +1570,7 @@ const workspaceScript = attachmentScript + `
                 reconnecting: ['Reconnecting…', 'Waiting for session updates.'],
                 expired: ['Session expired.', 'Scan a new pairing QR code.'],
                 offline: ['Terminal backend is offline.', 'Session updates will resume when it reconnects.'],
+                unlinked: ['No verified transcript.', 'Open Terminal for live output or link a conversation.'],
                 noPane: ['No active session.', 'An agent will appear here when it starts.'],
                 working: ['Agent is working…', 'Open Terminal to follow live output.'],
                 done: ['Agent finished its turn.', 'Open Terminal to review its output.'],
@@ -1623,12 +1603,11 @@ const workspaceScript = attachmentScript + `
         }
 
         function updateEmpty() {
-            empty.hidden = Boolean(liveQuestion) || !terminalPreview.hidden ||
+            empty.hidden = Boolean(liveQuestion) ||
                 container.querySelector('[data-message-pane]:not([hidden])') !== null;
         }
 
-        function syncActivitySession(data) {
-            const current = data.activity || {session: '', terminal: ''};
+        function syncActivitySession(current) {
             const previous = activityByPane.get(activePane);
             if (previous && current.session !== previous.session) {
                 for (const row of container.querySelectorAll('[data-message-pane]')) {
@@ -1705,25 +1684,10 @@ const workspaceScript = attachmentScript + `
 
         function receiveMessages(data) {
             if (!activePane) return;
-            syncActivitySession(data);
-            if (Array.isArray(data.activity?.messages)) {
-                receiveConversationMessages(data.activity.messages, data.files);
-                return;
-            }
-            if (activityByPane.get(activePane)?.native) return;
-            receiveConversationMessages(data.captured || []);
-        }
-
-        function updateTerminalPreview(data) {
-            const previous = observedByPane.get(activePane) || [];
-            const native = activityByPane.get(activePane)?.native;
-            const excerpt = activePane && data.herdr_online && !native && !previous.length && !data.waiting
-                ? (data.output || '').trim() : '';
-            terminalPreview.hidden = !excerpt;
-            if (excerpt === previewText.textContent && terminalPreview.dataset.pane === activePane) return;
-            terminalPreview.dataset.pane = activePane;
-            previewText.textContent = excerpt;
-            if (excerpt) container.appendChild(terminalPreview);
+            const archive = data.archive;
+            const source = archive ? {session:archive.session, messages:archive.page.rows} : data.activity;
+            syncActivitySession(source || {session:'',terminal:''});
+            receiveConversationMessages(source?.messages || [], archive ? undefined : data.files);
         }
 
         return {
@@ -1759,7 +1723,6 @@ const workspaceScript = attachmentScript + `
             receive(data) {
                 activePane = data.pane_id || '';
                 receiveMessages(data);
-                updateTerminalPreview(data);
                 for (const pane of data.panes || []) {
                     if (pane.pane_id !== activePane && !pane.waiting) {
                         pendingByPane.get(pane.pane_id)?.message.remove();
@@ -1775,7 +1738,7 @@ const workspaceScript = attachmentScript + `
                     const state = data.herdr_online === false ? 'offline' : !activePane ? 'noPane' :
                         data.agent_state === 'working' || data.agent_state === 'running' ? 'working' :
                         data.agent_state === 'done' ? 'done' : 'idle';
-                    setEmptyState(state);
+                    setEmptyState(activePane && data.herdr_online && !data.activity?.messages && !data.archive ? 'unlinked' : state);
                     updateEmpty();
                     return;
                 }
@@ -2388,6 +2351,7 @@ const workspaceScript = attachmentScript + `
         let openingQuestion = '';
         let queuedChoice = null;
         let listSignature = '';
+        let readingHistory = false;
         let connected = false;
         let activeQuestion = '';
         let acceptsQuestionReply = false;
@@ -2463,8 +2427,7 @@ const workspaceScript = attachmentScript + `
             settings.querySelector('.permission-source').textContent = [...new Set([name, livePane?.title, active].filter(Boolean))].join(' · ');
             settings.querySelector('.session-health p').textContent = [
                 livePane?.backend, livePane?.agent_state,
-                Array.isArray(liveData.activity?.messages) ? 'Native history' : 'Terminal fallback',
-                (liveData.captured || []).filter(m => m.role === 'terminal').length + ' unattributed rows',
+                liveData.archive ? 'Read-only history' : Array.isArray(liveData.activity?.messages) ? 'Native history' : 'Terminal only',
                 liveData.native_request ? 'Native request' : liveData.interaction?.input,
                 'Updated ' + new Date().toLocaleTimeString()
             ].filter(Boolean).join(' · ');
@@ -2987,6 +2950,7 @@ const workspaceScript = attachmentScript + `
         });
 
         async function send(action, composer = false, label = '', questionID = '', terminalKey = false) {
+            if (readingHistory && !shell.classList.contains('terminal-mode')) return;
             const sentKey = draftKey;
             const sharing = composer && !activeQuestion && attachments.ready();
             if ((!action.trim() && !sharing) || (composer && dictation.active()) || (sharing && activeQuestion)) return;
@@ -3170,6 +3134,8 @@ const workspaceScript = attachmentScript + `
                     draftKey = key;
                     showDraft();
                 }
+                readingHistory = Boolean(data.archive);
+                shell.classList.toggle('reading-history',readingHistory);
                 latestMessages = data.activity?.messages;
                 if (next !== active) {
                     active = next;
@@ -3187,9 +3153,8 @@ const workspaceScript = attachmentScript + `
                     finishSelection();
                 }
                 const sessionName = data.title || active || 'Agent output';
-                const source = Array.isArray(latestMessages) ? 'Native transcript' :
-                    data.captured?.some(item => item.role === 'agent' || item.role === 'user') ? 'Terminal with transcript matches' : 'Terminal only';
-                const title = sessionName + ' · ' + source;
+                const source = Array.isArray(latestMessages) ? 'Native transcript' : 'Terminal only';
+                const title = readingHistory ? 'Read-only history · ' + data.archive.session.slice(-8) : sessionName + ' · ' + source;
                 paneLabel = title;
                 if (!chat && paneTitle.textContent !== title) {
                     paneTitle.textContent = title;
