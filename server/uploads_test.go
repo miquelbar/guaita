@@ -22,7 +22,7 @@ func TestAttachmentDelivery(t *testing.T) {
 	s.statusProvider = func() (herdr.AgentStatus, error) { return state, nil }
 	session := s.activityReader.Snapshot(state).Session
 	prompts := make(chan string, 1)
-	s.attachmentSender = func(id, text string) error { prompts <- text; return nil }
+	s.messageSender = func(id, text string) error { prompts <- text; return nil }
 	server := httptest.NewServer(s.Routes())
 	defer server.Close()
 	endpoint := "ws" + strings.TrimPrefix(server.URL, "http") + "/api/chat/files"

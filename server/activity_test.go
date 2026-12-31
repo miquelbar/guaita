@@ -153,3 +153,56 @@ func TestScopedHistoryRestoresAbbreviatedUserText(t *testing.T) {
 		t.Fatal("reused pane inherited history")
 	}
 }
+
+func TestTerminalDeliveryRequiresFreshDestination(t *testing.T) {
+	st := herdr.AgentStatus{PaneID: "one", TerminalID: "original", CodexActivity: true, Output: "visible output", Title: "Example", Panes: []herdr.PaneSummary{{PaneID: "one", Agent: "sample"}}}
+	key := herdr.ActivitySessionID(st)
+	t.Setenv("CODEX_HOME", t.TempDir())
+	s := New(Config{HistoryLinks: map[string]string{key: "fixture"}})
+	s.statusProvider = func() (herdr.AgentStatus, error) { return st, nil }
+	writes := 0
+	s.messageSender = func(pane, text string) error {
+		if pane != "one" || text != "sample message" {
+			t.Fatal("wrong destination or body")
+		}
+		writes++
+		return nil
+	}
+	revision := s.sessionSnapshot(st, "").TerminalRevision
+	if revision == "" {
+		t.Fatal("missing terminal revision")
+	}
+	check := func(session, token string, want bool) {
+		t.Helper()
+		before := writes
+		err := s.sendConversationMessage("one", session, token, "sample message")
+		if (err == nil) != want || want && writes != before+1 || !want && writes != before {
+			t.Fatalf("unexpected delivery: %v, writes: %d", err, writes)
+		}
+	}
+	check(key, "", false)
+	check("", revision, false)
+	check(key, revision, true)
+	if s.offerAttachments(attachmentOffer{Pane: "one", Session: key}, "sample message") != 409 || writes != 1 {
+		t.Fatal("file bypass")
+	}
+	st.Output = "changed"
+	check(key, revision, false)
+	st.Output = "visible output"
+	st.StateSeq++
+	check(key, revision, false)
+	st.StateSeq--
+	st.Panes[0].CompletionSeq++
+	check(key, revision, false)
+	st.Panes[0].CompletionSeq--
+	st.Panes[0].Waiting = true
+	check(key, revision, false)
+	st.Panes[0].Waiting = false
+	st.Panes[0].CaptureMissing = true
+	check(key, revision, false)
+	st.Panes[0].CaptureMissing = false
+	st.TerminalID = "other"
+	check(key, revision, false)
+	check(herdr.ActivitySessionID(st), revision, false)
+	check(herdr.ActivitySessionID(st), "", true)
+}

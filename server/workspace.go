@@ -133,7 +133,6 @@ const composerCSS = `        .input-pill-box {
 `
 
 const workspaceCSS = `
-        .reading-history:not(.terminal-mode) > :is(.bottom-bar,.chat-footer) { display:none !important; }
         .has-linked:not(.terminal-mode) > :is(.activity-view,.active-question,.bottom-bar,.chat-footer) { display:none !important; }
         body:has(.mobile-session.terminal-mode) #filter, .terminal-mode > #linkedChat, .terminal-mode .session-toolbar #filter, #filter[hidden], .permission-toggle[hidden] { display:none; }
         .session-icon-button:disabled { opacity:.45;cursor:default; }
@@ -2351,7 +2350,7 @@ const workspaceScript = attachmentScript + `
         let openingQuestion = '';
         let queuedChoice = null;
         let listSignature = '';
-        let readingHistory = false;
+        let terminalRevision = '', terminalName = '';
         let connected = false;
         let activeQuestion = '';
         let acceptsQuestionReply = false;
@@ -2592,11 +2591,12 @@ const workspaceScript = attachmentScript + `
             const recording = dictation.update(JSON.stringify([active, sessionID, activeQuestion]),
                 connected && active && !sending && !changingSessions && pendingSelection === null &&
                 (!activeQuestion || acceptsQuestionReply) && !draftContextChanged(draft));
-            input.readOnly = recording || Boolean(activeQuestion && !acceptsQuestionReply) || Boolean(sendingDraftPane && sendingDraftPane === active);
+            input.readOnly = recording || Boolean(sendingDraftPane && sendingDraftPane === active);
             restoreButton.disabled = sending || recording;
-            attachments.update(fileSession,connected && active && !activeQuestion && !recording && !sending && !changingSessions && pendingSelection === null && !draftContextChanged(draft));
+            attachments.update(fileSession,connected && active && !terminalRevision && !activeQuestion && !recording && !sending && !changingSessions && pendingSelection === null && !draftContextChanged(draft));
             clearButton.disabled = !active || (!draft && !attachments.ready()) || input.readOnly || pendingSelection !== null || changingSessions;
             sendButton.textContent = sendingDraftPane && sendingDraftPane === active ? 'Sending…' : 'Send';
+            sendButton.title = terminalRevision && !activeQuestion ? 'Send to terminal · ' + terminalName : 'Send';
             sendButton.disabled = recording || !connected || !active || (Boolean(activeQuestion) && !acceptsQuestionReply) || pendingSelection !== null ||
                 sending || changingSessions || (!input.value.trim() && (activeQuestion || !attachments.ready())) || needsReview(draft) || draftContextChanged(draft);
             launchModel.disabled = launchMode.disabled = agent.disabled = createButton.disabled = !connected || !herdrAvailable || !agent.value ||
@@ -2628,7 +2628,7 @@ const workspaceScript = attachmentScript + `
         }
 
         function showDraft() {
-            input.readOnly = Boolean(activeQuestion && !acceptsQuestionReply) || Boolean(sendingDraftPane && sendingDraftPane === active);
+            input.readOnly = Boolean(sendingDraftPane && sendingDraftPane === active);
             const text = drafts.get(draftKey)?.text || '';
             if (input.value !== text) input.value = text;
             resizeDraft();
@@ -2950,7 +2950,6 @@ const workspaceScript = attachmentScript + `
         });
 
         async function send(action, composer = false, label = '', questionID = '', terminalKey = false) {
-            if (readingHistory && !shell.classList.contains('terminal-mode')) return;
             const sentKey = draftKey;
             const sharing = composer && !activeQuestion && attachments.ready();
             if ((!action.trim() && !sharing) || (composer && dictation.active()) || (sharing && activeQuestion)) return;
@@ -2991,6 +2990,14 @@ const workspaceScript = attachmentScript + `
             if (terminalKey) params.set('terminal_key', '1');
             if (composer) params.set('message', '1');
             if (composer && !questionID && sessionID) params.set('session_id', sessionID);
+            if (composer && !questionID && terminalRevision) {
+                if (sharing) {
+                    report('Wait for a verified conversation before sharing files.', true);
+                    return;
+                }
+                if (!window.confirm('The live thread is unverified. Send this message to terminal ' + terminalName + ' (' + target + ')?')) return;
+                params.set('terminal_revision', terminalRevision);
+            }
             if (composer && action.includes('\n')) params.set('multiline', '1');
             sending = true;
             if (composer) {
@@ -3134,8 +3141,8 @@ const workspaceScript = attachmentScript + `
                     draftKey = key;
                     showDraft();
                 }
-                readingHistory = Boolean(data.archive);
-                shell.classList.toggle('reading-history',readingHistory);
+                terminalRevision = data.terminal_revision || '';
+                terminalName = data.title || next;
                 latestMessages = data.activity?.messages;
                 if (next !== active) {
                     active = next;
@@ -3154,7 +3161,7 @@ const workspaceScript = attachmentScript + `
                 }
                 const sessionName = data.title || active || 'Agent output';
                 const source = Array.isArray(latestMessages) ? 'Native transcript' : 'Terminal only';
-                const title = readingHistory ? 'Read-only history · ' + data.archive.session.slice(-8) : sessionName + ' · ' + source;
+                const title = data.archive ? 'History · ' + sessionName : sessionName + ' · ' + source;
                 paneLabel = title;
                 if (!chat && paneTitle.textContent !== title) {
                     paneTitle.textContent = title;

@@ -232,17 +232,17 @@ func (s *Server) sendTerminalKey(paneID, requestID, key string) error {
 	return herdr.ErrQuestionChanged
 }
 
-func (s *Server) sendConversationMessage(paneID, session, message string) error {
+func (s *Server) sendConversationMessage(paneID, session, revision, message string) error {
 	s.promptMu.Lock()
 	defer s.promptMu.Unlock()
 	status, _, _, err := s.pollStatusLocked(paneID)
 	if err != nil {
 		return err
 	}
-	if session != "" && (status.PaneID != paneID || herdr.ActivitySessionID(status) != session) {
+	if status.PaneID != paneID || herdr.ActivitySessionID(status) != session || status.Waiting || status.NativeRequest {
 		return herdr.ErrAgentBlocked
 	}
-	if status.PaneID == paneID && s.isNativeRequest(status.NativeSession) {
+	if s.isNativeRequest(status.NativeSession) || !s.acceptsTerminalRevision(status, revision) {
 		return herdr.ErrAgentBlocked
 	}
 	for _, pane := range status.Panes {
@@ -252,7 +252,7 @@ func (s *Server) sendConversationMessage(paneID, session, message string) error 
 		if pane.Waiting || pane.CaptureMissing {
 			return herdr.ErrAgentBlocked
 		}
-		return herdr.SendMessageToPane(paneID, message)
+		return s.messageSender(paneID, message)
 	}
 	return herdr.ErrAgentBlocked
 }

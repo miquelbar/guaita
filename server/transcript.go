@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -107,4 +108,31 @@ func (s *Server) archiveView(status herdr.AgentStatus, activity *herdr.ActivityS
 		return nil
 	}
 	return &transcriptView{Session: thread.Metadata().ID, Page: page}
+}
+
+// A terminal-only send from an unverified history view requires explicit
+// intent for this observation. A fresh poll must still produce the same view.
+func (s *Server) terminalRevision(status herdr.AgentStatus, activity *herdr.ActivitySnapshot) string {
+	key := herdr.ActivitySessionID(status)
+	if !status.CodexActivity || key == "" || status.Waiting || (activity != nil && activity.Messages != nil) {
+		return ""
+	}
+	if status.NativeSession.Value == "" && s.cfg.HistoryLinks[key] == "" {
+		return ""
+	}
+	var completed uint64
+	for _, pane := range status.Panes {
+		if pane.PaneID == status.PaneID {
+			completed = pane.CompletionSeq
+			break
+		}
+	}
+	return request.ID("terminal", key, status.Title, status.Output, strconv.FormatUint(status.StateSeq, 10), strconv.FormatUint(completed, 10))
+}
+
+func (s *Server) acceptsTerminalRevision(status herdr.AgentStatus, revision string) bool {
+	if !status.CodexActivity || (status.NativeSession.Value == "" && s.cfg.HistoryLinks[herdr.ActivitySessionID(status)] == "") {
+		return revision == ""
+	}
+	return s.terminalRevision(status, s.activitySnapshot(status)) == revision
 }

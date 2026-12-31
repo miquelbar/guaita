@@ -17,7 +17,6 @@ function mountChat(choose,reportOperation){
     const renderForms=responseForms(responses,el('receipt'),true);
     function syncForms(){
         renderForms(forms,online&&!isBusy(),current?.key);
-        el('composer').hidden=waiting;
         updateJump();
     }
     function updateJump(){
@@ -219,7 +218,7 @@ function mountChat(choose,reportOperation){
                 }
                 online=true;
                 el('state').textContent=waiting?'Needs input':page?.turn?'Working':'Ready';
-                draft.placeholder='Message';
+                draft.placeholder=waiting?'Draft while a question is pending':'Message';
                 buttons();
             }catch{
                 if(signal.aborted)return;

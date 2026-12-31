@@ -33,14 +33,14 @@ func (s *Server) offerAttachments(offer attachmentOffer, prompt string) int {
 	if err != nil || status.PaneID != offer.Pane || status.Waiting || status.NativeRequest {
 		return 409
 	}
-	if herdr.ActivitySessionID(status) != offer.Session {
+	if herdr.ActivitySessionID(status) != offer.Session || !s.acceptsTerminalRevision(status, "") {
 		return 409
 	}
 	for _, pane := range status.Panes {
 		if pane.PaneID != offer.Pane || pane.Agent == "" || pane.Waiting || pane.CaptureMissing {
 			continue
 		}
-		err = s.attachmentSender(pane.PaneID, prompt)
+		err = s.messageSender(pane.PaneID, prompt)
 		switch {
 		case err == nil:
 			return 200

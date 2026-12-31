@@ -164,7 +164,7 @@ type AuditEntry struct {
 type Server struct {
 	voiceBusy             atomic.Bool
 	attachmentBusy        atomic.Bool
-	attachmentSender      func(string, string) error
+	messageSender         func(string, string) error
 	voiceStreaming        atomic.Bool
 	mu                    sync.RWMutex
 	cfg                   Config
@@ -226,7 +226,7 @@ func New(cfg Config) *Server {
 	}
 
 	s := &Server{
-		attachmentSender:  herdr.SendMessageToPane,
+		messageSender:     herdr.SendMessageToPane,
 		cfg:               cfg,
 		activeAdminCookie: adminCookie,
 		bannedIPs:         make(map[string]time.Time),
@@ -906,6 +906,7 @@ type wsPayload struct {
 	QuestionID        string                   `json:"question_id,omitempty"`
 	Interaction       *interactionSnapshot     `json:"interaction,omitempty"`
 	CodexActivity     bool                     `json:"codex_activity,omitempty"`
+	TerminalRevision  string                   `json:"terminal_revision,omitempty"`
 	Archive           *transcriptView          `json:"archive,omitempty"`
 	Activity          *herdr.ActivitySnapshot  `json:"activity,omitempty"`
 	PaneID            string                   `json:"pane_id,omitempty"`
@@ -1338,6 +1339,7 @@ func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsP
 		Interaction:       interaction,
 		CodexActivity:     status.CodexActivity,
 		Archive:           archive,
+		TerminalRevision:  s.terminalRevision(status, activity),
 		Activity:          activity,
 		PaneID:            status.PaneID,
 		SelectedPane:      preferred,
@@ -1658,7 +1660,7 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 		var err error
 		switch {
 		case composer:
-			err = s.sendConversationMessage(paneID, r.PostForm.Get("session_id"), clean)
+			err = s.sendConversationMessage(paneID, r.PostForm.Get("session_id"), r.PostForm.Get("terminal_revision"), clean)
 		default:
 			err = s.sendCoordinatedAction(paneID, clean)
 		}

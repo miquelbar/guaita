@@ -69,7 +69,7 @@ esac
 	if err := os.WriteFile(filepath.Join(dir, "change"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.sendConversationMessage("right", herdr.ActivitySessionID(b), "draft"); err == nil {
+	if err := s.sendConversationMessage("right", herdr.ActivitySessionID(b), "", "draft"); err == nil {
 		t.Fatal("cached view authorized write")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "writes")); !errors.Is(err, os.ErrNotExist) {

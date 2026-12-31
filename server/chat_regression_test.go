@@ -314,3 +314,39 @@ async function live(key){
 		t.Fatalf("%v: %s", err, out)
 	}
 }
+
+func TestHistoryComposerKeepsDraftOnConflict(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	start := strings.Index(workspaceScript, "async function send(action, composer")
+	end := strings.Index(workspaceScript[start:], "clearButton.addEventListener(")
+	script := workspaceScript[start:start+end] + `
+const assert=require('node:assert/strict');
+const active='pane',draftKey='draft',sessionID='live',terminalRevision='revision',terminalName='Demo';
+const drafts=new Map([[draftKey,{text:'Example',questionID:''}]]),attachments={ready:()=>false};
+const dictation={active:()=>false},draftContextChanged=()=>false,needsReview=()=>false;
+const activeQuestion='',connected=true,pendingSelection=null,changingSessions=false,confirmsSubmission=false;
+let sending=false,sendingDraftPane='',openingQuestion='',queuedChoice=null,accepted=false,writes=0;
+const window={confirm:()=>accepted},report=()=>{},showDraft=()=>{},updateSendButton=()=>{},viewURL=x=>x;
+const fetch=async (url,{body})=>{
+ writes++;
+ assert.equal(body.get('session_id'),'live');
+ assert.equal(body.get('terminal_revision'),'revision');
+ return {status:409,ok:false};
+};
+(async()=>{
+ await send('Example',true);
+ assert.equal(writes,0);
+ accepted=true;
+ await send('Example',true);
+ assert.equal(writes,1);
+ assert.equal(drafts.get(draftKey).text,'Example');
+ assert.equal(sending,false);
+})().catch(err=>{console.error(err);process.exitCode=1});
+`
+	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+}
