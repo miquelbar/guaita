@@ -25,6 +25,7 @@ import (
 	"github.com/skip2/go-qrcode"
 	"guaita/config"
 	"guaita/herdr"
+	"guaita/managed"
 	"guaita/notify"
 	"guaita/request"
 	"guaita/server"
@@ -169,6 +170,22 @@ func localTLSCertificate(store *config.ProfileStore, localIP string) (tls.Certif
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "run" {
+		profile, err := config.DefaultPath()
+		if err == nil {
+			err = managed.Run(profile, os.Args[2:])
+		}
+		if err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "event" {
+		if err := managed.Event(os.Stdin); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	var historyLinks map[string]string
 	if raw := os.Getenv("GUAITA_HISTORY_LINKS"); raw != "" {
 		os.Unsetenv("GUAITA_HISTORY_LINKS")
@@ -369,6 +386,14 @@ func main() {
 	}
 
 	providers := map[string]request.ChatProvider{}
+	if cfgPath != "" {
+		if manager, err := managed.Open(cfgPath); err == nil {
+			defer manager.Close()
+			providers[managed.Source] = manager
+		} else {
+			log.Print("Managed sessions unavailable. Check the private session directory.")
+		}
+	}
 	if *chatSocket != "" {
 		providers["Bridge"] = request.BridgeProvider(*chatSocket)
 	}
@@ -455,6 +480,7 @@ func main() {
 
 	addr := net.JoinHostPort(*bind, *port)
 	go srv.StartMonitor(ctx.Done())
+	go srv.FollowShared(ctx)
 	httpServer := &http.Server{
 		Addr:              addr,
 		Handler:           srv.Routes(),

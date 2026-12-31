@@ -221,6 +221,12 @@ func (s *Server) changeChat(w http.ResponseWriter, r *http.Request) {
 	}
 	if key != "" {
 		if c := s.chats[key]; c != nil {
+			if p, ok := s.cfg.ChatProviders[c.source].(sharedProvider); ok {
+				if p.Unshare(r.Context(), c.thread.Metadata().ID) != nil {
+					http.Error(w, "Could not revoke sharing", 503)
+					return
+				}
+			}
 			delete(s.chats, key)
 			s.chatMu.Unlock()
 			c.thread.Close()
@@ -229,19 +235,28 @@ func (s *Server) changeChat(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 		return
 	}
+	key, code, reason := s.linkLocked(r.Context(), source, id)
+	if code != 200 {
+		http.Error(w, reason, code)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{"key": key})
+}
+
+// Called with chatMu held. Release it during provider I/O.
+func (s *Server) linkLocked(parent context.Context, source, id string) (string, int, string) {
 	provider := s.cfg.ChatProviders[source]
 	target := [2]string{source, id}
 	if provider == nil || id == "" || s.linking[target] || len(s.chats)+len(s.linking) >= 8 {
-		http.Error(w, "Unavailable", 409)
-		return
+		return "", 409, "Unavailable"
 	}
 	for _, c := range s.chats {
 		if c.source == source && c.thread.Metadata().ID == id {
-			http.Error(w, "Already linked", 409)
-			return
+			return "", 409, "Already linked"
 		}
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 12*time.Second)
 	defer cancel()
 	if s.linking == nil {
 		s.linking = make(map[[2]string]bool)
@@ -252,15 +267,13 @@ func (s *Server) changeChat(w http.ResponseWriter, r *http.Request) {
 	s.chatMu.Lock()
 	delete(s.linking, target)
 	if err != nil {
-		http.Error(w, "Cannot connect. Start a first turn in the client, then refresh.", 502)
-		return
+		return "", 502, "Cannot connect. Start a first turn in the client, then refresh."
 	}
 	if thread.Metadata().ID != id {
 		thread.Close()
-		http.Error(w, "Session changed", 409)
-		return
+		return "", 409, "Session changed"
 	}
-	key = generateRandomHex(16)
+	key := generateRandomHex(16)
 	c := &linkedChat{key: key, thread: thread, source: source, changed: make(chan struct{})}
 	if s.chats == nil {
 		s.chats = make(map[string]*linkedChat)
@@ -268,8 +281,59 @@ func (s *Server) changeChat(w http.ResponseWriter, r *http.Request) {
 	s.chats[key] = c
 	stop := s.requests.TrackQuestions(source, id)
 	go func() { defer stop(); c.observe() }()
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{"key": key})
+	return key, 200, ""
+}
+
+// Only providers with explicit process-scoped grants participate in discovery.
+type sharedProvider interface {
+	Shared(context.Context) ([]string, error)
+	Unshare(context.Context, string) error
+}
+
+func (s *Server) FollowShared(ctx context.Context) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		for source, p := range s.cfg.ChatProviders {
+			if shared, ok := p.(sharedProvider); ok {
+				s.followShared(ctx, source, shared)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+func (s *Server) followShared(ctx context.Context, source string, p sharedProvider) {
+	ids, err := p.Shared(ctx)
+	if err != nil {
+		return
+	}
+	for _, id := range ids {
+		s.chatMu.Lock()
+		existed := false
+		for key, c := range s.chats {
+			select {
+			case <-c.thread.Done():
+				delete(s.chats, key)
+				continue
+			default:
+			}
+			if c.source == source && c.thread.Metadata().ID == id {
+				existed = true
+				break
+			}
+		}
+		if !existed {
+			// Serialize the final grant check with explicit unlink.
+			if current, err := p.Shared(ctx); err == nil && slices.Contains(current, id) {
+				s.linkLocked(ctx, source, id)
+			}
+		}
+		s.chatMu.Unlock()
+	}
 }
 
 func (s *Server) chatAPI(w http.ResponseWriter, r *http.Request) {
