@@ -1,5 +1,33 @@
 function responseForms(list, feedback, inline = false) {
     const cards = new Map();
+    // Retain unfinished input in this view only, keyed by the exact form.
+    // A replayed request ID with different questions must start empty.
+    const drafts = new Map();
+    function keyFor(request, scope) {
+        return JSON.stringify([scope, request.source, request.session, request.id, request.questions]);
+    }
+    function remember(card) {
+        if (card.accepted || card.sending || !['pending','disconnected'].includes(card.request.state)) return;
+        const values = card.fields.map(({custom, options}) => ({
+            text: custom?.value || '',
+            selected: options.map(([input]) => input.checked)
+        }));
+        if (!values.some(v => v.text || v.selected.some(Boolean))) return;
+        drafts.set(card.key, values);
+        if (drafts.size > 32) drafts.delete(drafts.keys().next().value);
+    }
+    function restore(card) {
+        const values = drafts.get(card.key);
+        drafts.delete(card.key);
+        if (!values || !['pending','disconnected'].includes(card.request.state)) return;
+        card.fields.forEach(({custom, options}, index) => {
+            if (custom) {
+                custom.value = values[index].text;
+                if (custom.value) custom.oninput?.();
+            }
+            options.forEach(([input], i) => { input.checked = values[index].selected[i]; });
+        });
+    }
     let connected = false;
     const messages = {
         pending: '', disconnected: 'Disconnected from agent. Waiting to reconnect.',
@@ -140,11 +168,12 @@ function responseForms(list, feedback, inline = false) {
         }
     }
 
-    function render(visible, online) {
+    function render(visible, online, scope) {
         connected = online;
-        const active = new Set(visible.map(request => request.id));
+        const active = new Map(visible.map(request => [request.id, keyFor(request, scope)]));
         for (const [id, card] of cards) {
-            if (!active.has(id)) {
+            if (active.get(id) !== card.key) {
+                if (!active.has(id)) remember(card);
                 if (card.accepted || card.request.state === 'submitting' || card.sending) feedback.textContent = 'Request closed. Check the conversation for the result.';
                 card.article.remove();
                 cards.delete(id);
@@ -156,8 +185,13 @@ function responseForms(list, feedback, inline = false) {
                 card = createCard(request);
                 cards.set(request.id, card);
                 list.append(card.article);
+                card.key = active.get(request.id);
+                restore(card);
             }
-            if (card.request.state !== request.state) card.error = '';
+            if (card.request.state !== request.state) {
+                card.error = '';
+                if (request.state === 'pending' && card.request.state === 'submitting') card.accepted = false;
+            }
             card.request = request;
             updateCard(card);
         }

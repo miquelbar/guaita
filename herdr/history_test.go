@@ -122,3 +122,54 @@ func TestHistoryIgnoresWorkerLifecycleAroundAnswer(t *testing.T) {
 		t.Fatal("worker lifecycle displaced the verified answer")
 	}
 }
+
+func TestHistoryCompleteResponses(t *testing.T) {
+	const u = "Inspect the final sample report before lunch."
+	const a = "All sample totals have been checked."
+	const b = "All sample totals are still provisional."
+	first := strings.Repeat("Sample results are preliminary. ", 3)
+	second := strings.Repeat("Confirm the reporting period. ", 3)
+	check := func(name, prompt, answer, screen string, want bool) {
+		t.Run(name, func(t *testing.T) {
+			m := []ActivityMessage{{Role: "user", Text: prompt}, {Role: "agent", Text: answer}}
+			if _, ok := historyBoundary(m, screen); ok != want {
+				t.Errorf("recovered=%t expected=%t", ok, want)
+			}
+		})
+	}
+	check("positive", u, a, "› "+u+"\n• "+a, true)
+	check("inline contradiction", u, a, "› "+u+"\n• "+a+" Correction: "+b, false)
+	check("wrapped contradiction", u, a, "› "+u+"\n• "+a+"\n  Correction: "+b, false)
+	check("different conclusion", u, first+"\n"+second+"\nApproved.", "› "+u+"\n• "+first+"\n  "+second+"\n  Rejected.", false)
+	check("two short words", "ok", "Done.", "› ok\n• Done.", false)
+	check("short user", "ok", a, "› ok\n• "+a, true)
+	check("short reply", u, "Done.", "› "+u+"\n• Done.", true)
+	check("marker lost with full prompt", u, first+"\n"+second, "› "+u+"\n  "+first+"\n  "+second, true)
+	t.Run("short new turn despite older complete exchange", func(t *testing.T) {
+		m := []ActivityMessage{{Role: "user", Text: u}, {Role: "agent", Text: a}, {Role: "user", Text: "ok"}, {Role: "agent", Text: "Done."}}
+		if _, ok := historyBoundary(m, "› "+u+"\n• "+a+"\n› ok\n• Done."); !ok {
+			t.Error("verified prior exchange discarded")
+		}
+	})
+	t.Run("JSON field order", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("CODEX_HOME", home)
+		for i, size := range []int{1024, 65 << 10, 120 << 10} {
+			text := strings.Repeat("a", size)
+			for j, format := range []string{
+				`{"type":"event_msg","payload":{"type":"agent_message","message":"%s"}}`,
+				`{"type":"event_msg","payload":{"message":"%s","type":"agent_message"}}`,
+			} {
+				id := fmt.Sprintf("case%d%d", i, j)
+				record := fmt.Sprintf(format, text) + "\n"
+				writeActivityFixture(t, home, "sessions/2026/01/02/rollout-demo-"+id+".jsonl", record)
+				native := parseActivityLines("codex", []byte(record), 0)
+				var reader HistoryReader
+				got := reader.read(id)
+				if len(native) != 1 || len(got) != 1 || got[0].Text != text {
+					t.Errorf("size=%d order=%d native=%d recovered=%d", size, j, len(native), len(got))
+				}
+			}
+		}
+	})
+}

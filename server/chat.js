@@ -14,7 +14,7 @@ function mountChat(choose,reportOperation){
     const responses=el('responses');
     const renderForms=responseForms(responses,el('receipt'),true);
     function syncForms(){
-        renderForms(forms,online&&!busy);
+        renderForms(forms,online&&!busy,current?.key);
         el('composer').hidden=waiting;
         updateJump();
     }
@@ -118,7 +118,7 @@ function mountChat(choose,reportOperation){
         return older.filter(row=>!ids.has(row.id));
     }
     function advanceHistory(prior,page,next){
-        if(!page)return [];
+        if(!page||!next.cursor)return [];
         const all=prior.concat(page.rows);
         const cut=all.findIndex(row=>row.id===next.rows[0]?.id);
         if(cut<0)return [];
@@ -131,7 +131,9 @@ function mountChat(choose,reportOperation){
         const ids=new Set();
         const fragment=document.createDocumentFragment();
         let count=forms.reduce((n,f)=>n+f.questions.length,0);
-        for(const item of [...prior,...page.rows,...extraQuestions]){
+        const questions=new Map(extraQuestions.map(q=>[q.id,q]));
+        for(const rowItem of [...prior,...page.rows,...extraQuestions]){
+            const item=questions.get(rowItem.id)||rowItem;
             if(ids.has(item.id))continue;
             ids.add(item.id);
             const state=item.question_state;
@@ -139,8 +141,9 @@ function mountChat(choose,reportOperation){
             if(state)count+=item.question_count||1;
             if(questionOnly&&!state)continue;
             const row=document.createElement('article'),title=document.createElement('strong');
-            title.textContent=item.role==='agent'?'Agent':item.role==='user'?'You':'Unknown';
-            row.className='conversation-message conversation-text '+(item.role==='user'?'user':'agent');
+            const role=item.role==='agent'||item.role==='user'?item.role:'terminal';
+            title.textContent=role==='agent'?'Agent':role==='user'?'You':'Terminal';
+            row.className='conversation-message conversation-text '+role;
             title.className='conversation-meta';
             row.append(title,document.createTextNode(item.text));
             if(state){

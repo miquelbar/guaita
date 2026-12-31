@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 )
@@ -51,42 +52,45 @@ func (reader *HistoryReader) read(id string) []ActivityMessage {
 	const scanLimit = 64 << 20
 	start := max(0, st.Size()-scanLimit)
 	rows := bufio.NewReaderSize(io.NewSectionReader(f, start, st.Size()-start), 64<<10)
+	// Treat a partial row at the start like any other skipped record.
+	skip := false
 	if start > 0 {
-		if _, err := rows.ReadBytes('\n'); err != nil {
+		var prev [1]byte
+		if _, err := f.ReadAt(prev[:], start-1); err != nil {
 			return nil
 		}
+		skip = prev[0] != '\n'
 	}
 	var events bytes.Buffer
+	// JSON property order is unspecified. Check the complete record, even
+	// when its type follows a message larger than the reader's buffer.
+	var line []byte
 	for {
-		head, err := rows.ReadSlice('\n')
-		// Only conversation events can add text. Skip large tool rows without
-		// allocating their contents or exposing the underlying response items.
-		if bytes.Contains(head, []byte(`"event_msg"`)) && (bytes.Contains(head, []byte(`"item_completed"`)) ||
-			bytes.Contains(head, []byte(`"user_message"`)) || bytes.Contains(head, []byte(`"agent_message"`)) || bytes.Contains(head, []byte(`"task_complete"`))) {
-			size := events.Len()
-			events.Write(head)
-			if err == bufio.ErrBufferFull {
-				var tail []byte
-				tail, err = rows.ReadBytes('\n')
-				events.Write(tail)
-			}
-			if events.Len()-size > activityRead {
-				events.Truncate(size)
-			}
-			for events.Len() > activityRead {
+		part, err := rows.ReadSlice('\n')
+		if len(line)+len(part) > activityRead {
+			skip = true
+		}
+		if !skip {
+			line = append(line, part...)
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if err != nil && err != io.EOF {
+			return nil
+		}
+		if !skip && bytes.Contains(line, []byte(`"event_msg"`)) && (bytes.Contains(line, []byte(`"item_completed"`)) ||
+			bytes.Contains(line, []byte(`"user_message"`)) || bytes.Contains(line, []byte(`"agent_message"`)) || bytes.Contains(line, []byte(`"task_complete"`))) {
+			for events.Len()+len(line) > activityRead {
 				events.Next(bytes.IndexByte(events.Bytes(), '\n') + 1)
 			}
-		} else {
-			for err == bufio.ErrBufferFull {
-				_, err = rows.ReadSlice('\n')
-			}
+			events.Write(line)
 		}
 		if err == io.EOF {
 			break
 		}
-		if err != nil {
-			return nil
-		}
+		line = line[:0]
+		skip = false
 	}
 	messages := parseActivityLines("codex", events.Bytes(), 0)
 	text := messages[:0]
@@ -152,11 +156,39 @@ func historyBoundary(messages []ActivityMessage, output string) (int, bool) {
 					continue
 				}
 				full := codexActivityText(messages[j].Text)
-				if full == codexActivityText(row.text) {
+				visible := codexActivityText(row.text)
+				if full == visible {
+					// A short "ok" or "done" may corroborate a substantive
+					// adjacent message, but never identify a thread alone.
+					if j == latestUser && last > j && first > j && full != codexActivityText(messages[last].Text) &&
+						(len(full) >= 24 || len(evidence) > 0) {
+						return j, true
+					}
 					if len(full) >= 24 {
 						evidence[full] = true
 					}
-					return j, len(evidence) >= 2
+					if len(evidence) >= 2 {
+						return j, true
+					}
+					// When both sides are brief, require a preceding confirmed
+					// exchange in this same frame instead of trusting "ok" alone.
+					if j == latestUser && j >= 2 && i >= 2 && first == j+1 &&
+						rows[i-2].hint == "user" && rows[i-1].hint == "agent" &&
+						messages[j-2].Role == "user" && messages[j-1].Role == "agent" {
+						prompt := codexActivityText(messages[j-2].Text)
+						answer := codexActivityText(messages[j-1].Text)
+						if len(prompt) >= 24 && len(answer) >= 24 && prompt != answer &&
+							codexActivityText(rows[i-2].text) == prompt && historyReply(answer, rows[i-1].text) {
+							return j - 2, true
+						}
+					}
+					return 0, false
+				}
+				if last < 0 && j == latestUser && j < len(messages)-1 && full == line && len(full) >= 24 {
+					_, tail, _ := strings.Cut(row.text, "\n")
+					if historyParagraphs(messages[len(messages)-1].Text, tail) {
+						return len(messages), true
+					}
 				}
 				prefix, short := strings.CutSuffix(line, "…")
 				if short && len(prefix) >= 24 && strings.HasPrefix(full, prefix) {
@@ -165,7 +197,8 @@ func historyBoundary(messages []ActivityMessage, output string) (int, bool) {
 					}
 					// A pinned abbreviated prompt may be followed by the middle of
 					// a long reply, with the original bullet already above the viewport.
-					if len(prefix) >= 96 && j == latestUser && j < len(messages)-1 && historyParagraphs(messages[len(messages)-1].Text, row.text) {
+					_, tail, _ := strings.Cut(row.text, "\n")
+					if len(prefix) >= 96 && j == latestUser && j < len(messages)-1 && historyParagraphs(messages[len(messages)-1].Text, tail) {
 						return len(messages), true
 					}
 					return 0, false
@@ -206,39 +239,65 @@ func historyBoundary(messages []ActivityMessage, output string) (int, bool) {
 	// the first bullet against the original long prompt.
 	if len(evidence) == 1 && first > latestUser && latestUser >= start {
 		head, _, _ := strings.Cut(output, "\n• ")
-		if !strings.HasPrefix(output, "• ") && historyParagraphs(messages[latestUser].Text, head) {
+		if !strings.HasPrefix(output, "• ") && historyLines(messages[latestUser].Text, head) {
 			return first, true
 		}
 	}
 	return 0, false
 }
 
-// Match through the end of a complete rendered line. A shared text prefix
-// in the middle of a different sentence does not establish continuity.
-func historyReply(expected, body string) bool {
-	var visible strings.Builder
-	for line := range strings.SplitSeq(body, "\n") {
-		text := codexActivityText(line)
-		if text == "" {
+// Lifecycle rows and queued input may follow the answer. Compare the entire
+// remaining body, including every continuation after the first matching line.
+func replyBody(body string) string {
+	lines := strings.Split(body, "\n")
+	for i, line := range lines {
+		if i == 0 {
 			continue
 		}
-		if visible.Len() > 0 {
-			visible.WriteByte(' ')
-		}
-		visible.WriteString(text)
-		if visible.Len() >= len(expected) {
-			break
+		text := strings.TrimSpace(line)
+		if strings.HasPrefix(text, "↳ ") || strings.HasPrefix(text, "▸ ") {
+			return strings.Join(lines[:i], "\n")
 		}
 	}
-	if visible.String() == expected {
+	return body
+}
+
+func historyReply(expected, body string) bool {
+	visible := codexActivityText(replyBody(body))
+	if visible == expected {
 		return true
 	}
-	return len(expected) >= 160 && !strings.HasPrefix(visible.String(), expected+" ") && historyParagraphs(expected, body)
+	// Tables use borders instead of Markdown separators in the terminal.
+	if !strings.Contains(expected, "|") || !strings.ContainsAny(visible, "━─│") {
+		return false
+	}
+	return tableContents(expected) == tableContents(visible)
+}
+
+var historyLink = regexp.MustCompile(`\[([^\]]+)\]\((https?://[^)]+)\)`)
+
+func tableContents(text string) string {
+	text = historyLink.ReplaceAllString(text, "$1 ($2)")
+	var parts []string
+	for _, word := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("|━─│", r) }) {
+		for _, field := range strings.Fields(word) {
+			if strings.Trim(field, ":-") != "" {
+				parts = append(parts, field)
+			}
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 // Match independent lines in order across Markdown layout and wrapping.
 // Never use individual words or a repeated line as a second observation.
 func historyParagraphs(original, body string) bool {
+	body = replyBody(body)
+	visible := codexActivityText(body)
+	return strings.HasSuffix(codexActivityText(original), visible) && historyLines(original, body)
+}
+
+func historyLines(original, body string) bool {
 	source := codexActivityText(original)
 	seen := map[string]bool{}
 	size := 0

@@ -3,6 +3,7 @@ package request
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -104,5 +105,20 @@ func TestReconnectDoesNotReopenDispatchedReply(t *testing.T) {
 	store.Open(q, send)
 	if err := store.Submit(t.Context(), q.ID, answers); err != nil || writes != 2 {
 		t.Fatal("new request incorrectly blocked")
+	}
+}
+
+func TestResponseMatchesBrowserLength(t *testing.T) {
+	questions := []Question{{ID: "q", Custom: true}}
+	for _, test := range []struct {
+		unit  string
+		count int
+	}{
+		{"a", 8000}, {"é", 8000}, {"界", 8000}, {"🙂", 4000},
+	} {
+		value := strings.Repeat(test.unit, test.count)
+		if !validAnswers(questions, Answers{"q": {value}}) || validAnswers(questions, Answers{"q": {value + "a"}}) {
+			t.Errorf("wrong field boundary for %q", test.unit)
+		}
 	}
 }

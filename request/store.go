@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 )
 
 var (
@@ -172,6 +173,18 @@ func (s *Store) Submit(ctx context.Context, id string, answers Answers) error {
 	return nil
 }
 
+// HTML maxlength counts UTF-16 code units, including surrogate pairs.
+func fitsAnswerField(value string) bool {
+	remaining := 8000
+	for _, r := range value {
+		remaining -= utf16.RuneLen(r)
+		if remaining < 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func validAnswers(questions []Question, answers Answers) bool {
 	if len(questions) == 0 || len(questions) != len(answers) {
 		return false
@@ -183,7 +196,7 @@ func validAnswers(questions []Question, answers Answers) bool {
 		}
 		seen := make(map[string]bool, len(values))
 		for _, value := range values {
-			if strings.TrimSpace(value) == "" || seen[value] || len(value) > 8000 {
+			if strings.TrimSpace(value) == "" || seen[value] || !fitsAnswerField(value) {
 				return false
 			}
 			seen[value] = true

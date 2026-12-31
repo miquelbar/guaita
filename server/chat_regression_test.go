@@ -189,7 +189,69 @@ async function respond(request,old){
     assert.deepEqual(prior,[]);
     assert.equal(page.cursor,'8');
     assert.equal(button.disabled,false);
+    update({rows:rows(9),cursor:''});
+    assert.deepEqual([...prior,...page.rows],rows(9));
 })().catch(err=>{console.error(err);process.exitCode=1});
+`
+	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+}
+
+func TestResponseDraftScopeAndReplay(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	script := responseJS + `
+const assert=require('node:assert/strict');
+const document={createElement(tag){return {tag,style:{},value:'',checked:false,children:[],
+ append(...nodes){this.children.push(...nodes)},remove(){this.removed=true},
+ setAttribute(){},addEventListener(){},replaceChildren(){}}}};
+const list=document.createElement('section');
+list.getRootNode=()=>({getElementById:()=>({content:{cloneNode(){return document.createElement('svg')}}})});
+const render=responseForms(list,{},true);
+const find=(tag,node=list.children.at(-1))=>node.tag===tag?node:node.children.map(n=>find(tag,n)).find(Boolean);
+const req={id:'one',source:'fixture',session:'session',state:'pending',
+ questions:[{id:'q',text:'Choose a month',custom:true,multiple:true,options:[{label:'May',value:'may'}]}]};
+render([req],true,'a');
+find('textarea').value='June';
+find('input').checked=true;
+render([],false);
+render([req],true,'b');
+assert.equal(find('textarea').value,'');
+assert.equal(find('input').checked,false);
+render([],false);
+render([req],true,'a');
+assert.equal(find('textarea').value,'June');
+assert.equal(find('input').checked,true);
+render([{...req,state:'disconnected'}],false,'a');
+render([],false,'a');
+render([req],true,'a');
+assert.equal(find('textarea').value,'June');
+render([{...req,questions:[{...req.questions[0],text:'Choose a year'}]}],true,'a');
+assert.equal(find('textarea').value,'');
+assert.equal(find('input').checked,false);
+`
+	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+}
+
+func TestLinkedTranscriptKeepsTerminalRole(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	script := chatJS[strings.Index(chatJS, "function display("):strings.Index(chatJS, "async function watch(")] + `
+const assert=require('node:assert/strict');
+const timeline={},forms=[],prior=[],extraQuestions=[],waiting=false,questionOnly=false;
+const page={rows:['terminal','agent','user'].map(role=>({id:role,role,text:'sample'}))};
+const fragment={children:[],append(row){this.children.push(row)}};
+const document={createDocumentFragment:()=>fragment,createElement:()=>({append(title){this.title=title.textContent}}),createTextNode:()=>({})};
+const el=()=>({setAttribute(){},replaceChildren(){}});
+display();
+assert.deepEqual(fragment.children.map(row=>[row.title,row.className.split(' ').pop()]),[['Terminal','terminal'],['Agent','agent'],['You','user']]);
 `
 	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
