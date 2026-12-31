@@ -625,7 +625,7 @@ const mobileTemplate = `<!DOCTYPE html>
                 if (btnFocusReplyMobile) btnFocusReplyMobile.style.display = '';
                 questionPillsMobile.style.display = 'none';
                 if (mobileForm) mobileForm.classList.remove('awaiting-reply');
-                if (userInputEl) userInputEl.placeholder = data.archive?.delivery ? 'Message linked conversation' : data.terminal_revision ? 'Write a draft' : 'Message to agent';
+                if (userInputEl) userInputEl.placeholder = data.delivery || data.archive?.delivery ? 'Message linked conversation' : data.terminal_revision ? 'Write a draft' : 'Message to agent';
             }
 
         } else {
@@ -634,7 +634,7 @@ const mobileTemplate = `<!DOCTYPE html>
             optionsPillsMobile.innerHTML = '';
             if (btnFocusReplyMobile) btnFocusReplyMobile.style.display = '';
             if (mobileForm) mobileForm.classList.remove('awaiting-reply');
-            if (userInputEl) userInputEl.placeholder = data.archive?.delivery ? 'Message linked conversation' : data.terminal_revision ? 'Write a draft' : 'Message to agent';
+            if (userInputEl) userInputEl.placeholder = data.delivery || data.archive?.delivery ? 'Message linked conversation' : data.terminal_revision ? 'Write a draft' : 'Message to agent';
         }
     }
 
@@ -1640,7 +1640,7 @@ const adminTemplate = `<!DOCTYPE html>
                 if (btnFocusReplyAdmin) btnFocusReplyAdmin.style.display = '';
                 questionActionsAdmin.style.display = 'none';
                 if (adminInputPill) adminInputPill.classList.remove('awaiting-reply');
-                if (adminInputEl) adminInputEl.placeholder = data.archive?.delivery ? 'Message linked conversation' : data.terminal_revision ? 'Write a draft' : 'Message to agent';
+                if (adminInputEl) adminInputEl.placeholder = data.delivery || data.archive?.delivery ? 'Message linked conversation' : data.terminal_revision ? 'Write a draft' : 'Message to agent';
             }
 
         } else {
@@ -1649,7 +1649,7 @@ const adminTemplate = `<!DOCTYPE html>
             optionsActionsAdmin.innerHTML = '';
             if (btnFocusReplyAdmin) btnFocusReplyAdmin.style.display = '';
             if (adminInputPill) adminInputPill.classList.remove('awaiting-reply');
-            if (adminInputEl) adminInputEl.placeholder = data.archive?.delivery ? 'Message linked conversation' : data.terminal_revision ? 'Write a draft' : 'Message to agent';
+            if (adminInputEl) adminInputEl.placeholder = data.delivery || data.archive?.delivery ? 'Message linked conversation' : data.terminal_revision ? 'Write a draft' : 'Message to agent';
         }
     }
 

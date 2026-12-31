@@ -89,12 +89,12 @@ func TestScopedHistoryRestoresAbbreviatedUserText(t *testing.T) {
 	for i, m := range []struct{ role, text string }{{"user", "Previous question"}, {"agent", "Previous reply"}, {"user", long}, {"agent", reply}} {
 		fmt.Fprintf(&data, `{"timestamp":"2026-01-01T10:00:0%dZ","type":"event_msg","payload":{"type":"%s_message","message":%q}}`+"\n", i, m.role, m.text)
 	}
-	if err := os.WriteFile(filepath.Join(base, "rollout-demo-approved.jsonl"), []byte(data.String()), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(base, "rollout-demo-first.jsonl"), []byte(data.String()), 0600); err != nil {
 		t.Fatal(err)
 	}
 	status := herdr.AgentStatus{PaneID: "one", TerminalID: "original", CodexActivity: true, Output: "› " + long[:35] + "…\n\n• " + reply}
 	key := herdr.ActivitySessionID(status)
-	srv := New(Config{HistoryLinks: map[string]string{key: "approved"}})
+	srv := New(Config{RequestSources: []string{request.Codex}, HistoryLinks: map[string]string{key: "first"}})
 	unconfirmed := status
 	unconfirmed.Output = ""
 	if srv.sessionSnapshot(unconfirmed, "").Archive != nil {
@@ -104,6 +104,30 @@ func TestScopedHistoryRestoresAbbreviatedUserText(t *testing.T) {
 	if snapshot.Activity == nil || !snapshot.Activity.Recovered || snapshot.Activity.Earlier != 3 || snapshot.Activity.Messages == nil || snapshot.Activity.Session == key || snapshot.AttachmentSession != key || snapshot.Archive != nil || len(snapshot.Files) != 0 {
 		t.Fatal("incorrect history scope")
 	}
+	if snapshot.Delivery != nil {
+		t.Fatal("reading history granted write access")
+	}
+	c := &testConversation{done: make(chan struct{})}
+	defer c.Close()
+	srv.chats = map[string]*linkedChat{"exact": {thread: c, source: request.Codex, healthy: true, current: request.ChatPage{Revision: "live"}}}
+	route := srv.sessionSnapshot(status, "").Delivery
+	if route == nil || route.Key != "exact" || route.Revision != "live" {
+		t.Fatal("confirmed live history lost the independent send link")
+	}
+	blocked := status
+	blocked.Waiting = true
+	if srv.sessionSnapshot(blocked, "").Delivery != nil {
+		t.Fatal("pending prompt acquired a send link")
+	}
+	srv.requests.SetOnline(request.Codex, true)
+	srv.requests.Open(request.Request{ID: "ask", Source: request.Codex, Session: "first", Questions: []request.Question{{Text: "Choose an option"}}}, nil)
+	for _, frame := range []herdr.AgentStatus{status, unconfirmed} {
+		got := srv.sessionSnapshot(frame, "")
+		if !got.Waiting || !got.NativeRequest || len(got.NativeRequestIDs) != 1 || got.NativeRequestIDs[0] != "ask" || got.Delivery != nil || got.Archive != nil && got.Archive.Delivery != nil || got.TerminalRevision != "" {
+			t.Fatal("a pending linked question appeared as a verification wait")
+		}
+	}
+	srv.requests.Resolve("ask")
 	ms := *snapshot.Activity.Messages
 	if len(ms) != 4 || ms[2].Role != "user" || ms[2].Text != long || ms[3].Role != "agent" {
 		t.Fatal("lost original text or role")
@@ -115,11 +139,11 @@ func TestScopedHistoryRestoresAbbreviatedUserText(t *testing.T) {
 		}
 	}
 	redraw := srv.sessionSnapshot(status, "")
-	if redraw.Archive == nil || redraw.Activity.Messages != nil || len(redraw.Archive.Page.Rows) != 4 || redraw.Archive.Page.Rows[2].Text != long || redraw.Archive.Session != snapshot.Activity.Session || redraw.Archive.Page.Rows[2].Timestamp != ms[2].Timestamp {
+	if redraw.Archive == nil || redraw.Archive.Delivery == nil || *redraw.Archive.Delivery != *route || redraw.Activity.Messages != nil || len(redraw.Archive.Page.Rows) != 4 || redraw.Archive.Page.Rows[2].Text != long || redraw.Archive.Session != snapshot.Activity.Session || redraw.Archive.Page.Rows[2].Timestamp != ms[2].Timestamp {
 		t.Fatal("redraw lost the separate read-only thread")
 	}
 	next := strings.Repeat("More detail. ", 1200)
-	f, err := os.OpenFile(filepath.Join(base, "rollout-demo-approved.jsonl"), os.O_APPEND|os.O_WRONLY, 0600)
+	f, err := os.OpenFile(filepath.Join(base, "rollout-demo-first.jsonl"), os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		t.Fatal(err)
 	}

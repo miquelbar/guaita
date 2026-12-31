@@ -376,6 +376,13 @@ const fetch=async (url,{body})=>{
  await send('Example',true);
  assert.equal(writes.length,3);
  assert.equal(writes[2].body.get('terminal_revision'),'revision');
+ terminal=false;
+ terminalRevision='';
+ await send('Example',true);
+ assert.equal(writes.length,4);
+ assert.equal(writes[3].url,'/api/chats/exact');
+ assert.equal(JSON.parse(writes[3].body).revision,'new');
+ assert.equal(deferred,null);
  assert.equal(drafts.get(draftKey).text,'Example');
  assert.equal(sending,false);
 })().catch(err=>{console.error(err);process.exitCode=1});

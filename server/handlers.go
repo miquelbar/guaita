@@ -908,6 +908,7 @@ type wsPayload struct {
 	Interaction       *interactionSnapshot     `json:"interaction,omitempty"`
 	CodexActivity     bool                     `json:"codex_activity,omitempty"`
 	TerminalRevision  string                   `json:"terminal_revision,omitempty"`
+	Delivery          *deliveryRoute           `json:"delivery,omitempty"`
 	Archive           *transcriptView          `json:"archive,omitempty"`
 	Activity          *herdr.ActivitySnapshot  `json:"activity,omitempty"`
 	PaneID            string                   `json:"pane_id,omitempty"`
@@ -1311,13 +1312,14 @@ func (s *Server) HandleStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsPayload {
 	s.maskConsumedWaiting(&status)
+	activity := s.activitySnapshot(status)
+	archive := s.archiveView(status, activity)
+	delivery := s.historyDelivery(&status, activity, archive)
 	interaction := snapshotInteraction(status)
 	if interaction != nil && interaction.Input == herdr.InteractionReview {
 		status.PromptType = herdr.PromptTerminalReview
 		status.PromptOptions = nil
 	}
-	activity := s.activitySnapshot(status)
-	archive := s.archiveView(status, activity)
 	var questionID string
 	if interaction != nil && interaction.Input != herdr.InteractionReview {
 		questionID = interaction.ID
@@ -1340,6 +1342,7 @@ func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsP
 		Interaction:       interaction,
 		CodexActivity:     status.CodexActivity,
 		Archive:           archive,
+		Delivery:          delivery,
 		TerminalRevision:  s.terminalRevision(status, activity),
 		Activity:          activity,
 		PaneID:            status.PaneID,

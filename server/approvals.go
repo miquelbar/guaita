@@ -8,6 +8,7 @@ import (
 
 	"guaita/herdr"
 	"guaita/notify"
+	"guaita/request"
 )
 
 const approvalRedrawWindow = 4 * time.Second
@@ -116,23 +117,7 @@ func (s *Server) pollStatusLocked(preferred string) (herdr.AgentStatus, []herdr.
 	}
 	for i, pane := range waiting {
 		if items := inbox(pane.NativeSession); len(items) > 0 {
-			pane.NativeRequest = true
-			pane.PromptType = herdr.PromptTerminalReview
-			pane.PromptInput = herdr.InteractionReview
-			var questions []string
-			for _, item := range items {
-				pane.NativeRequestIDs = append(pane.NativeRequestIDs, item.ID)
-				for _, q := range item.Questions {
-					if q.Text != "" {
-						questions = append(questions, q.Text)
-					}
-				}
-			}
-			pane.PromptText = strings.Join(questions, "\n\n")
-			if pane.PromptText == "" {
-				pane.PromptText = "Open Requests to answer this request."
-			}
-			pane.PromptOptions = nil
+			setNativeRequest(&pane, items)
 		}
 		if pane.PaneID == "" || !shouldNotifyInteraction(pane) {
 			continue
@@ -169,6 +154,26 @@ func (s *Server) pollStatusLocked(preferred string) (herdr.AgentStatus, []herdr.
 	status = s.withPrompt(status)
 	s.dispatchWaitingStatuses(notifications)
 	return status, waiting, preferred, nil
+}
+
+func setNativeRequest(pane *herdr.AgentStatus, items []request.Request) {
+	pane.NativeRequest = true
+	pane.PromptType = herdr.PromptTerminalReview
+	pane.PromptInput = herdr.InteractionReview
+	var questions []string
+	for _, item := range items {
+		pane.NativeRequestIDs = append(pane.NativeRequestIDs, item.ID)
+		for _, q := range item.Questions {
+			if q.Text != "" {
+				questions = append(questions, q.Text)
+			}
+		}
+	}
+	pane.PromptText = strings.Join(questions, "\n\n")
+	if pane.PromptText == "" {
+		pane.PromptText = "Open Requests to answer this request."
+	}
+	pane.PromptOptions = nil
 }
 
 func promptContent(status herdr.AgentStatus) string {

@@ -109,7 +109,43 @@ func (s *Server) archiveView(status herdr.AgentStatus, activity *herdr.ActivityS
 	if err != nil {
 		return nil
 	}
-	return &transcriptView{Session: thread.Metadata().ID, Page: page, Delivery: s.linkedDelivery(request.Codex, id)}
+	return &transcriptView{Session: thread.Metadata().ID, Page: page}
+}
+
+// A redraw can change the reader without changing the linked conversation.
+// Keep requests and delivery scoped to the exact thread shown in Chat.
+func (s *Server) historyDelivery(status *herdr.AgentStatus, activity *herdr.ActivitySnapshot, archive *transcriptView) *deliveryRoute {
+	if status.NativeRequest || s.requests == nil || (archive == nil && (activity == nil || !activity.Recovered)) {
+		return nil
+	}
+	id := s.cfg.HistoryLinks[herdr.ActivitySessionID(*status)]
+	if id == "" {
+		return nil
+	}
+	session := request.ID("history", id)
+	if archive != nil && archive.Session != session || archive == nil && activity.Session != session {
+		return nil
+	}
+	if s.requests.HasSession(request.Codex, id) {
+		// Project the inbox on this view only. Never assign a native identity
+		// to the terminal or make a history link authorize terminal actions.
+		items := s.inboxBySession()(herdr.NativeSession{Agent: "codex", Kind: "id", Value: id})
+		if len(items) > 0 {
+			status.Waiting = true
+			status.PromptID = ""
+			setNativeRequest(status, items)
+		}
+		return nil
+	}
+	if status.Waiting {
+		return nil
+	}
+	route := s.linkedDelivery(request.Codex, id)
+	if archive != nil {
+		archive.Delivery = route
+		return nil
+	}
+	return route
 }
 
 // Only the terminal view may target an unverified screen. A fresh poll

@@ -3029,16 +3029,14 @@ const workspaceScript = attachmentScript + `
             if (terminalKey) params.set('terminal_key', '1');
             if (composer) params.set('message', '1');
             if (composer && !questionID && sessionID) params.set('session_id', sessionID);
-            let direct = null;
-            if (composer && !questionID && terminalRevision) {
+            const direct = composer && !questionID && !sharing && !shell.classList.contains('terminal-mode') ? delivery : null;
+            if (composer && !questionID && terminalRevision && !direct) {
                 if (sharing) {
                     report('Wait for a verified conversation before sharing files.', true);
                     return;
                 }
                 if (shell.classList.contains('terminal-mode')) {
                     params.set('terminal_revision', terminalRevision);
-                } else if (delivery) {
-                    direct = delivery;
                 } else {
                     if (retry) {
                         report('Thread unverified. Draft kept. Check Chat before retrying.', true);
@@ -3074,11 +3072,20 @@ const workspaceScript = attachmentScript + `
                 }
                 if (direct) {
                     const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
-                    const response = await fetch('/api/chats/'+direct.key, {
-                        method:'POST', headers:{'Content-Type':'application/json'}, signal:AbortSignal.timeout(20000),
-                        body:JSON.stringify({text:action,revision:direct.revision,nonce})
-                    });
-                    if (!response.ok) throw Error(response.status===409 ? 'Thread changed. Draft kept.' : 'Delivery unconfirmed. Check history before retrying.');
+                    let response;
+                    try {
+                        response = await fetch('/api/chats/'+direct.key, {
+                            method:'POST', headers:{'Content-Type':'application/json'}, signal:AbortSignal.timeout(20000),
+                            body:JSON.stringify({text:action,revision:direct.revision,nonce})
+                        });
+                    } catch {
+                        draftsToReview.set(sentKey, { draft, at });
+                        throw Error(reviewSubmission);
+                    }
+                    if (!response.ok) {
+                        if (response.status >= 500) draftsToReview.set(sentKey, { draft, at });
+                        throw Error(response.status===409 ? 'Thread changed. Draft kept.' : reviewSubmission);
+                    }
                     if (retry) draftsToReview.delete(sentKey);
                     if (drafts.get(sentKey)===draft) drafts.delete(sentKey);
                     if (sentKey===draftKey) report('Sent to linked conversation');
@@ -3232,7 +3239,7 @@ const workspaceScript = attachmentScript + `
                 }
                 terminalRevision = data.terminal_revision || '';
                 transcriptID = data.archive?.session || (data.activity?.recovered ? data.activity.session : '');
-                delivery = data.archive?.delivery || null;
+                delivery = data.delivery || data.archive?.delivery || null;
                 latestMessages = data.activity?.messages;
                 if (next !== active) {
                     active = next;
