@@ -112,3 +112,13 @@ func TestHistoryIgnoresToolVolumeAndRefreshesAfterRewrite(t *testing.T) {
 		t.Fatal("stale transcript after rewrite")
 	}
 }
+
+func TestHistoryIgnoresWorkerLifecycleAroundAnswer(t *testing.T) {
+	prompt := strings.Repeat("Review every section of this sample. ", 100)
+	reply := "The final report includes all reviewed rows."
+	messages := []ActivityMessage{{Role: "user", Text: prompt}, {Role: "agent", Text: reply}}
+	screen := "› " + prompt[:120] + "…\n• Started `/root/worker`\n• " + reply + "\n• Interacted with `/root/worker`\n• Completed `/root/worker`\n• Working (12s)"
+	if n, ok := historyBoundary(messages, screen); !ok || n != 1 {
+		t.Fatal("worker lifecycle displaced the verified answer")
+	}
+}
