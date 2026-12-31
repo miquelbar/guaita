@@ -73,7 +73,7 @@ function mountChat(choose,reportOperation){
         }
     }
     async function load(){
-        const res=await fetch('/api/chats?discover=1',{cache:'no-store'});
+        const res=await fetch('/api/chats?discover=1',{cache:'no-store',signal:AbortSignal.timeout(45000)});
         if(!res.ok)throw Error();
         const data=await res.json();
         const chats=data.linked||[];
@@ -85,7 +85,12 @@ function mountChat(choose,reportOperation){
     }
     function select(chat,unavailable=false){
         if(!chat&&unavailable)el('empty').textContent='Conversation disconnected. Choose a session.';
-        if(current?.key===chat?.key)return;
+        if(current?.key===chat?.key){
+            const changed=current?.info.features?.join()!==chat?.info.features?.join();
+            current=chat;
+            if(changed)buttons();
+            return;
+        }
         abort?.abort();
         abort=new AbortController();
         current=chat;
@@ -234,7 +239,7 @@ function mountChat(choose,reportOperation){
         managing=true;buttons();
         try{
             const body=new URLSearchParams(link?{source:c.source,id:c.info.id}:{key:current.key});
-            const r=await fetch('/api/chats',{method:'POST',body});
+            const r=await fetch('/api/chats',{method:'POST',body,signal:AbortSignal.timeout(20000)});
             if(!r.ok)throw Error();
             if(link)choose((await r.json()).key);
             await load();
@@ -262,20 +267,24 @@ function mountChat(choose,reportOperation){
     draft.form.onsubmit=async e=>{
         e.preventDefault();if(el('send').disabled)return;
         const chat=current;
-        sending.add(chat.key);buttons();
-        const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
-        const payload={text:draft.value,revision:page.revision,model:page.turn?'':model.value,nonce};
         let result='Delivery unconfirmed. Check history before retrying.';
+        sending.add(chat.key);
         try{
+            buttons();
+            const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+            const payload={text:draft.value,revision:page.revision,model:page.turn?'':model.value,nonce};
             const res=await fetch('/api/chats/'+chat.key,{method:'POST',body:JSON.stringify(payload),headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(20000)});
             if(res.ok){
                 const ack=await res.json();
                 result=ack.receipt?'Provider accepted · '+ack.receipt.slice(-8):'Submitted · awaiting confirmation in history';
                 drafts.delete(chat.key);if(current?.key===chat.key){draft.value=''}
             }else if(res.status===409)result='Conversation changed. Check the latest messages before sending.';
-        }catch{}
-        reports.set(chat.key,result);if(current?.key===chat.key)el('receipt').textContent=result;
-        sending.delete(chat.key);buttons();
+        }catch{}finally{
+            sending.delete(chat.key);
+            reports.set(chat.key,result);
+            if(current?.key===chat.key)el('receipt').textContent=result;
+            buttons();
+        }
     };
     if(available){
         el('link').onclick=()=>manage(true);

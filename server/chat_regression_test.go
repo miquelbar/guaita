@@ -270,7 +270,7 @@ const fetch=(url,options)=>new Promise(resolve=>pending.push({url,resolve}));
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 const setTimeout=fn=>setImmediate(fn);
 const responseForms=()=>()=>{};
-const crypto=require('node:crypto').webcrypto;
+let crypto=require('node:crypto').webcrypto;
 function Option(text,value){this.text=text;this.value=value}
 function el(id){
     if(id==='available')return null;
@@ -307,6 +307,15 @@ async function live(key){
     pending.shift().resolve({ok:true,status:204});
     await flush();
     assert.equal(el('state').textContent,'Ready');
+    assert.equal(el('send').disabled,false);
+    app.select({key:'b',info:{features:['history']}});
+    assert.equal(el('send').disabled,true);
+    select('b');
+    assert.equal(el('send').disabled,false);
+    crypto={getRandomValues(){throw Error('unavailable')}};
+    await el('draft').form.onsubmit({preventDefault(){}});
+    assert.equal(el('draft').disabled,false);
+    assert.equal(el('draft').value,'next');
     assert.equal(el('send').disabled,false);
 })().catch(err=>{console.error(err);process.exitCode=1});
 `
@@ -370,6 +379,77 @@ const fetch=async (url,{body})=>{
  assert.equal(drafts.get(draftKey).text,'Example');
  assert.equal(sending,false);
 })().catch(err=>{console.error(err);process.exitCode=1});
+`
+	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+}
+
+func TestComposerRecoversFromStalledSendWithoutAutomaticReplay(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	part := func(from, to string) string {
+		start := strings.Index(workspaceScript, from)
+		return workspaceScript[start : start+strings.Index(workspaceScript[start:], to)]
+	}
+	script := `
+let submit;
+const form={addEventListener:(_,fn)=>submit=fn};
+` + part("function needsReview(", "function confirmReviewedDraft(") +
+		part("function updateSendButton()", "function setOpen(") +
+		part("function cancelDeferred()", "clearButton.addEventListener(") +
+		part("form.addEventListener('submit', event => {\n            event.preventDefault();\n            if (deferred)", "input.addEventListener('keydown',") + `
+const assert=require('node:assert/strict');
+const active='pane',draftKey='draft',sessionID='live',fileSession='',transcriptID='history';
+const drafts=new Map([[draftKey,{text:'Example',questionID:''}]]),draftsToReview=new Map();
+const input={value:'Example'},sendButton={},clearButton={},restoreButton={},settingsButton={};
+const list={querySelectorAll:()=>[]},launchModel={},launchMode={},agent={},createButton={},herdrAvailable=false;
+const dictation={active:()=>false,update:()=>false},attachments={ready:()=>false,update(){}};
+const activeQuestion='',connected=true,pendingSelection=null,changingSessions=false,confirmsSubmission=false;
+let sending=false,sendingDraftPane='',openingQuestion='',queuedChoice=null,deferred=null,delivery=null,terminalRevision='';
+const report=()=>{},showDraft=()=>{},viewURL=x=>x,draftContextChanged=()=>false,onSend=()=>{},onSuccess=null;
+const shell={classList:{contains:()=>false}},linked=null,latestMessages=[],reviewSubmission='unconfirmed';
+let calls=0;
+const click=()=>submit({preventDefault(){},submitter:sendButton});
+const AbortSignal={timeout(ms){assert.equal(ms,20000);return globalThis.AbortSignal.timeout(5)}};
+const fetch=async (url,{signal})=>{
+ calls++;
+ if(calls===1)return new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(signal.reason)));
+ return calls===2?{status:504,ok:false}:{status:200,ok:true};
+};
+const guard=setTimeout(()=>process.exit(1),2000);
+(async()=>{
+ const first=click();
+ assert.equal(sendButton.disabled,true);
+ await first;
+ assert.equal(input.readOnly,false);
+ assert.equal(sendButton.disabled,false);
+ assert.equal(sendButton.textContent,'Retry');
+ assert.equal(drafts.get(draftKey).text,'Example');
+ await submit({preventDefault(){}});
+ assert.equal(calls,1);
+ await click();
+ assert.equal(sendButton.textContent,'Retry');
+ await click();
+ assert.equal(calls,3);
+ assert.equal(draftsToReview.size,0);
+ assert.equal(drafts.size,0);
+ drafts.set(draftKey,{text:'Example',questionID:''});
+ terminalRevision='changed';
+ await click();
+ assert.equal(sendButton.textContent,'Cancel');
+ assert.equal(sendButton.disabled,false);
+ await click();
+ assert.equal(deferred,null);
+ assert.equal(sendButton.textContent,'Send');
+ terminalRevision='';
+ resumeDeferred();
+ assert.equal(calls,3);
+ assert.equal(drafts.size,1);
+ clearTimeout(guard);
+})().catch(err=>{console.error(err);process.exit(1)});
 `
 	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)

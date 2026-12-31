@@ -2300,7 +2300,7 @@ const workspaceScript = attachmentScript + `
         const drafts = new Map();
         const draftsToReview = new Map();
         let draftKey = '';
-        const reviewSubmission = 'The agent did not confirm the response. Review Terminal. Your draft is still here.';
+        const reviewSubmission = 'Delivery unconfirmed. Check Chat before retrying to avoid a duplicate.';
         const pendingSubmission = 'Sent to terminal. Check Chat or Terminal for confirmation.';
         const staleDraft = 'This draft belongs to an earlier prompt. Copy anything you want to keep, then use Clear.';
         const createForm = panel.querySelector('form.session-create');
@@ -2595,10 +2595,11 @@ const workspaceScript = attachmentScript + `
             restoreButton.disabled = sending || recording;
             attachments.update(fileSession,connected && active && !terminalRevision && !activeQuestion && !recording && !sending && !changingSessions && pendingSelection === null && !draftContextChanged(draft));
             clearButton.disabled = !active || (!draft && !attachments.ready()) || input.readOnly || pendingSelection !== null || changingSessions;
-            sendButton.textContent = sendingDraftPane && sendingDraftPane === active ? 'Sending…' : 'Send';
-            sendButton.title = terminalRevision && !delivery ? 'Waiting for thread verification' : 'Send';
-            sendButton.disabled = Boolean(deferred) || recording || !connected || !active || (Boolean(activeQuestion) && !acceptsQuestionReply) || pendingSelection !== null ||
-                sending || changingSessions || (!input.value.trim() && (activeQuestion || !attachments.ready())) || needsReview(draft) || draftContextChanged(draft);
+            const retry = needsReview(draft);
+            sendButton.textContent = deferred ? 'Cancel' : sendingDraftPane && sendingDraftPane === active ? 'Sending…' : retry ? 'Retry' : 'Send';
+            sendButton.title = deferred ? 'Cancel verification and keep draft' : retry ? reviewSubmission : terminalRevision && !delivery ? 'Waiting for thread verification' : 'Send';
+            sendButton.disabled = recording || !connected || !active || (Boolean(activeQuestion) && !acceptsQuestionReply) || pendingSelection !== null ||
+                sending || changingSessions || (!input.value.trim() && (activeQuestion || !attachments.ready())) || draftContextChanged(draft);
             launchModel.disabled = launchMode.disabled = agent.disabled = createButton.disabled = !connected || !herdrAvailable || !agent.value ||
                 loadingAgents || changingSessions || pendingSelection !== null;
             for (const close of list.querySelectorAll('.session-close')) {
@@ -2986,7 +2987,7 @@ const workspaceScript = attachmentScript + `
             send(job.draft.text, true);
         }
 
-        async function send(action, composer = false, label = '', questionID = '', terminalKey = false) {
+        async function send(action, composer = false, label = '', questionID = '', terminalKey = false, retry = false) {
             if (composer && deferred) return;
             const sentKey = draftKey;
             const sharing = composer && !activeQuestion && attachments.ready();
@@ -2997,7 +2998,7 @@ const workspaceScript = attachmentScript + `
                 report(staleDraft, true);
                 return;
             }
-            if (composer && needsReview(draft)) {
+            if (composer && needsReview(draft) && !retry) {
                 const pending = draftsToReview.get(draftKey).pending;
                 report(pending ? pendingSubmission : reviewSubmission, !pending);
                 return;
@@ -3039,9 +3040,13 @@ const workspaceScript = attachmentScript + `
                 } else if (delivery) {
                     direct = delivery;
                 } else {
+                    if (retry) {
+                        report('Thread unverified. Draft kept. Check Chat before retrying.', true);
+                        return;
+                    }
                     if (!deferred) {
                         deferred = { key:sentKey, thread:transcriptID, draft, until:Date.now()+15000, timer:setTimeout(cancelDeferred,15000) };
-                        report('Verifying thread for up to 15 seconds. Edit to cancel.');
+                        report('Verifying thread for up to 15 seconds. Cancel keeps your draft.');
                         updateSendButton();
                     }
                     return;
@@ -3060,6 +3065,7 @@ const workspaceScript = attachmentScript + `
                 const at = new Date();
                 if (sharing) {
                     const result = await attachments.share(target,action);
+                    if (retry) draftsToReview.delete(sentKey);
                     if (drafts.get(sentKey) === draft) drafts.delete(sentKey);
                     if (active === target && targetSession === sessionID) onSend(result.text,target,{questionID,at,composer});
                     if (active === target) report(result.status === 202 ? pendingSubmission : 'Sent to agent');
@@ -3073,12 +3079,20 @@ const workspaceScript = attachmentScript + `
                         body:JSON.stringify({text:action,revision:direct.revision,nonce})
                     });
                     if (!response.ok) throw Error(response.status===409 ? 'Thread changed. Draft kept.' : 'Delivery unconfirmed. Check history before retrying.');
+                    if (retry) draftsToReview.delete(sentKey);
                     if (drafts.get(sentKey)===draft) drafts.delete(sentKey);
                     if (sentKey===draftKey) report('Sent to linked conversation');
                     if (onSuccess) onSuccess();
                     return;
                 }
-                const response = await fetch(viewURL('/action'), { method: 'POST', body: params });
+                let response;
+                try {
+                    response = await fetch(viewURL('/action'), { method: 'POST', body: params, signal: AbortSignal.timeout(20000) });
+                } catch {
+                    if (!composer) throw Error('Delivery unconfirmed. Check the current prompt.');
+                    draftsToReview.set(sentKey, { draft, at });
+                    throw Error(reviewSubmission);
+                }
                 if (composer && response.status === 202) {
                     draftsToReview.set(sentKey, { draft, at, pending: true });
                     if (drafts.get(sentKey) === draft) drafts.delete(sentKey);
@@ -3089,7 +3103,7 @@ const workspaceScript = attachmentScript + `
                     return;
                 }
                 if (!response.ok) {
-                    if (composer && response.status === 504) draftsToReview.set(sentKey, { draft, at });
+                    if (composer && [502,504].includes(response.status)) draftsToReview.set(sentKey, { draft, at });
                     const messages = {
                         400: 'Invalid message. Check the text and try again.',
                         412: 'Read the entire option in Codex before choosing it.',
@@ -3099,11 +3113,12 @@ const workspaceScript = attachmentScript + `
                             composer ? 'The session changed or needs input. Review Chat before sending.' : 'This request was already handled.',
                         422: 'This pane is not ready for multiline input. Check the agent in Terminal.',
                         429: 'A message is already being sent to this session.',
-                        502: 'Could not confirm delivery. Review the current prompt in Terminal.',
+                        502: composer ? reviewSubmission : 'Could not confirm delivery. Review the current prompt in Terminal.',
                         504: composer ? reviewSubmission : 'The agent did not confirm the response. Review the current prompt in Terminal.'
                     };
                     throw new Error(messages[response.status] || 'The agent did not accept the message.');
                 }
+                if (retry) draftsToReview.delete(sentKey);
                 if (composer && drafts.get(sentKey) === draft) {
                     drafts.delete(sentKey);
                 }
@@ -3169,7 +3184,17 @@ const workspaceScript = attachmentScript + `
         });
         form.addEventListener('submit', event => {
             event.preventDefault();
-            send(input.value, true);
+            if (deferred) return cancelDeferred();
+            const draft = drafts.get(draftKey);
+            if (needsReview(draft)) {
+                // A keyboard shortcut or automatic resume cannot authorize a duplicate.
+                if (event.submitter !== sendButton || sendButton.disabled || sendButton.textContent !== 'Retry') {
+                    report(reviewSubmission, true);
+                    return;
+                }
+                return send(input.value, true, '', '', false, true);
+            }
+            return send(input.value, true);
         });
         input.addEventListener('keydown', event => {
             if (event.key === 'Enter' && !event.isComposing && (event.ctrlKey || event.metaKey)) {
