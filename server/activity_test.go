@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"guaita/herdr"
+	"guaita/request"
 )
 
 func TestUnboundScreensNeverCreateMessages(t *testing.T) {
@@ -158,7 +159,7 @@ func TestTerminalDeliveryRequiresFreshDestination(t *testing.T) {
 	st := herdr.AgentStatus{PaneID: "one", TerminalID: "original", CodexActivity: true, Output: "visible output", Title: "Example", Panes: []herdr.PaneSummary{{PaneID: "one", Agent: "sample"}}}
 	key := herdr.ActivitySessionID(st)
 	t.Setenv("CODEX_HOME", t.TempDir())
-	s := New(Config{HistoryLinks: map[string]string{key: "fixture"}})
+	s := New(Config{HistoryLinks: map[string]string{key: "fixture"}, RequestSources: []string{request.Codex}})
 	s.statusProvider = func() (herdr.AgentStatus, error) { return st, nil }
 	writes := 0
 	s.messageSender = func(pane, text string) error {
@@ -183,6 +184,10 @@ func TestTerminalDeliveryRequiresFreshDestination(t *testing.T) {
 	check(key, "", false)
 	check("", revision, false)
 	check(key, revision, true)
+	s.requests.SetOnline(request.Codex, true)
+	s.requests.Open(request.Request{ID: "ask", Source: request.Codex, Session: "fixture", Questions: []request.Question{{Text: "Example?"}}}, nil)
+	check(key, revision, false)
+	s.requests.Resolve("ask")
 	if s.offerAttachments(attachmentOffer{Pane: "one", Session: key}, "sample message") != 409 || writes != 1 {
 		t.Fatal("file bypass")
 	}

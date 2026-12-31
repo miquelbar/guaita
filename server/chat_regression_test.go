@@ -320,28 +320,53 @@ func TestHistoryComposerKeepsDraftOnConflict(t *testing.T) {
 	if err != nil {
 		t.Skip("node unavailable")
 	}
-	start := strings.Index(workspaceScript, "async function send(action, composer")
+	start := strings.Index(workspaceScript, "function cancelDeferred()")
 	end := strings.Index(workspaceScript[start:], "clearButton.addEventListener(")
 	script := workspaceScript[start:start+end] + `
 const assert=require('node:assert/strict');
-const active='pane',draftKey='draft',sessionID='live',terminalRevision='revision',terminalName='Demo';
+const crypto=require('node:crypto').webcrypto;
+const active='pane',draftKey='draft',sessionID='live';
+let terminalRevision='revision',transcriptID='history',deferred=null,delivery=null;
 const drafts=new Map([[draftKey,{text:'Example',questionID:''}]]),attachments={ready:()=>false};
 const dictation={active:()=>false},draftContextChanged=()=>false,needsReview=()=>false;
 const activeQuestion='',connected=true,pendingSelection=null,changingSessions=false,confirmsSubmission=false;
-let sending=false,sendingDraftPane='',openingQuestion='',queuedChoice=null,accepted=false,writes=0;
-const window={confirm:()=>accepted},report=()=>{},showDraft=()=>{},updateSendButton=()=>{},viewURL=x=>x;
+let sending=false,sendingDraftPane='',openingQuestion='',queuedChoice=null,terminal=false;
+const report=()=>{},showDraft=()=>{},updateSendButton=()=>{},viewURL=x=>x;
+const shell={classList:{contains:()=>terminal}},linked=null,latestMessages=[];
+const writes=[];
 const fetch=async (url,{body})=>{
- writes++;
- assert.equal(body.get('session_id'),'live');
- assert.equal(body.get('terminal_revision'),'revision');
+ writes.push({url,body});
  return {status:409,ok:false};
 };
 (async()=>{
  await send('Example',true);
- assert.equal(writes,0);
- accepted=true;
  await send('Example',true);
- assert.equal(writes,1);
+ assert.equal(writes.length,0);
+ transcriptID='other'; resumeDeferred();
+ assert.equal(deferred,null);
+ assert.equal(writes.length,0);
+ await send('Example',true);
+ deferred.until=0;
+ resumeDeferred();
+ assert.equal(writes.length,0);
+ await send('Example',true);
+ terminalRevision='';
+ resumeDeferred();resumeDeferred();
+ await Promise.resolve();
+ assert.equal(writes.length,1);
+ assert.equal(writes[0].body.get('session_id'),'live');
+ assert.equal(writes[0].body.has('terminal_revision'),false);
+ terminalRevision='revision';
+ delivery={key:'exact',revision:'new'};
+ await send('Example',true);
+ assert.equal(writes.length,2);
+ assert.equal(writes[1].url,'/api/chats/exact');
+ assert.equal(JSON.parse(writes[1].body).revision,'new');
+ assert.equal(JSON.parse(writes[1].body).text,'Example');
+ terminal=true;
+ await send('Example',true);
+ assert.equal(writes.length,3);
+ assert.equal(writes[2].body.get('terminal_revision'),'revision');
  assert.equal(drafts.get(draftKey).text,'Example');
  assert.equal(sending,false);
 })().catch(err=>{console.error(err);process.exitCode=1});

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,8 +16,9 @@ import (
 // A confirmed read-only thread can outlive a redraw. Never use its identity
 // for terminal actions, files, attachments, model selection or delivery.
 type transcriptView struct {
-	Session string           `json:"session"`
-	Page    request.ChatPage `json:"page"`
+	Delivery *deliveryRoute   `json:"delivery,omitempty"`
+	Session  string           `json:"session"`
+	Page     request.ChatPage `json:"page"`
 }
 
 // Registrations are bounded by the private profile, never by browser input.
@@ -107,11 +109,11 @@ func (s *Server) archiveView(status herdr.AgentStatus, activity *herdr.ActivityS
 	if err != nil {
 		return nil
 	}
-	return &transcriptView{Session: thread.Metadata().ID, Page: page}
+	return &transcriptView{Session: thread.Metadata().ID, Page: page, Delivery: s.linkedDelivery(request.Codex, id)}
 }
 
-// A terminal-only send from an unverified history view requires explicit
-// intent for this observation. A fresh poll must still produce the same view.
+// Only the terminal view may target an unverified screen. A fresh poll
+// must still produce the same observation before sending.
 func (s *Server) terminalRevision(status herdr.AgentStatus, activity *herdr.ActivitySnapshot) string {
 	key := herdr.ActivitySessionID(status)
 	if !status.CodexActivity || key == "" || status.Waiting || (activity != nil && activity.Messages != nil) {
@@ -134,5 +136,47 @@ func (s *Server) acceptsTerminalRevision(status herdr.AgentStatus, revision stri
 	if !status.CodexActivity || (status.NativeSession.Value == "" && s.cfg.HistoryLinks[herdr.ActivitySessionID(status)] == "") {
 		return revision == ""
 	}
+	if status.NativeSession.Value == "" && s.requests != nil && s.requests.HasSession(request.Codex, s.cfg.HistoryLinks[herdr.ActivitySessionID(status)]) {
+		return false
+	}
 	return s.terminalRevision(status, s.activitySnapshot(status)) == revision
+}
+
+// Delivery requires a separate, live write grant for this exact provider and
+// thread. The history link alone is never a delivery capability.
+type deliveryRoute struct {
+	Key      string `json:"key"`
+	Revision string `json:"revision"`
+}
+
+func (s *Server) linkedDelivery(source, id string) *deliveryRoute {
+	if source == "" || id == "" || s.requests == nil || s.requests.HasSession(source, id) {
+		return nil
+	}
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	var route *deliveryRoute
+	for key, c := range s.chats {
+		if c.source != source {
+			continue
+		}
+		select {
+		case <-c.thread.Done():
+			continue
+		default:
+		}
+		info := c.thread.Metadata()
+		if info.ID != id {
+			continue
+		}
+		c.mu.Lock()
+		ok := c.healthy && c.current.Revision != "" && slices.Contains(info.Features, "send") && (c.current.Turn == "" || slices.Contains(info.Features, "steer"))
+		revision := c.current.Revision
+		c.mu.Unlock()
+		if !ok || route != nil {
+			return nil
+		}
+		route = &deliveryRoute{Key: key, Revision: revision}
+	}
+	return route
 }

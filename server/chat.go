@@ -291,6 +291,10 @@ func (s *Server) chatAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method == "POST" {
+		if s.requests.HasSession(c.source, c.thread.Metadata().ID) {
+			http.Error(w, "Question pending", 409)
+			return
+		}
 		var body struct{ Revision, Nonce, Text, Model string }
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&body) != nil {
 			http.Error(w, "Bad request", 400)

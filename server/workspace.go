@@ -2350,7 +2350,7 @@ const workspaceScript = attachmentScript + `
         let openingQuestion = '';
         let queuedChoice = null;
         let listSignature = '';
-        let terminalRevision = '', terminalName = '';
+        let terminalRevision = '', transcriptID = '', delivery = null, deferred = null;
         let connected = false;
         let activeQuestion = '';
         let acceptsQuestionReply = false;
@@ -2596,8 +2596,8 @@ const workspaceScript = attachmentScript + `
             attachments.update(fileSession,connected && active && !terminalRevision && !activeQuestion && !recording && !sending && !changingSessions && pendingSelection === null && !draftContextChanged(draft));
             clearButton.disabled = !active || (!draft && !attachments.ready()) || input.readOnly || pendingSelection !== null || changingSessions;
             sendButton.textContent = sendingDraftPane && sendingDraftPane === active ? 'Sending…' : 'Send';
-            sendButton.title = terminalRevision && !activeQuestion ? 'Send to terminal · ' + terminalName : 'Send';
-            sendButton.disabled = recording || !connected || !active || (Boolean(activeQuestion) && !acceptsQuestionReply) || pendingSelection !== null ||
+            sendButton.title = terminalRevision && !delivery ? 'Waiting for thread verification' : 'Send';
+            sendButton.disabled = Boolean(deferred) || recording || !connected || !active || (Boolean(activeQuestion) && !acceptsQuestionReply) || pendingSelection !== null ||
                 sending || changingSessions || (!input.value.trim() && (activeQuestion || !attachments.ready())) || needsReview(draft) || draftContextChanged(draft);
             launchModel.disabled = launchMode.disabled = agent.disabled = createButton.disabled = !connected || !herdrAvailable || !agent.value ||
                 loadingAgents || changingSessions || pendingSelection !== null;
@@ -2843,6 +2843,7 @@ const workspaceScript = attachmentScript + `
         }
 
         async function changeSessions(action, params) {
+            cancelDeferred();
             if (changingSessions || !connected || pendingSelection !== null) return;
             changingSessions = true;
             const creating = action === 'create';
@@ -2900,6 +2901,7 @@ const workspaceScript = attachmentScript + `
             }
         });
         list.addEventListener('click', async event => {
+            cancelDeferred();
             const close = event.target.closest('.session-close');
             if (close) {
                 const name = close.parentElement.querySelector('.session-name').textContent;
@@ -2949,7 +2951,35 @@ const workspaceScript = attachmentScript + `
             }
         });
 
+        terminalButton.addEventListener('click', cancelDeferred);
+        window.addEventListener('pagehide', cancelDeferred);
+
+        function cancelDeferred() {
+            if (!deferred) return;
+            clearTimeout(deferred.timer);
+            deferred = null;
+            report('Message not sent. Draft kept.', true);
+            updateSendButton();
+        }
+
+        function resumeDeferred() {
+            if (!deferred) return;
+            const job = deferred;
+            if (Date.now() >= job.until || !connected || job.key !== draftKey || drafts.get(job.key) !== job.draft ||
+                activeQuestion || pendingSelection !== null || changingSessions || linked || sending ||
+                shell.classList.contains('terminal-mode') || (job.thread && job.thread !== transcriptID)) {
+                cancelDeferred();
+                return;
+            }
+            if (terminalRevision && !delivery) return;
+            if (!delivery && !Array.isArray(latestMessages)) return cancelDeferred();
+            clearTimeout(job.timer);
+            deferred = null;
+            send(job.draft.text, true);
+        }
+
         async function send(action, composer = false, label = '', questionID = '', terminalKey = false) {
+            if (composer && deferred) return;
             const sentKey = draftKey;
             const sharing = composer && !activeQuestion && attachments.ready();
             if ((!action.trim() && !sharing) || (composer && dictation.active()) || (sharing && activeQuestion)) return;
@@ -2990,13 +3020,24 @@ const workspaceScript = attachmentScript + `
             if (terminalKey) params.set('terminal_key', '1');
             if (composer) params.set('message', '1');
             if (composer && !questionID && sessionID) params.set('session_id', sessionID);
+            let direct = null;
             if (composer && !questionID && terminalRevision) {
                 if (sharing) {
                     report('Wait for a verified conversation before sharing files.', true);
                     return;
                 }
-                if (!window.confirm('The live thread is unverified. Send this message to terminal ' + terminalName + ' (' + target + ')?')) return;
-                params.set('terminal_revision', terminalRevision);
+                if (shell.classList.contains('terminal-mode')) {
+                    params.set('terminal_revision', terminalRevision);
+                } else if (delivery) {
+                    direct = delivery;
+                } else {
+                    if (!deferred) {
+                        deferred = { key:sentKey, thread:transcriptID, draft, until:Date.now()+15000, timer:setTimeout(cancelDeferred,15000) };
+                        report('Verifying thread for up to 15 seconds. Edit to cancel.');
+                        updateSendButton();
+                    }
+                    return;
+                }
             }
             if (composer && action.includes('\n')) params.set('multiline', '1');
             sending = true;
@@ -3014,6 +3055,18 @@ const workspaceScript = attachmentScript + `
                     if (drafts.get(sentKey) === draft) drafts.delete(sentKey);
                     if (active === target && targetSession === sessionID) onSend(result.text,target,{questionID,at,composer});
                     if (active === target) report(result.status === 202 ? pendingSubmission : 'Sent to agent');
+                    if (onSuccess) onSuccess();
+                    return;
+                }
+                if (direct) {
+                    const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+                    const response = await fetch('/api/chats/'+direct.key, {
+                        method:'POST', headers:{'Content-Type':'application/json'}, signal:AbortSignal.timeout(20000),
+                        body:JSON.stringify({text:action,revision:direct.revision,nonce})
+                    });
+                    if (!response.ok) throw Error(response.status===409 ? 'Thread changed. Draft kept.' : 'Delivery unconfirmed. Check history before retrying.');
+                    if (drafts.get(sentKey)===draft) drafts.delete(sentKey);
+                    if (sentKey===draftKey) report('Sent to linked conversation');
                     if (onSuccess) onSuccess();
                     return;
                 }
@@ -3072,6 +3125,7 @@ const workspaceScript = attachmentScript + `
         }
 
         clearButton.addEventListener('click', () => {
+            cancelDeferred();
             if (!activeQuestion) attachments.clear();
             drafts.delete(draftKey);
             showDraft();
@@ -3090,6 +3144,7 @@ const workspaceScript = attachmentScript + `
         });
         input.addEventListener('input', () => {
             resizeDraft();
+            cancelDeferred();
             if (input.value) {
                 const questionID = drafts.get(draftKey)?.questionID ?? replyTarget();
                 const draft = { text: input.value, questionID };
@@ -3120,6 +3175,7 @@ const workspaceScript = attachmentScript + `
             send,
             disconnect() {
                 connected = false;
+                cancelDeferred();
                 settings.close();
                 updateSendButton();
             },
@@ -3142,7 +3198,8 @@ const workspaceScript = attachmentScript + `
                     showDraft();
                 }
                 terminalRevision = data.terminal_revision || '';
-                terminalName = data.title || next;
+                transcriptID = data.archive?.session || (data.activity?.recovered ? data.activity.session : '');
+                delivery = data.archive?.delivery || null;
                 latestMessages = data.activity?.messages;
                 if (next !== active) {
                     active = next;
@@ -3185,6 +3242,8 @@ const workspaceScript = attachmentScript + `
                 updateChat(data.chats || []);
                 updatePermissions(data,activeSession);
                 renderList(panes);
+                if (data.waiting || data.native_request) cancelDeferred();
+                else resumeDeferred();
                 updateSendButton();
             }
         };

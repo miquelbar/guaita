@@ -95,3 +95,37 @@ func TestSelectionPerBrowserView(t *testing.T) {
 		t.Error("phone moved")
 	}
 }
+
+func TestDeliveryRequiresUniqueLiveGrant(t *testing.T) {
+	s := New(Config{RequestSources: []string{"demo"}})
+	c := &testConversation{done: make(chan struct{})}
+	chat := &linkedChat{thread: c, source: "demo", healthy: true, current: request.ChatPage{Revision: "revision"}}
+	s.chats = map[string]*linkedChat{"key": chat}
+	check := func(want bool) {
+		t.Helper()
+		got := s.linkedDelivery("demo", "first")
+		if (got != nil) != want || got != nil && (got.Key != "key" || got.Revision != "revision") {
+			t.Fatal("incorrect delivery grant")
+		}
+	}
+	check(true)
+	if s.linkedDelivery("other", "first") != nil || s.linkedDelivery("demo", "different") != nil {
+		t.Fatal("provider or thread mismatch")
+	}
+	s.chats["duplicate"] = chat
+	check(false)
+	delete(s.chats, "duplicate")
+	chat.healthy = false
+	check(false)
+	chat.healthy = true
+	chat.current.Turn = "busy"
+	check(false)
+	chat.current.Turn = ""
+	s.requests.SetOnline("demo", true)
+	s.requests.Open(request.Request{ID: "ask", Source: "demo", Session: "first", Questions: []request.Question{{Text: "Example?"}}}, nil)
+	check(false)
+	s.requests.Resolve("ask")
+	check(true)
+	c.Close()
+	check(false)
+}
