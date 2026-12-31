@@ -68,26 +68,29 @@ func (b BridgeProvider) List(ctx context.Context) ([]ThreadInfo, error) {
 	}
 	return list, nil
 }
-func (b BridgeProvider) Link(ctx context.Context, id string, _ *Store) (Conversation, error) {
+func (b BridgeProvider) Link(ctx context.Context, id string, store *Store) (Conversation, error) {
+	if store == nil {
+		store = NewStore(nil, nil)
+	}
 	list, err := b.List(ctx)
 	if err != nil {
 		return nil, err
 	}
 	for _, info := range list {
 		if info.ID == id {
-			return &bridgeChat{provider: b, info: info, done: make(chan struct{}), claims: make(map[string]bool)}, nil
+			return &bridgeChat{store: store, provider: b, info: info, done: make(chan struct{})}, nil
 		}
 	}
 	return nil, ErrUnavailable
 }
 
 type bridgeChat struct {
+	store    *Store
 	provider BridgeProvider
 	info     ThreadInfo
 	done     chan struct{}
 	once     sync.Once
 	mu       sync.Mutex
-	claims   map[string]bool
 }
 
 func (c *bridgeChat) Metadata() ThreadInfo    { return c.info }
@@ -115,7 +118,7 @@ func (c *bridgeChat) Page(ctx context.Context, cursor string) (ChatPage, error) 
 func (c *bridgeChat) Send(ctx context.Context, revision, nonce, text, model string) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if strings.TrimSpace(text) == "" || len(text) > 120<<10 || nonce == "" || len(nonce) > 128 || c.claims[nonce] || len(c.claims) >= 4096 || (model != "" && !slices.Contains(c.info.Models, model)) {
+	if strings.TrimSpace(text) == "" || len(text) > 120<<10 || nonce == "" || len(nonce) > 128 || (model != "" && !slices.Contains(c.info.Models, model)) {
 		return "", ErrInvalid
 	}
 	p, err := c.Page(ctx, "")
@@ -127,7 +130,9 @@ func (c *bridgeChat) Send(ctx context.Context, revision, nonce, text, model stri
 		return "", ErrUnavailable
 	default:
 	}
-	c.claims[nonce] = true
+	if err := c.store.reserveDelivery("Bridge", c.info.ID, revision, nonce); err != nil {
+		return "", err
+	}
 	var ack struct{ Session, Nonce, Receipt string }
 	payload := map[string]string{"session": c.info.ID, "revision": revision, "nonce": nonce, "text": text, "model": model, "turn": p.Turn}
 	if c.provider.call(ctx, "send", payload, &ack) != nil || ack.Session != c.info.ID || ack.Nonce != nonce || ack.Receipt == "" {

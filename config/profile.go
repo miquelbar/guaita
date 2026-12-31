@@ -149,3 +149,20 @@ func (s *ProfileStore) LoadHistoryLinks() (map[string]string, error) {
 	}
 	return links, nil
 }
+
+// LoadDeliveries restores the bounded, content-free send reservation log.
+func (s *ProfileStore) LoadDeliveries() ([][3]string, error) {
+	var rows [][3]string
+	if s == nil {
+		return nil, nil
+	}
+	err := readPrivateJSON(s.path+".deliveries", 2<<20, &rows)
+	return rows, err
+}
+
+func (s *ProfileStore) SaveDeliveries(rows [][3]string) error {
+	if s == nil {
+		return nil
+	}
+	return writePrivateJSON(s.path+".deliveries", rows)
+}

@@ -14,6 +14,12 @@ A provider owns its session identifiers, durable message log, author roles, mode
 
 In-process integrations implement ChatProvider and Conversation in request/chat.go. Events invalidate a snapshot. Providers without events return a nil channel for periodic refresh. The service publishes a changed suffix only when the viewer supplies the matching base revision. Other viewers get a complete current window. Removing the link closes its connection. It does not terminate the underlying agent.
 
+## Selection and delivery
+
+Each dashboard window has its own terminal selection. An initial visit with one standalone linked conversation opens its chat. Choosing a terminal overrides this default. If a selected link disappears, the composer waits for a new selection or the same provider and session to be explicitly linked again. This does not create another remote pairing.
+
+The built-in send paths reserve a nonce and base revision before dispatch. With a profile, Guaita keeps the last 4,096 reservations in a private file adjacent to the configuration, with the suffix `.deliveries`. Each reservation contains digests of the provider and session, revision and nonce. A pending question or another send on the same latest revision blocks dispatch. When delivery is uncertain, check history before retrying. The provider remains responsible for durable idempotency.
+
 ## Private bridge for another client
 
 Run a trusted local adapter in a private directory owned by the account running Guaita, with directory permissions 0700. Pass its absolute Unix socket path to Guaita with the option below. The adapter implements HTTP over the socket. Browser input cannot select a socket or upstream host.

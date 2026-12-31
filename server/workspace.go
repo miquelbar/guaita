@@ -936,6 +936,15 @@ const workspaceCSS = `
 
 const workspaceScript = attachmentScript + `
     /* session-chat.js */
+    // One selection per browser document, shared by polling and WebSocket.
+    const workspaceView = typeof window === 'undefined' ? '' :
+        Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,'0')).join('');
+    function viewURL(path) {
+        if (!workspaceView) return path;
+        const params = new URLSearchParams({view:workspaceView});
+        if (typeof history.state?.pane === 'string') params.set('initialPane',history.state.pane);
+        return path + '?' + params;
+    }
     function setSessionState(element, text, color, state = '') {
         const label = element.querySelector('span');
         if (label.textContent !== text) label.textContent = text;
@@ -1063,7 +1072,7 @@ const workspaceScript = attachmentScript + `
     function projectFileLink(file, label) {
         const group = document.createElement('span');
         group.className = 'project-file';
-        const url = '/api/activity/file/' + file.id;
+        const url = viewURL('/api/activity/file/' + file.id);
         const link = document.createElement('a');
         link.href = url;
         link.target = '_blank';
@@ -1082,7 +1091,7 @@ const workspaceScript = attachmentScript + `
         if (image || file.type === 'application/pdf') {
             const download = document.createElement('a');
             download.download = file.name;
-            download.href = url + '?download';
+            download.href = url + (workspaceView ? '&download' : '?download');
             download.textContent = 'Download';
             group.append(download);
         } else {
@@ -2555,7 +2564,7 @@ const workspaceScript = attachmentScript + `
             permissionResult.dataset.error = 'false';
             permissionResult.textContent = 'Waiting for the agent…';
             try {
-                const response = await fetch('/api/panes/permissions', {method:'POST',
+                const response = await fetch(viewURL('/api/panes/permissions'), {method:'POST',
                     body:new URLSearchParams({pane_id:active, version:control.version, action})});
                 if (target !== settingsTarget) return;
                 if (!response.ok) throw new Error();
@@ -2687,6 +2696,9 @@ const workspaceScript = attachmentScript + `
         const badge = document.querySelector('.session-identity .session-state');
         let chats = [], latestPanes = [], chosen = '', linked = null;
         let paneLabel = '', firstFrame = true, awaitingLink = false;
+        let restoreChat = history.state?.conversation;
+        let expiredLink = false;
+        const identity = item => JSON.stringify([item.source,item.info.id]);
         let initialLink = /^[a-f0-9]{32}$/.test(location.hash.slice(1)) ? location.hash.slice(1) : '';
         const chat = host ? mountChat(key => {
             initialLink = key;
@@ -2697,43 +2709,62 @@ const workspaceScript = attachmentScript + `
         function updateChat(inventory) {
             if (!chat) return;
             chats = inventory;
+            if (restoreChat && !chosen && !awaitingLink && (!initialLink || !chats.some(c=>c.key===initialLink))) {
+                const restored = chats.find(c=>identity(c)===restoreChat);
+                if (restored) initialLink=restored.key;
+            }
             if (initialLink) {
                 if (chats.some(c => c.key === initialLink)) {
+                    expiredLink = false;
                     chosen = initialLink;
                     initialLink = '';
                     awaitingLink = false;
                     chatButton.click();
                 } else if (!awaitingLink) {
                     initialLink = '';
+                    expiredLink = true;
                     reportOperation('This link has expired. Choose a session.',true);
                     setOpen(true);
                 }
             } else if (new URLSearchParams(location.search).has('sessions')) {
                 if (chats.length === 1) chosen = chats[0].key;
                 else setOpen(true);
-            } else if (firstFrame && !active && chats.length === 1) chosen = chats[0].key;
+            } else if (firstFrame && !restoreChat && typeof history.state?.pane !== 'string' &&
+                       chats.length === 1 && (!active || !chats[0].pane)) {
+                chosen = chats[0].key;
+                chatButton.click();
+            }
             firstFrame = false;
             // Losing pane identity must never retarget an open provider conversation.
             if (!chosen && linked?.pane && linked.pane === active && !shell.classList.contains('terminal-mode') &&
                 chats.some(c=>c.key===linked.key && c.pane!==active)) chosen = linked.key;
-            if (location.search === '?sessions=1' || chosen && location.hash !== '#'+chosen) {
-                history.replaceState(null,'',location.pathname+(chosen ? '#'+chosen : ''));
-            }
             if (chosen && !chats.some(c => c.key === chosen)) {
                 chosen = '';
-                history.replaceState(null,'',location.pathname);
+                history.replaceState({conversation:restoreChat},'',location.pathname);
                 setOpen(true);
+                expiredLink = true;
                 reportOperation('Conversation disconnected. Choose a session.',true);
             }
-            linked = chosen ? chats.find(c => c.key === chosen) : chats.find(c => c.pane && c.pane === active);
-            const detached = Boolean(linked && (!linked.pane || linked.pane !== active));
+            if (chosen) {
+                const item = chats.find(c=>c.key===chosen);
+                const ref = identity(item);
+                if (restoreChat === ref && linked?.key !== chosen) setOpen(false);
+                restoreChat = ref;
+                if (history.state?.conversation !== ref || location.hash !== '#'+chosen || location.search === '?sessions=1') {
+                    history.replaceState({conversation:ref},'',location.pathname+'#'+chosen);
+                }
+            } else if (location.search === '?sessions=1') history.replaceState(null,'',location.pathname);
+            // Keep the terminal composer hidden while a selected link is missing.
+            const unavailable = !chosen && Boolean(restoreChat || expiredLink);
+            linked = chosen ? chats.find(c => c.key === chosen) : unavailable ? null : chats.find(c => c.pane && c.pane === active);
+            const detached = unavailable || Boolean(linked && (!linked.pane || linked.pane !== active));
             if (detached && shell.classList.contains('terminal-mode')) chatButton.click();
             terminalButton.disabled = detached;
             if (settings.open && settingsTarget !== permissionTarget()) settings.close();
-            host.hidden = !linked;
-            shell.classList.toggle('has-linked',Boolean(linked));
-            chat.select(linked);
-            const displayName = linked ? linked.info.name || linked.source : paneLabel;
+            host.hidden = !linked && !unavailable;
+            shell.classList.toggle('has-linked',Boolean(linked) || unavailable);
+            chat.select(linked,unavailable);
+            const displayName = unavailable ? 'Choose a session' : linked ? linked.info.name || linked.source : paneLabel;
             if (paneTitle.textContent !== displayName) paneTitle.textContent = displayName;
             if (!linked) {
                 paneTitle.title = paneLabel;
@@ -2855,7 +2886,7 @@ const workspaceScript = attachmentScript + `
             reportOperation(creating ? 'Starting session…' : 'Closing session…');
             updateSendButton();
             try {
-                const response = await fetch('/api/panes/' + action, {
+                const response = await fetch(viewURL('/api/panes/' + action), {
                     method: 'POST',
                     body: new URLSearchParams(params)
                 });
@@ -2869,10 +2900,9 @@ const workspaceScript = attachmentScript + `
                 if (!response.ok) throw new Error('Session operation failed');
                 if (creating) {
                     const result = await response.json();
-                    if (chosen || initialLink) {
-                        chosen = initialLink = '';
-                        history.replaceState(null,'',location.pathname);
-                    }
+                    expiredLink = false; restoreChat = null;
+                    chosen = initialLink = '';
+                    history.replaceState({pane:result.pane_id},'',location.pathname);
                     resetModes();
                     if (result.ready) {
                         reportOperation('');
@@ -2925,16 +2955,17 @@ const workspaceScript = attachmentScript + `
             if (button.dataset.chatKey) {
                 initialLink = '';
                 chosen = button.dataset.chatKey;
-                history.replaceState(null,'',location.pathname+'#'+chosen);
+                expiredLink = false; restoreChat = null;
                 chatButton.click();
                 updateChat(chats);
                 renderList(latestPanes);
                 return;
             }
+            expiredLink = false; restoreChat = null;
+            history.replaceState({pane:id},'',location.pathname);
             if (chosen || initialLink) {
                 chosen = initialLink = '';
                 linked = null;
-                history.replaceState(null,'',location.pathname);
                 updateChat(chats);
                 renderList(latestPanes);
             }
@@ -2945,7 +2976,7 @@ const workspaceScript = attachmentScript + `
             updateSendButton();
             selectionTimer = setTimeout(() => finishSelection('Session switch timed out.', true), 8000);
             try {
-                const response = await fetch('/api/panes/select', {
+                const response = await fetch(viewURL('/api/panes/select'), {
                     method: 'POST',
                     body: new URLSearchParams({ pane_id: id })
                 });
@@ -3015,7 +3046,7 @@ const workspaceScript = attachmentScript + `
                     if (onSuccess) onSuccess();
                     return;
                 }
-                const response = await fetch('/action', { method: 'POST', body: params });
+                const response = await fetch(viewURL('/action'), { method: 'POST', body: params });
                 if (composer && response.status === 202) {
                     draftsToReview.set(sentKey, { draft, at, pending: true });
                     if (drafts.get(sentKey) === draft) drafts.delete(sentKey);

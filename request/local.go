@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -43,20 +44,22 @@ func (d CodexDaemon) Link(ctx context.Context, id string, store *Store) (Convers
 }
 func (t *LocalThread) Metadata() ThreadInfo { return t.Info }
 
+var localGeneration atomic.Uint64
+
 type LocalThread struct {
-	Info         ThreadInfo
-	rpc          *rpcConnection
-	mu           sync.Mutex
-	seq          int
-	responses    chan rpcMessage
-	events       chan struct{}
-	done         chan struct{}
-	store        *Store
-	lastRevision string
-	claims       map[string]bool
-	active       map[string]bool
-	issued       map[string]bool
-	pending      map[string]string
+	owner     uint64
+	Info      ThreadInfo
+	rpc       *rpcConnection
+	mu        sync.Mutex
+	seq       int
+	responses chan rpcMessage
+	events    chan struct{}
+	done      chan struct{}
+	store     *Store
+
+	active  map[string]bool
+	issued  map[string]bool
+	pending map[string]string
 }
 
 func dialLocal(ctx context.Context, path, id string, store *Store) (*LocalThread, error) {
@@ -68,7 +71,7 @@ func dialLocal(ctx context.Context, path, id string, store *Store) (*LocalThread
 		return nil, ErrUnavailable
 	}
 	c.SetReadLimit(32 << 20)
-	t := &LocalThread{Info: ThreadInfo{ID: id}, store: store, rpc: &rpcConnection{conn: c}, responses: make(chan rpcMessage, 1), events: make(chan struct{}, 1), done: make(chan struct{}), claims: make(map[string]bool), issued: make(map[string]bool), pending: make(map[string]string)}
+	t := &LocalThread{owner: localGeneration.Add(1), Info: ThreadInfo{ID: id}, store: store, rpc: &rpcConnection{conn: c}, responses: make(chan rpcMessage, 1), events: make(chan struct{}, 1), done: make(chan struct{}), issued: make(map[string]bool), pending: make(map[string]string)}
 	go t.read()
 	var init struct{ UserAgent string }
 	if t.call(ctx, "initialize", map[string]any{"clientInfo": map[string]string{"name": "guaita", "version": "1"}, "capabilities": map[string]bool{"experimentalApi": true}}, &init) != nil || t.rpc.write(map[string]string{"method": "initialized"}) != nil {
@@ -117,11 +120,11 @@ func (t *LocalThread) read() {
 		t.Close()
 		close(t.done)
 		for _, id := range t.pending {
-			t.store.Resolve(id)
+			t.store.resolveOwned(t.owner, id)
 		}
 		t.mu.Lock()
 		for id := range t.active {
-			t.store.Resolve(id)
+			t.store.resolveOwned(t.owner, id)
 		}
 		t.mu.Unlock()
 	}()
@@ -157,13 +160,13 @@ func (t *LocalThread) read() {
 				continue
 			}
 			t.pending[string(m.ID)] = r.ID
-			t.store.Open(r, func(_ context.Context, a Answers) error {
+			t.store.openOwned(t.owner, r, func(_ context.Context, a Answers) error {
 				return t.rpc.write(map[string]any{"id": m.ID, "result": respond(a)})
 			})
 		case "serverRequest/resolved":
 			k := string(p.RequestID)
 			if id := t.pending[k]; id != "" {
-				t.store.Resolve(id)
+				t.store.resolveOwned(t.owner, id)
 				delete(t.pending, k)
 			}
 		case "item/completed", "turn/started", "turn/completed", "thread/status/changed":
@@ -326,7 +329,7 @@ func (t *LocalThread) page(ctx context.Context, cursor string) (ChatPage, error)
 	}
 	for key := range previous {
 		if !t.active[key] {
-			t.store.Resolve(key)
+			t.store.resolveOwned(t.owner, key)
 		}
 	}
 	raw, _ := json.Marshal(page)
@@ -344,15 +347,16 @@ var ErrUnknownDelivery = errors.New("delivery unconfirmed")
 func (t *LocalThread) Send(ctx context.Context, revision, nonce, text, model string) (string, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if (model != "" && !slices.Contains(t.Info.Models, model)) || strings.TrimSpace(text) == "" || len(text) > 120<<10 || nonce == "" || len(nonce) > 128 || t.claims[nonce] || len(t.claims) >= 4096 {
+	if (model != "" && !slices.Contains(t.Info.Models, model)) || strings.TrimSpace(text) == "" || len(text) > 120<<10 || nonce == "" || len(nonce) > 128 {
 		return "", ErrInvalid
 	}
 	p, err := t.page(ctx, "")
-	if err != nil || p.Revision != revision || t.lastRevision == revision || t.store.HasSession(Codex, t.Info.ID) || (p.Turn != "" && model != "") {
+	if err != nil || p.Revision != revision || (p.Turn != "" && model != "") {
 		return "", ErrUnavailable
 	}
-	t.claims[nonce] = true
-	t.lastRevision = revision
+	if err := t.store.reserveDelivery(Codex, t.Info.ID, revision, nonce); err != nil {
+		return "", err
+	}
 	return t.send(ctx, p.Turn, text, model, nonce)
 }
 
@@ -402,7 +406,7 @@ func (t *LocalThread) openAsync(turn string, item threadItem) {
 		}
 		req.Questions = append(req.Questions, question)
 	}
-	t.store.Open(req, func(ctx context.Context, a Answers) error {
+	t.store.openOwned(t.owner, req, func(ctx context.Context, a Answers) error {
 		t.mu.Lock()
 		defer t.mu.Unlock()
 		p, err := t.page(ctx, "")
@@ -419,7 +423,7 @@ func (t *LocalThread) openAsync(turn string, item threadItem) {
 		if _, err := t.send(ctx, turn, text, "", id); err != nil {
 			return err
 		}
-		t.store.Resolve(id)
+		t.store.resolveOwned(t.owner, id)
 		t.signal()
 		return nil
 	})

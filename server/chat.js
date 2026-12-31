@@ -8,13 +8,15 @@ function mountChat(choose,reportOperation){
     const root=host.shadowRoot;
     const el=id=>root.getElementById(id)||document.getElementById(id);
     const available=el('available'),model=el('model'),draft=el('draft'),timeline=el('timeline');
-    let choices=[],current=null,abort=null,page=null,version='',prior=[],online=false,waiting=false,busy=false;
+    let choices=[],current=null,abort=null,page=null,version='',prior=[],online=false,waiting=false,managing=false;
+    const sending=new Set();
+    const isBusy=()=>managing||sending.has(current?.key);
     let questionOnly=false,extraQuestions=[],liveRequests=[];
     let forms=[];
     const responses=el('responses');
     const renderForms=responseForms(responses,el('receipt'),true);
     function syncForms(){
-        renderForms(forms,online&&!busy,current?.key);
+        renderForms(forms,online&&!isBusy(),current?.key);
         el('composer').hidden=waiting;
         updateJump();
     }
@@ -56,6 +58,7 @@ function mountChat(choose,reportOperation){
     const label=c=>c.source+' · '+(c.info.name || 'Conversation')+' · '+c.info.id.slice(-8);
     const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
     function buttons(){
+        const busy=isBusy();
         syncForms();
         const features=current?.info.features||[];
         const connected=online&&!!page&&features.includes('send')&&(!page.turn||features.includes('steer'));
@@ -81,7 +84,8 @@ function mountChat(choose,reportOperation){
         buttons();
         reportOperation(data.offline?.length?'Unavailable · '+data.offline.join(', '):'');
     }
-    function select(chat){
+    function select(chat,unavailable=false){
+        if(!chat&&unavailable)el('empty').textContent='Conversation disconnected. Choose a session.';
         if(current?.key===chat?.key)return;
         abort?.abort();
         abort=new AbortController();
@@ -162,7 +166,7 @@ function mountChat(choose,reportOperation){
                     const resume=document.createElement('button');
                     resume.textContent='Quote in new message';
                     resume.onclick=()=>{
-                        if(busy||waiting||!row.isConnected)return;
+                        if(isBusy()||waiting||!row.isConnected)return;
                         const quote=item.text.split('\n').map(line=>'> '+line).join('\n')+'\n';
                         if(!draft.value.startsWith(quote))draft.value=quote+draft.value;
                         draft.oninput();
@@ -209,13 +213,13 @@ function mountChat(choose,reportOperation){
                     waiting=forms.length>0;
                     const follow=timeline.scrollHeight-timeline.clientHeight-timeline.scrollTop<65;
                     syncForms();
-                    el('state').textContent=waiting?'Needs input':page.turn?'Working':'Ready';
                     display();
                     if(added&&follow)responses.scrollIntoView({block:'start'});
                     updateJump();
                 }
                 online=true;
-            draft.placeholder='Message';
+                el('state').textContent=waiting?'Needs input':page?.turn?'Working':'Ready';
+                draft.placeholder='Message';
                 buttons();
             }catch{
                 if(signal.aborted)return;
@@ -225,10 +229,10 @@ function mountChat(choose,reportOperation){
     }
     async function manage(link){
         const c=choices[available.value];
-        if(busy||!(link?c:current))return;
+        if(isBusy()||!(link?c:current))return;
         if(!link&&!confirm('Remove paired access to '+label(current)+'? The agent will keep running.'))return;
         if(link&&!confirm('Share history and allow replies for '+label(c)+'?'))return;
-        busy=true;buttons();
+        managing=true;buttons();
         try{
             const body=new URLSearchParams(link?{source:c.source,id:c.info.id}:{key:current.key});
             const r=await fetch('/api/chats',{method:'POST',body});
@@ -236,7 +240,7 @@ function mountChat(choose,reportOperation){
             if(link)choose((await r.json()).key);
             await load();
         }catch{reportOperation('Could not change the link. Start a first turn in the client, then refresh.',true)}
-        finally{busy=false;buttons()}
+        finally{managing=false;buttons()}
     }
     el('older').onclick=async()=>{
         const signal=abort.signal,button=el('older'),cursor=page.cursor,anchor=(prior[0]||page.rows[0])?.id;
@@ -259,7 +263,7 @@ function mountChat(choose,reportOperation){
     draft.form.onsubmit=async e=>{
         e.preventDefault();if(el('send').disabled)return;
         const chat=current;
-        busy=true;buttons();
+        sending.add(chat.key);buttons();
         const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
         const payload={text:draft.value,revision:page.revision,model:page.turn?'':model.value,nonce};
         let result='Delivery unconfirmed. Check history before retrying.';
@@ -268,11 +272,11 @@ function mountChat(choose,reportOperation){
             if(res.ok){
                 const ack=await res.json();
                 result=ack.receipt?'Provider accepted · '+ack.receipt.slice(-8):'Submitted · awaiting confirmation in history';
-                drafts.delete(chat.key);if(current===chat){draft.value=''}
+                drafts.delete(chat.key);if(current?.key===chat.key){draft.value=''}
             }else if(res.status===409)result='Conversation changed. Check the latest messages before sending.';
         }catch{}
-        reports.set(chat.key,result);if(current===chat)el('receipt').textContent=result;
-        busy=false;buttons();
+        reports.set(chat.key,result);if(current?.key===chat.key)el('receipt').textContent=result;
+        sending.delete(chat.key);buttons();
     };
     if(available){
         el('link').onclick=()=>manage(true);

@@ -1,0 +1,97 @@
+package server
+
+import (
+	"context"
+	"net/http/httptest"
+	"net/url"
+	"testing"
+	"time"
+
+	"guaita/herdr"
+	"guaita/request"
+)
+
+type pausedProvider struct{ wait, started chan struct{} }
+
+func (p pausedProvider) List(ctx context.Context) ([]request.ThreadInfo, error) { return nil, nil }
+
+func (p pausedProvider) Link(ctx context.Context, id string, _ *request.Store) (request.Conversation, error) {
+	if p.wait != nil {
+		close(p.started)
+		select {
+		case <-p.wait:
+		case <-ctx.Done():
+		}
+	}
+	return nil, request.ErrUnavailable
+}
+
+func changeFixtureLink(s *Server, source, id, key string) int {
+	r := httptest.NewRequest("POST", "http://localhost/api/chats", nil)
+	r.PostForm = url.Values{"source": {source}, "id": {id}, "key": {key}}
+	w := httptest.NewRecorder()
+	s.changeChat(w, r)
+	return w.Code
+}
+
+func TestSlowProviderDoesNotBlockAnotherLink(t *testing.T) {
+	p := pausedProvider{make(chan struct{}), make(chan struct{})}
+	s := New(Config{ChatProviders: map[string]request.ChatProvider{"slow": p, "fast": pausedProvider{}}})
+	done := make(chan int, 1)
+	go func() { done <- changeFixtureLink(s, "slow", "demo", "") }()
+	<-p.started
+	unrelated := make(chan int, 1)
+	go func() { unrelated <- changeFixtureLink(s, "fast", "other", "") }()
+	_, _ = s.sessionChats(herdr.AgentStatus{})
+	select {
+	case status := <-unrelated:
+		if status != 502 {
+			t.Error("other link did not reach provider")
+		}
+	case <-time.After(time.Second):
+		t.Error("other link blocked until slow link released")
+	}
+	close(p.wait)
+	<-done
+}
+
+func TestRelinkAfterProviderExit(t *testing.T) {
+	c := &testConversation{done: make(chan struct{}), changes: make(chan struct{})}
+	c.Close()
+	s := New(Config{ChatProviders: map[string]request.ChatProvider{"source": pausedProvider{}}})
+	s.chats = map[string]*linkedChat{"gone": {key: "gone", source: "source", thread: c}}
+	visible, _ := s.sessionChats(herdr.AgentStatus{})
+	before := changeFixtureLink(s, "source", "first", "")
+	r := httptest.NewRequest("GET", "http://localhost/api/chats", nil)
+	r.RemoteAddr = "127.0.0.1:4123"
+	w := httptest.NewRecorder()
+	s.chatsAPI(w, r)
+	after := changeFixtureLink(s, "source", "first", "")
+	t.Logf("visible=%d before list=%d list=%d after list=%d", len(visible), before, w.Code, after)
+	if len(visible) != 0 || before != 502 || before != after {
+		t.Error("read changed relink outcome")
+	}
+}
+
+func TestSelectionPerBrowserView(t *testing.T) {
+	s := New(Config{})
+	a := httptest.NewRequest("GET", "http://localhost/", nil)
+	a.URL.RawQuery = "view=11111111111111111111111111111111"
+	a.RemoteAddr = "127.0.0.1:50001"
+	b := httptest.NewRequest("GET", "http://localhost/", nil)
+	b.URL.RawQuery = "view=22222222222222222222222222222222"
+	b.RemoteAddr = "127.0.0.1:50002"
+	m := httptest.NewRequest("GET", "http://localhost/", nil)
+	m.URL.RawQuery = a.URL.RawQuery
+	m.RemoteAddr = "192.0.2.1:50003"
+	s.selectPane(a, "one")
+	s.selectPane(m, "mobile")
+	s.selectPane(b, "two")
+	t.Logf("a=%s b=%s mobile=%s", s.preferredPane(a), s.preferredPane(b), s.preferredPane(m))
+	if s.preferredPane(a) != "one" || s.preferredPane(b) != "two" {
+		t.Error("second desktop window moves first")
+	}
+	if s.preferredPane(m) != "mobile" {
+		t.Error("phone moved")
+	}
+}

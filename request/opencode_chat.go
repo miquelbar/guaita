@@ -44,14 +44,13 @@ func (s *openCodeSource) List(ctx context.Context) ([]ThreadInfo, error) {
 }
 
 type openChat struct {
-	source       *openCodeSource
-	store        *Store
-	info         ThreadInfo
-	mu           sync.Mutex
-	lastRevision string
-	claims       map[string]bool
-	done         chan struct{}
-	once         sync.Once
+	source *openCodeSource
+	store  *Store
+	info   ThreadInfo
+	mu     sync.Mutex
+
+	done chan struct{}
+	once sync.Once
 }
 
 func (s *openCodeSource) Link(ctx context.Context, id string, store *Store) (Conversation, error) {
@@ -81,7 +80,7 @@ func (s *openCodeSource) Link(ctx context.Context, id string, store *Store) (Con
 			}
 			slices.Sort(info.Models)
 		}
-		return &openChat{source: s, store: store, info: info, claims: make(map[string]bool), done: make(chan struct{})}, nil
+		return &openChat{source: s, store: store, info: info, done: make(chan struct{})}, nil
 	}
 	return nil, ErrUnavailable
 }
@@ -136,11 +135,11 @@ func (c *openChat) Send(ctx context.Context, rev, nonce, text, model string) (st
 		return "", ErrUnavailable
 	default:
 	}
-	if nonce == "" || len(nonce) > 128 || c.claims[nonce] || len(c.claims) >= 4096 || strings.TrimSpace(text) == "" || len(text) > 120<<10 {
+	if nonce == "" || len(nonce) > 128 || strings.TrimSpace(text) == "" || len(text) > 120<<10 {
 		return "", ErrInvalid
 	}
 	p, err := c.Page(ctx, "")
-	if err != nil || rev != p.Revision || c.lastRevision == rev || c.store.HasSession(OpenCode, c.info.ID) {
+	if err != nil || rev != p.Revision {
 		return "", ErrUnavailable
 	}
 	body := map[string]any{"parts": []any{map[string]string{"type": "text", "text": text}}}
@@ -151,8 +150,9 @@ func (c *openChat) Send(ctx context.Context, rev, nonce, text, model string) (st
 		provider, name, _ := strings.Cut(model, "/")
 		body["model"] = map[string]string{"providerID": provider, "modelID": name}
 	}
-	c.claims[nonce] = true
-	c.lastRevision = rev
+	if err := c.store.reserveDelivery(OpenCode, c.info.ID, rev, nonce); err != nil {
+		return "", err
+	}
 	resp, err := c.source.call(ctx, "POST", "/session/"+c.info.ID+"/prompt_async", body)
 	if err != nil {
 		return "", ErrUnknownDelivery

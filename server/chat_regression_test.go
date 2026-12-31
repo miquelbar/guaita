@@ -257,3 +257,60 @@ assert.deepEqual(fragment.children.map(row=>[row.title,row.className.split(' ').
 		t.Fatalf("%v: %s", err, out)
 	}
 }
+
+func TestLinkedSendAndReconnectAreScopedToActiveChat(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	script := chatJS + `
+const assert=require("node:assert/strict");
+const pending=[],elements=new Map();
+const fetch=(url,options)=>new Promise(resolve=>pending.push({url,resolve}));
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
+const setTimeout=fn=>setImmediate(fn);
+const responseForms=()=>()=>{};
+const crypto=require('node:crypto').webcrypto;
+function Option(text,value){this.text=text;this.value=value}
+function el(id){
+    if(id==='available')return null;
+    if(!elements.has(id))elements.set(id,{options:[],form:{},value:'',addEventListener(){},setAttribute(){},replaceChildren(...args){this.options=args}});
+    return elements.get(id);
+}
+const document={getElementById:()=>({shadowRoot:{getElementById:el}}),createDocumentFragment:()=>({})};
+const app=mountChat(()=>{},()=>{});
+const select=key=>app.select({key,info:{features:['send']}});
+async function live(key){
+    const read=pending.shift();
+    assert(read.url.startsWith('/api/chats/'+key+'?'));
+    read.resolve({ok:true,status:200,json:async()=>({page:{revision:'one',rows:[]},version:'v'})});
+    await flush();
+}
+(async()=>{
+    select('a');await live('a');
+    el('draft').value='sample';el('draft').oninput();
+    const sending=el('draft').form.onsubmit({preventDefault(){}});
+    const post=pending.pop();
+    assert.equal(post.url,'/api/chats/a');
+    const old=pending.shift();
+    select('b');await live('b');
+    assert.equal(el('draft').disabled,false);
+    el('draft').value='next';el('draft').oninput();
+    old.resolve({status:410});
+    post.resolve({ok:true,json:async()=>({receipt:'sent'})});
+    await sending;await flush();
+    assert.equal(el('draft').value,'next');
+    assert.equal(el('receipt').textContent,'');
+    pending.shift().resolve({ok:false,status:503});
+    await flush();await flush();
+    assert.equal(el('send').disabled,true);
+    pending.shift().resolve({ok:true,status:204});
+    await flush();
+    assert.equal(el('state').textContent,'Ready');
+    assert.equal(el('send').disabled,false);
+})().catch(err=>{console.error(err);process.exitCode=1});
+`
+	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+}

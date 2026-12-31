@@ -45,6 +45,7 @@ type Answers map[string][]string
 type Respond func(context.Context, Answers) error
 
 type entry struct {
+	owner   uint64
 	request Request
 	respond Respond
 }
@@ -57,6 +58,7 @@ type Snapshot struct {
 
 // Store projects native request events into a shared inbox and claims replies atomically.
 type Store struct {
+	delivery  deliveryLog
 	logs      map[chatIdentity]*questionLog
 	mu        sync.Mutex
 	entries   map[string]*entry
@@ -122,24 +124,39 @@ func (s *Store) SetOnline(source string, online bool) {
 }
 
 func (s *Store) Open(r Request, respond Respond) {
+	s.openOwned(0, r, respond)
+}
+
+// A replacement connection takes over the responder, not the old
+// connection's cleanup or a second opportunity to submit a claimed form.
+func (s *Store) openOwned(owner uint64, r Request, respond Respond) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.entries[r.ID] != nil {
-		return
-	}
 	r.State = "pending"
+	if old := s.entries[r.ID]; old != nil {
+		if old.owner == 0 || owner <= old.owner || old.request.Session != r.Session || old.request.Source != r.Source {
+			return
+		}
+		if old.request.State != "pending" {
+			r.State = "unconfirmed"
+		}
+	}
 	if s.uncertain[r.Source][r.ID] {
 		r.State = "unconfirmed"
 		delete(s.uncertain[r.Source], r.ID)
 	}
-	s.entries[r.ID] = &entry{request: r, respond: respond}
+	s.entries[r.ID] = &entry{owner: owner, request: r, respond: respond}
 	s.signalLocked()
 }
 
 func (s *Store) Resolve(id string) {
+	s.resolveOwned(0, id)
+}
+
+func (s *Store) resolveOwned(owner uint64, id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.entries[id] != nil {
+	if current := s.entries[id]; current != nil && current.owner == owner {
 		s.archiveLocked(s.entries[id].request)
 		delete(s.entries, id)
 		s.signalLocked()

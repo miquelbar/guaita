@@ -92,13 +92,20 @@ func (s *Server) dashboardFor(r *http.Request) (herdr.AgentStatus, string) {
 	preferred := s.preferredPane(r)
 	st := s.dashboardStatus(preferred)
 	if preferred == "" && st.PaneID != "" && len(st.Panes) > 0 {
-		admin := s.isLocalAdmin(r)
+		key := s.viewKey(r)
 		s.mu.Lock()
-		if admin && !s.adminAuto && s.adminPane == "" {
+		if key.id != "" {
+			if v, ok := s.views[key]; ok {
+				preferred = v.pane
+			} else {
+				preferred = st.PaneID
+				s.saveViewLocked(key, preferred)
+			}
+		} else if key.admin && !s.adminAuto && s.adminPane == "" {
 			s.adminPane = st.PaneID
 			preferred = st.PaneID
 		}
-		if !admin && !s.mobileAuto && s.mobilePane == "" {
+		if key.id == "" && !key.admin && !s.mobileAuto && s.mobilePane == "" {
 			s.mobilePane = st.PaneID
 			preferred = st.PaneID
 		}

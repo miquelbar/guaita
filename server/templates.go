@@ -671,7 +671,7 @@ const mobileTemplate = `<!DOCTYPE html>
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), staleAfter);
         try {
-            const response = await fetch('/api/status', { signal: controller.signal, cache: 'no-store' });
+            const response = await fetch(viewURL('/api/status'), { signal: controller.signal, cache: 'no-store' });
             if (lastFrame !== frameAtStart) return;
             if (response.status === 401) {
                 sessionExpired = true;
@@ -710,7 +710,7 @@ const mobileTemplate = `<!DOCTYPE html>
             return;
         }
         const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const socket = new WebSocket(` + "`" + `${protocol}//${location.host}/ws` + "`" + `);
+        const socket = new WebSocket(` + "`" + `${protocol}//${location.host}${viewURL('/ws')}` + "`" + `);
         ws = socket;
         let deadline = setTimeout(() => socket.close(), staleAfter);
         socket.onmessage = event => {
@@ -1670,7 +1670,7 @@ const adminTemplate = `<!DOCTYPE html>
             return;
         }
         const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-        ws = new WebSocket(` + "`" + `${protocol}//${location.host}/ws` + "`" + `);
+        ws = new WebSocket(` + "`" + `${protocol}//${location.host}${viewURL('/ws')}` + "`" + `);
 
         ws.onopen = () => {
             connStatus.style.color = 'var(--success)';

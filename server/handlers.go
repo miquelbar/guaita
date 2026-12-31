@@ -192,7 +192,8 @@ type Server struct {
 	prompts               map[string]observedPrompt
 	telegramActionMu      sync.Mutex
 	requests              *request.Store
-	linkMu                sync.Mutex
+	linking               map[[2]string]bool
+	views                 map[viewKey]paneView
 	chatMu                sync.Mutex
 	chats                 map[string]*linkedChat
 	notificationMu        sync.Mutex
@@ -234,6 +235,11 @@ func New(cfg Config) *Server {
 	}
 	if len(cfg.RequestSources) > 0 || len(cfg.ChatProviders) > 0 {
 		s.requests = request.NewStore(cfg.RequestSources, s.updateRequestNotifications)
+		if cfg.SessionStore != nil {
+			if err := s.requests.RestoreDeliveries(cfg.SessionStore); err != nil {
+				log.Print("Send history unavailable. Linked chat sending is disabled.")
+			}
+		}
 	}
 	session, err := cfg.SessionStore.LoadSession()
 	if err != nil {
@@ -432,6 +438,11 @@ func (s *Server) clearRemoteSessionLocked() {
 	s.activeVerifier = ""
 	s.mobilePane = ""
 	s.mobileAuto = false
+	for key := range s.views {
+		if !key.admin {
+			delete(s.views, key)
+		}
+	}
 	s.activeSessionEnd = time.Time{}
 	s.hub.DisconnectRemote()
 }
@@ -909,22 +920,77 @@ type wsPayload struct {
 	QRBase64          string                   `json:"qr_base64,omitempty"`
 }
 
+// A view identifies a browser document, independently of its transport.
+type viewKey struct {
+	admin bool
+	id    string
+}
+type paneView struct {
+	pane    string
+	touched time.Time
+}
+
+func (s *Server) viewKey(r *http.Request) viewKey {
+	id := r.URL.Query().Get("view")
+	if len(id) != 32 {
+		id = ""
+	} else if _, err := hex.DecodeString(id); err != nil {
+		id = ""
+	}
+	return viewKey{s.isLocalAdmin(r), id}
+}
+
+func (s *Server) saveViewLocked(key viewKey, pane string) {
+	if s.views == nil {
+		s.views = make(map[viewKey]paneView)
+	}
+	if _, ok := s.views[key]; !ok && len(s.views) >= 128 {
+		var oldest viewKey
+		for k, v := range s.views {
+			if oldest.id == "" || v.touched.Before(s.views[oldest].touched) {
+				oldest = k
+			}
+		}
+		delete(s.views, oldest)
+	}
+	s.views[key] = paneView{pane, time.Now()}
+}
+
 // Desktop navigation must not move the paired phone to another conversation.
 func (s *Server) preferredPane(r *http.Request) string {
-	admin := s.isLocalAdmin(r)
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if admin {
+	key := s.viewKey(r)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if key.id != "" {
+		if v, ok := s.views[key]; ok {
+			v.touched = time.Now()
+			s.views[key] = v
+			return v.pane
+		}
+		if r.URL.Query().Has("initialPane") {
+			pane := r.URL.Query().Get("initialPane")
+			if len(pane) <= 512 {
+				s.saveViewLocked(key, pane)
+				return pane
+			}
+		}
+		return ""
+	}
+	if key.admin {
 		return s.adminPane
 	}
 	return s.mobilePane
 }
 
 func (s *Server) selectPane(r *http.Request, pane string) {
-	admin := s.isLocalAdmin(r)
+	key := s.viewKey(r)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if admin {
+	if key.id != "" {
+		s.saveViewLocked(key, pane)
+		return
+	}
+	if key.admin {
 		s.adminPane = pane
 		s.adminAuto = pane == ""
 	} else {
@@ -1771,6 +1837,11 @@ func (s *Server) HandleClosePane(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
+	for key, v := range s.views {
+		if v.pane == paneID {
+			s.saveViewLocked(key, "")
+		}
+	}
 	if s.adminPane == paneID {
 		s.adminPane = ""
 	}

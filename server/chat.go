@@ -210,20 +210,28 @@ func (s *Server) chatsAPI(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) changeChat(w http.ResponseWriter, r *http.Request) {
 	source, id, key := r.PostForm.Get("source"), r.PostForm.Get("id"), r.PostForm.Get("key")
-	s.linkMu.Lock()
-	defer s.linkMu.Unlock()
 	s.chatMu.Lock()
 	defer s.chatMu.Unlock()
+	for k, c := range s.chats {
+		select {
+		case <-c.thread.Done():
+			delete(s.chats, k)
+		default:
+		}
+	}
 	if key != "" {
 		if c := s.chats[key]; c != nil {
 			delete(s.chats, key)
+			s.chatMu.Unlock()
 			c.thread.Close()
+			s.chatMu.Lock()
 		}
 		w.WriteHeader(204)
 		return
 	}
 	provider := s.cfg.ChatProviders[source]
-	if provider == nil || id == "" || len(s.chats) >= 8 {
+	target := [2]string{source, id}
+	if provider == nil || id == "" || s.linking[target] || len(s.chats)+len(s.linking) >= 8 {
 		http.Error(w, "Unavailable", 409)
 		return
 	}
@@ -235,9 +243,14 @@ func (s *Server) changeChat(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
+	if s.linking == nil {
+		s.linking = make(map[[2]string]bool)
+	}
+	s.linking[target] = true
 	s.chatMu.Unlock()
 	thread, err := provider.Link(ctx, id, s.requests)
 	s.chatMu.Lock()
+	delete(s.linking, target)
 	if err != nil {
 		http.Error(w, "Cannot connect. Start a first turn in the client, then refresh.", 502)
 		return
