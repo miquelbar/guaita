@@ -145,6 +145,51 @@ terminal.receive('one','• Current','session');
 assert.equal(view.textContent,'• Current');
 terminal.receive('one','Other conversation','next');
 assert.equal(view.textContent,'Other conversation');
+terminal.receive('one','','next');
+assert.equal(view.textContent,'');
+`
+	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+}
+
+func TestLinkedHistoryRevisionAndOverlap(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	helpers := chatJS[strings.Index(chatJS, "function beforePage("):strings.Index(chatJS, "function display(")]
+	handler := chatJS[strings.Index(chatJS, "el('older').onclick="):strings.Index(chatJS, "draft.oninput=")]
+	script := helpers + `
+const assert=require('node:assert/strict');
+const rows=(...ids)=>ids.map(id=>({id,role:'user'}));
+const current={key:'session'},timeline={scrollHeight:10,scrollTop:0},abort=new AbortController();
+const button={},el=()=>button,display=()=>{};
+let resolve,fetch=()=>new Promise(done=>resolve=done);
+let page={rows:rows(3,4),cursor:'3'},prior=[];
+function update(next){
+    prior=advanceHistory(prior,page,next);
+    page=next;
+}
+async function respond(request,old){
+    resolve({ok:true,json:async()=>old});
+    await request;
+}
+` + handler + `
+(async()=>{
+    const first=button.onclick();
+    update({rows:rows(4,5),cursor:'4'});
+    await respond(first,{rows:[...rows(1,2),{id:3,role:'agent'}],cursor:'1'});
+    assert.deepEqual([...prior,...page.rows],rows(1,2,3,4,5));
+    update({rows:rows(2,3,4,5),cursor:'2'});
+    assert.deepEqual(prior,rows(1));
+    const slow=button.onclick();
+    update({rows:rows(8,9),cursor:'8'});
+    await respond(slow,{rows:rows(0),cursor:''});
+    assert.deepEqual(prior,[]);
+    assert.equal(page.cursor,'8');
+    assert.equal(button.disabled,false);
+})().catch(err=>{console.error(err);process.exitCode=1});
 `
 	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)

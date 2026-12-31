@@ -111,6 +111,21 @@ function mountChat(choose,reportOperation){
         if(waiting)responses.scrollIntoView({block:'start'});
         else timeline.scrollTop=timeline.scrollHeight;
     };
+    // Older pages may overlap a live revision. Keep the current row and
+    // remove obsolete copies before deduplicating the rendered timeline.
+    function beforePage(older, newer){
+        const ids=new Set(newer.map(row=>row.id));
+        return older.filter(row=>!ids.has(row.id));
+    }
+    function advanceHistory(prior,page,next){
+        if(!page)return [];
+        const all=prior.concat(page.rows);
+        const cut=all.findIndex(row=>row.id===next.rows[0]?.id);
+        if(cut<0)return [];
+        const kept=beforePage(all.slice(0,cut),next.rows);
+        if(kept.length)next.cursor=page.cursor;
+        return kept;
+    }
     function display(){
         const bottom=timeline.scrollHeight-timeline.clientHeight-timeline.scrollTop<65;
         const ids=new Set();
@@ -183,11 +198,7 @@ function mountChat(choose,reportOperation){
                     const prev=page?.rows||[];
                     const next=update.page;
                     next.rows=prev.slice(0,update.keep ?? 0).concat(next.rows||[]);
-                    if(page && prev.length && next.rows.length && prev[0].id!==next.rows[0].id){
-                        const cut=prev.findIndex(row=>row.id===next.rows[0].id);
-                        prior=cut>0 ? prior.concat(prev.slice(0,cut)) : [];
-                    }
-                    if(prior.length&&page)next.cursor=page.cursor;
+                    prior=advanceHistory(prior,page,next);
                     page=next;version=update.version;
                     const added=(update.forms||[]).some(f=>!forms.some(old=>old.id===f.id));
                     forms=update.forms||[];
@@ -225,15 +236,17 @@ function mountChat(choose,reportOperation){
         finally{busy=false;buttons()}
     }
     el('older').onclick=async()=>{
-        const signal=abort.signal,button=el('older');
+        const signal=abort.signal,button=el('older'),cursor=page.cursor,anchor=(prior[0]||page.rows[0])?.id;
         button.disabled=true;
         try{
-            const r=await fetch('/api/chats/'+current.key+'?cursor='+encodeURIComponent(page.cursor),{signal});
+            const r=await fetch('/api/chats/'+current.key+'?cursor='+encodeURIComponent(cursor),{signal});
             if(!r.ok)throw Error();
             const old=await r.json();
             if(signal.aborted)return;
+            if(!page||page.cursor!==cursor||(prior[0]||page.rows[0])?.id!==anchor)return;
             const height=timeline.scrollHeight,top=timeline.scrollTop;
-            prior=[...(old.rows||[]),...prior];page.cursor=old.cursor;display();
+            prior=beforePage(old.rows||[],prior.concat(page.rows)).concat(prior);
+            page.cursor=old.cursor;display();
             timeline.scrollTop=top+timeline.scrollHeight-height;
         }catch{if(!signal.aborted)el('receipt').textContent='Earlier history unavailable.'}
         finally{button.disabled=false}

@@ -75,3 +75,33 @@ func TestUpdateTelegramPreservesOtherFields(t *testing.T) {
 		t.Errorf("expected updated telegram fields, got %+v", got)
 	}
 }
+
+func TestHistoryLinksRequirePrivateUnambiguousProfile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "profile")
+	store, err := OpenProfileStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	const key = "00112233445566778899aabbccddeeff"
+	links := map[string]string{key: "one"}
+	if err := writePrivateJSON(path+".history", links); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.LoadHistoryLinks(); err != nil || got[key] != "one" {
+		t.Fatal("missing approved link")
+	}
+	if err := os.Chmod(path+".history", 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.LoadHistoryLinks(); err == nil || got != nil {
+		t.Fatal("permissive profile accepted")
+	}
+	links["ffeeccbbddaa99887766554433221100"] = "one"
+	if err := writePrivateJSON(path+".history", links); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.LoadHistoryLinks(); err == nil || got != nil {
+		t.Fatal("ambiguous profile accepted")
+	}
+}

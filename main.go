@@ -361,6 +361,12 @@ func main() {
 		log.Fatalf("Could not open the local profile: %v", err)
 	}
 	defer profileStore.Close()
+	if historyLinks == nil {
+		historyLinks, err = profileStore.LoadHistoryLinks()
+		if err != nil {
+			log.Print("Ignoring invalid local history links")
+		}
+	}
 
 	providers := map[string]request.ChatProvider{}
 	if *chatSocket != "" {

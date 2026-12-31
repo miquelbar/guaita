@@ -1,6 +1,10 @@
 package herdr
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 func TestHistoryBoundaryRequiresOrderedTurns(t *testing.T) {
 	const earlier = "Please check the existing build configuration."
@@ -18,5 +22,93 @@ func TestHistoryBoundaryRequiresOrderedTurns(t *testing.T) {
 		if _, ok := historyBoundary(messages, frame); ok {
 			t.Fatal("accepted a conflicting frame")
 		}
+	}
+}
+
+func TestHistoryContinuity(t *testing.T) {
+	const u = "Please review the sample report before lunch."
+	const a = "The sample report has now been reviewed."
+	const b = "All sample totals have been checked."
+	m := []ActivityMessage{{Role: "user", Text: u}, {Role: "agent", Text: a}, {Role: "agent", Text: b}}
+	for _, tc := range []struct {
+		name, frame string
+		want        bool
+	}{
+		{"exact", "› " + u + "\n• " + a + "\n• " + b, true},
+		{"other user", "› Changed prompt\n• " + a, false},
+		{"one shared answer", "• " + b, false},
+		{"one repeated prompt", "› " + u, false},
+		{"reply with changed suffix", "› " + u + "\n• " + a + " Actually, the results changed.", false},
+		{"reversed replies", "› " + u + "\n• " + b + "\n• " + a, false},
+		{"contradictory latest reply", "› " + u + "\n• " + a + "\n• This is from an unrelated discussion.", false},
+		{"abbreviated with complete replies", "› " + u[:30] + "…\n• " + a + "\n• " + b, true},
+		{"two ordered answers", "• " + a + "\n• " + b, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if n, ok := historyBoundary(m, tc.frame); ok != tc.want {
+				t.Errorf("accepted=%v earlier=%d", ok, n)
+			}
+		})
+	}
+	t.Run("multiline", func(t *testing.T) {
+		text := "First paragraph.\n\nSecond paragraph."
+		snapshot := ActivitySnapshot{MatchedText: map[string]string{"user:First paragraph.": codexActivityText(text)}}
+		got := snapshot.ProjectCapture("› First paragraph.\n\n  Second paragraph.\n\n• Ready.", "")
+		if len(got) == 0 || got[0].Role != "user" || got[0].Text != text {
+			t.Fatal("multiline prompt lost text or attribution")
+		}
+	})
+	t.Run("full window", func(t *testing.T) {
+		rows := []ActivityMessage{{ID: "long", Role: "user", Text: strings.Repeat("x", 120<<10)}}
+		for i := 0; i < 5; i++ {
+			rows = append(rows, ActivityMessage{ID: fmt.Sprint(i), Role: "agent", Text: strings.Repeat("y", 30<<10)})
+		}
+		got := limitActivity(rows)
+		if len(got) != len(rows) || got[0].Role != "user" {
+			t.Fatal("latest turn lost its prompt")
+		}
+	})
+}
+
+func TestHistoryRestoresUnmarkedReply(t *testing.T) {
+	prompt := strings.Repeat("Review every section of this sample. ", 100)
+	first := "The first section is now complete and includes all of the sample totals for this week."
+	last := "The last section includes a summary of the remaining entries and next steps for review."
+	reply := "Original heading\n\n" + first + "\n\n" + last
+	messages := []ActivityMessage{{Role: "user", Text: prompt}, {Role: "agent", Text: reply}}
+	prefix := "› " + prompt[:120] + "…\n"
+	screen := prefix + "  " + first + "\n\n  " + last
+	if n, ok := historyBoundary(messages, screen); !ok || n != len(messages) {
+		t.Fatal("lost original heading above live screen")
+	}
+	for _, frame := range []string{prefix + "  " + first, prefix + "  " + last + "\n  " + first, prefix + "  " + first + "\n  " + first, "› Different prompt\n  " + first + "\n  " + last} {
+		if _, ok := historyBoundary(messages, frame); ok {
+			t.Fatal("incomplete or conflicting evidence")
+		}
+	}
+}
+
+func TestHistoryIgnoresToolVolumeAndRefreshesAfterRewrite(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	const name = "sessions/2026/01/02/rollout-demo-approved.jsonl"
+	const prompt = "Describe the complete sample and check every total."
+	const reply = "The final report includes all reviewed rows."
+	data := `{"type":"event_msg","payload":{"type":"user_message","message":"` + prompt + `"}}` + "\n" +
+		`{"type":"response_item","payload":{"type":"function_call_output","output":"` + strings.Repeat("x", activityRead) + `"}}` + "\n" +
+		`{"type":"event_msg","payload":{"type":"agent_message","message":"` + reply + `"}}` + "\n"
+	writeActivityFixture(t, home, name, data)
+	var reader HistoryReader
+	status := AgentStatus{PaneID: "one", TerminalID: "terminal", CodexActivity: true, Output: "› " + prompt + "\n• " + reply}
+	links := map[string]string{ActivitySessionID(status): "approved"}
+	for i := 0; i < 2; i++ {
+		got := reader.RecoverHistory(status, links)
+		if got == nil || len(*got.Messages) != 2 || (*got.Messages)[0].Text != prompt || (*got.Messages)[1].Text != reply {
+			t.Fatal("tool volume displaced conversation")
+		}
+	}
+	writeActivityFixture(t, home, name, "")
+	if reader.RecoverHistory(status, links) != nil {
+		t.Fatal("stale transcript after rewrite")
 	}
 }

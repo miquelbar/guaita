@@ -759,6 +759,9 @@ const workspaceCSS = `
             font-size: 0.8125rem;
             line-height: 1.55;
         }
+        @media (max-width: 720px) {
+            .raw-output { white-space: pre-wrap; overflow-wrap: anywhere; }
+        }
         .input-pill-box, .chat-input-pill {
             align-items: flex-end;
             padding: 6px 8px 6px 12px;
@@ -1864,13 +1867,14 @@ const workspaceScript = attachmentScript + `
         async function loadScrollback() {
             const pane = active;
             const record = histories.get(pane);
-            if (!visible || !record || record.loaded || record.loading || Date.now() < (record.retryAfter || 0)) return;
+            if (!visible || !record?.output || record.loaded || record.loading || Date.now() < (record.retryAfter || 0)) return;
             record.loading = true;
             record.retryAfter = Date.now() + 15000;
             try {
                 const response = await fetch('/api/terminal?' + new URLSearchParams({ pane_id: pane }));
                 if (!response.ok) return;
                 const archive = terminalLines(await response.text());
+                if (histories.get(pane) !== record) return;
                 const observed = record.older.concat(record.screen);
                 const overlap = terminalOverlap(archive, observed);
                 // A passive archive may end a frame earlier or later than the live capture.
@@ -1900,9 +1904,9 @@ const workspaceScript = attachmentScript + `
                 }
                 if (pane && output !== undefined) {
                     let record = histories.get(pane);
-                    if (!record || record.session !== session) {
+                    if (!record || record.session !== session || !output || !!record.recovered !== !!activity?.recovered) {
                         needsBottom = true;
-                        record = { session, output: '', older: [], screen: [] };
+                        record = { session, recovered: !!activity?.recovered, output: '', older: [], screen: [] };
                         histories.set(pane, record);
                     }
                     const earlier = activity?.recovered && activity.earlier ? activity.messages.slice(0, activity.earlier) : [];

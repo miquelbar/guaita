@@ -93,6 +93,8 @@ func ActivitySessionID(status AgentStatus) string {
 	}, "\x00"))))[:32]
 }
 
+func terminalDigest(id string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(id)))[:32] }
+
 func (reader *ActivityReader) Snapshot(status AgentStatus) *ActivitySnapshot {
 	ref := status.NativeSession
 	key := ActivitySessionID(status)
@@ -101,7 +103,7 @@ func (reader *ActivityReader) Snapshot(status AgentStatus) *ActivitySnapshot {
 	}
 	snapshot := &ActivitySnapshot{Session: key}
 	if status.TerminalID != "" {
-		snapshot.Terminal = fmt.Sprintf("%x", sha256.Sum256([]byte(status.TerminalID)))[:32]
+		snapshot.Terminal = terminalDigest(status.TerminalID)
 	}
 	if ref.Value == "" {
 		return snapshot
@@ -507,17 +509,29 @@ func limitActivity(messages []ActivityMessage) []ActivityMessage {
 	out := make([]ActivityMessage, 0, min(len(messages), activityCount))
 	remaining := activityBytes
 	seen := make(map[string]bool)
-	for i := len(messages) - 1; i >= 0 && len(out) < activityCount && remaining > 0; i-- {
+	// Keep the newest turn intact even when it crosses the ordinary
+	// snapshot budget. The source read remains bounded by activityRead.
+	latestTurn := len(messages) - 1
+	for i := latestTurn; i >= 0; i-- {
+		if messages[i].Role == "user" {
+			latestTurn = i
+			break
+		}
+	}
+	for i := len(messages) - 1; i >= 0; i-- {
+		if i < latestTurn && (len(out) >= activityCount || remaining <= 0) {
+			break
+		}
 		item := messages[i]
 		if seen[item.ID] {
 			continue
 		}
 		seen[item.ID] = true
-		if len(item.Text) > remaining {
-			if len(out) > 0 {
-				break
-			}
-			item.Text = strings.ToValidUTF8(item.Text[:remaining], "") + "\n…"
+		if len(item.Text) > remaining && i < latestTurn {
+			break
+		}
+		if activityBytes-remaining+len(item.Text) > activityRead {
+			break
 		}
 		out = append(out, item)
 		remaining -= len(item.Text)

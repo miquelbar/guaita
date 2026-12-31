@@ -135,6 +135,27 @@ func captureWindow(output, capture string) []captureRow {
 
 func (s *ActivitySnapshot) ProjectCapture(output, capture string) []ActivityMessage {
 	rows := captureWindow(output, capture)
+	// Expand a paragraph only when its entire text is corroborated in
+	// this same frame. Keep the conservative parser for unattributed rows.
+	if output != "" && len(s.MatchedText) > 0 {
+		expanded := make(map[string]string)
+		for _, row := range captureRows(output, true) {
+			if row.hint != "user" {
+				continue
+			}
+			first, _, _ := strings.Cut(row.text, "\n")
+			key := "user:" + codexActivityText(first)
+			if expected := s.MatchedText[key]; expected != "" && codexActivityText(row.text) == expected {
+				expanded[key] = row.text
+			}
+		}
+		for i, row := range rows {
+			first, _, _ := strings.Cut(row.text, "\n")
+			if text := expanded[row.hint+":"+codexActivityText(first)]; text != "" {
+				rows[i].text = text
+			}
+		}
+	}
 	counts := make(map[string]int)
 	keys := make([]string, len(rows))
 	for i, row := range rows {

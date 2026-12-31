@@ -128,3 +128,24 @@ func readPrivateJSON(path string, limit int64, value any) error {
 	}
 	return json.Unmarshal(data, value)
 }
+
+// LoadHistoryLinks reads optional, explicitly provisioned read-only links.
+// The file contains terminal digests and thread IDs, never message bodies.
+func (s *ProfileStore) LoadHistoryLinks() (map[string]string, error) {
+	if s == nil {
+		return nil, nil
+	}
+	var links map[string]string
+	if err := readPrivateJSON(s.path+".history", 64<<10, &links); err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool)
+	for key, id := range links {
+		digest, err := hex.DecodeString(key)
+		if err != nil || len(digest) != 16 || id == "" || seen[id] {
+			return nil, errors.New("invalid or ambiguous history link")
+		}
+		seen[id] = true
+	}
+	return links, nil
+}

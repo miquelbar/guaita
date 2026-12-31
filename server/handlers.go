@@ -186,7 +186,7 @@ type Server struct {
 	actionPaneSender      func(string, string) error
 	interactionSender     func(string, string, string, bool, herdr.AgentStatus) error
 	activityReader        herdr.ActivityReader
-	historyReader         herdr.ActivityReader
+	historyReader         herdr.HistoryReader
 	promptMu              sync.Mutex
 	dashboard             dashboardObservation
 	prompts               map[string]observedPrompt
