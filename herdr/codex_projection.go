@@ -70,7 +70,7 @@ func captureRows(output string, logical bool) []captureRow {
 	}
 	blank := false
 	previous := 0
-	for _, line := range lines {
+	for i, line := range lines {
 		text := strings.TrimSpace(line)
 		if captureQuestion.MatchString(text) {
 			break
@@ -86,7 +86,7 @@ func captureRows(output string, logical bool) []captureRow {
 				}
 				hint = "user"
 			} else {
-				if codexScreenStatus.MatchString(value) {
+				if codexScreenStatus.MatchString(value) || screenProgress(lines, i, value) {
 					continue
 				}
 				hint = "agent"

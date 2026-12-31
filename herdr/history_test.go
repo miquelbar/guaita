@@ -190,3 +190,22 @@ func TestHistoryMatchesFormattedTailWithoutLosingConclusion(t *testing.T) {
 	}
 
 }
+
+func TestTimedProgressDoesNotReplaceLastReply(t *testing.T) {
+	const prompt = "Check the example for missing rows."
+	const reply = "The example contains every expected row."
+	const frame = "› " + prompt + "\n\n• " + reply + "\n    ▸ Activity\n\n"
+	const progress = "• Checking another example (6m 31s • esc to interrupt)"
+	ms := []ActivityMessage{{Role: "user", Text: prompt}, {Role: "agent", Text: reply}}
+	if _, ok := historyBoundary(ms, frame+progress+"\n  └ Tip: Open the example."); !ok {
+		t.Fatal("timed progress hid history")
+	}
+	if _, ok := historyBoundary(ms, frame+progress+" · 1 background terminal running · /ps to view · /stop to close\n  └ Tip: Open the example."); !ok {
+		t.Fatal("background status hid history")
+	}
+	for _, tail := range []string{progress, progress + " · New conclusion\n  └ Tip: Other", "• An unrelated answer\n  └ Tip: Open the example."} {
+		if _, ok := historyBoundary(ms, frame+tail); ok {
+			t.Fatal("unconfirmed reply accepted")
+		}
+	}
+}

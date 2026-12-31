@@ -11,6 +11,14 @@ import (
 
 var codexScreenBullet = regexp.MustCompile(`^[•●][ \t]+(\S.*)$`)
 var codexScreenStatus = regexp.MustCompile(`^(?:(?:Started|Interacted with|Completed|Closed|Resumed|Stopped|Interrupted|Failed) \x60/root/|Queued follow-up inputs|Messages to be submitted after next tool call|Working \(|Worked for |Searched |Ran |Edited |Explored |Planning |Called |Reconnecting|Context compacted|Conversation compacted)`)
+var codexProgressTimer = regexp.MustCompile(` \(([0-9]+h )?([0-9]+m )?[0-9]+s • esc to interrupt\)( · [0-9]+ background terminals? running · /ps to view · /stop to close)?$`)
+
+// A changing task label is status only when the timer and adjacent UI
+// hint agree. A reply can itself mention the interrupt shortcut.
+func screenProgress(lines []string, i int, value string) bool {
+	return i+1 < len(lines) && strings.HasPrefix(lines[i+1], "  └ Tip:") && codexProgressTimer.MatchString(value)
+}
+
 var codexScreenModel = regexp.MustCompile(`(?i)^(?:(?:gpt-|codex)\S*[^·]*·|←\s+for agents\b)`)
 var codexTranscriptMarkup = strings.NewReplacer("`", "", "**", "", "__", "")
 
@@ -56,7 +64,7 @@ func CodexActivityAgrees(messages []ActivityMessage, capture string) (agrees, ob
 	lines := strings.Split(withoutCodexSidebar(capture), "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		bullet := codexScreenBullet.FindStringSubmatch(lines[i])
-		if bullet == nil || codexScreenStatus.MatchString(bullet[1]) {
+		if bullet == nil || codexScreenStatus.MatchString(bullet[1]) || screenProgress(lines, i, bullet[1]) {
 			continue
 		}
 		if i+1 < len(lines) && codexToolOutput(lines[i+1]) {
