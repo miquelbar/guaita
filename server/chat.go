@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"guaita/herdr"
+	"guaita/managed"
 	"guaita/request"
 )
 
@@ -107,6 +108,65 @@ func matchingPane(source, id string, refs map[string]herdr.NativeSession) string
 	return match
 }
 
+// A launcher may own the PTY inside a workspace pane. Match both
+// identities and the advertised client, including on every write.
+type workspaceThread interface {
+	WorkspacePane() (pane, terminal, agent string)
+}
+
+func workspaceOwner(thread request.Conversation) (string, string, string) {
+	if w, ok := thread.(workspaceThread); ok {
+		return w.WorkspacePane()
+	}
+	return "", "", ""
+}
+
+func workspaceMatch(status herdr.AgentStatus, id, terminal, agent string) (herdr.PaneSummary, bool) {
+	if id == "" || terminal == "" || agent == "" {
+		return herdr.PaneSummary{}, false
+	}
+	for _, pane := range status.Panes {
+		if pane.PaneID == id && pane.Backend == "herdr" && pane.TerminalID == terminal && strings.EqualFold(pane.Agent, agent) {
+			return pane, true
+		}
+	}
+	return herdr.PaneSummary{}, false
+}
+
+// A successful shell command only acknowledges launch. Wait for the
+// provider's first page and the same terminal in the workspace inventory.
+func (s *Server) waitForWorkspace(ctx context.Context, id string) bool {
+	timeout := time.NewTimer(4 * time.Second)
+	defer timeout.Stop()
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-timeout.C:
+			return false
+		case <-tick.C:
+		}
+		chats, _ := s.sessionChats(s.dashboardStatus(id))
+		for _, chat := range chats {
+			if chat.Source == managed.Source && chat.Pane == id && chat.State != "offline" {
+				return true
+			}
+		}
+	}
+}
+
+func (s *Server) workspaceWritable(thread request.Conversation) bool {
+	id, terminal, agent := workspaceOwner(thread)
+	if id == "" {
+		return true
+	}
+	status, _, _, err := s.pollPane(id)
+	pane, matched := workspaceMatch(status, id, terminal, agent)
+	return err == nil && matched && status.PaneID == id && status.TerminalID == terminal && !pane.CaptureMissing && !pane.Waiting && !status.Waiting && !status.NativeRequest
+}
+
 func (s *Server) sessionChats(status herdr.AgentStatus) ([]sessionChat, int) {
 	if s.requests == nil {
 		return nil, 0
@@ -154,7 +214,18 @@ func (s *Server) sessionChats(status herdr.AgentStatus) ([]sessionChat, int) {
 				break
 			}
 		}
-		chats = append(chats, sessionChat{chatOption{key, c.source, info}, matchingPane(c.source, info.ID, refs), state})
+		pane := matchingPane(c.source, info.ID, refs)
+		if id, terminal, agent := workspaceOwner(c.thread); id != "" {
+			bound, ok := workspaceMatch(status, id, terminal, agent)
+			if !ok {
+				continue
+			}
+			pane = id
+			if bound.Waiting {
+				state = "waiting"
+			}
+		}
+		chats = append(chats, sessionChat{chatOption{key, c.source, info}, pane, state})
 	}
 	sort.Slice(chats, func(i, j int) bool { return chats[i].Key < chats[j].Key })
 	return chats, pending
@@ -355,7 +426,7 @@ func (s *Server) chatAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method == "POST" {
-		if s.requests.HasSession(c.source, c.thread.Metadata().ID) {
+		if !s.workspaceWritable(c.thread) || s.requests.HasSession(c.source, c.thread.Metadata().ID) {
 			http.Error(w, "Question pending", 409)
 			return
 		}

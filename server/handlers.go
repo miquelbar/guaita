@@ -20,6 +20,7 @@ import (
 	"github.com/gorilla/websocket"
 	"guaita/config"
 	"guaita/herdr"
+	"guaita/managed"
 	"guaita/notify"
 	"guaita/request"
 )
@@ -1777,7 +1778,25 @@ func (s *Server) HandleCreatePane(w http.ResponseWriter, r *http.Request) {
 	if !s.readSessionForm(w, r) {
 		return
 	}
-	paneID, err := herdr.CreateSessionWithModel(r.PostForm.Get("agent"), r.PostForm.Get("pane_id"), r.PostForm.Get("mode"), r.PostForm.Get("confirmed") == "1", r.PostForm.Get("model"))
+	profile := ""
+	if s.cfg.ChatProviders[managed.Source] != nil {
+		profile = s.cfg.ConfigPath
+		s.chatMu.Lock()
+		live := len(s.linking)
+		for _, c := range s.chats {
+			select {
+			case <-c.thread.Done():
+			default:
+				live++
+			}
+		}
+		s.chatMu.Unlock()
+		if live >= 8 {
+			http.Error(w, "No free conversation slots", 409)
+			return
+		}
+	}
+	paneID, err := herdr.CreateWorkspaceSession(r.PostForm.Get("agent"), r.PostForm.Get("pane_id"), r.PostForm.Get("mode"), r.PostForm.Get("confirmed") == "1", r.PostForm.Get("model"), profile)
 	switch {
 	case errors.Is(err, herdr.ErrAgentKind):
 		http.Error(w, "Unsupported agent", http.StatusBadRequest)
@@ -1794,10 +1813,14 @@ func (s *Server) HandleCreatePane(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.selectPane(r, paneID)
+	ready := err == nil
+	if ready && profile != "" {
+		ready = s.waitForWorkspace(r.Context(), paneID)
+	}
 	s.RecordAudit(s.effectiveRemoteIP(r), "PANE_CREATE", paneID)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	_ = json.NewEncoder(w).Encode(map[string]any{"pane_id": paneID, "ready": err == nil})
+	_ = json.NewEncoder(w).Encode(map[string]any{"pane_id": paneID, "ready": ready})
 }
 
 // HandleClosePane closes the requested Herdr pane and returns its selection to Automatic.

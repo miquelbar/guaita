@@ -26,6 +26,8 @@ const schema = `
 CREATE TABLE IF NOT EXISTS sessions (
  id TEXT PRIMARY KEY, generation TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
  pid INTEGER NOT NULL, expires INTEGER NOT NULL, shared INTEGER NOT NULL, structured INTEGER NOT NULL, epoch INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS bindings (
+ session TEXT PRIMARY KEY, pane TEXT NOT NULL, terminal TEXT NOT NULL, agent TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS events (
  seq INTEGER PRIMARY KEY, session TEXT NOT NULL, event TEXT NOT NULL, role TEXT NOT NULL,
  body TEXT NOT NULL, stamp TEXT NOT NULL, UNIQUE(session,event));
@@ -197,6 +199,7 @@ type thread struct {
 	*Manager
 	info       request.ThreadInfo
 	generation string
+	binding    binding
 	epoch      int64
 	events     chan struct{}
 	done       chan struct{}
@@ -214,6 +217,10 @@ func (m *Manager) Link(ctx context.Context, id string, _ *request.Store) (reques
 	t.info.Features = []string{"history"}
 	if expires > now() {
 		t.info.Features = append(t.info.Features, "send")
+		err = m.db.QueryRowContext(ctx, "SELECT pane,terminal,agent FROM bindings WHERE session=?", id).Scan(&t.binding.pane, &t.binding.terminal, &t.binding.agent)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
 		t.events = make(chan struct{}, 1)
 		go t.watch()
 	} else {

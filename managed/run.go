@@ -173,6 +173,10 @@ func Run(profile string, args []string) error {
 	flags := flag.NewFlagSet("run", flag.ContinueOnError)
 	cfg := flags.String("config", profile, "Guaita profile")
 	share := flags.Bool("share", false, "Share this session and allow paired input while running")
+	var binding binding
+	flags.StringVar(&binding.pane, "pane", "", "Workspace pane")
+	flags.StringVar(&binding.terminal, "terminal", "", "Workspace terminal")
+	flags.StringVar(&binding.agent, "agent", "", "Workspace agent")
 	history := flags.String("history", "", "Import a JSONL transcript before launch")
 	structured := flags.Bool("events", false, "Use only structured hook events for chat")
 	if err := flags.Parse(args); err != nil {
@@ -206,6 +210,13 @@ func Run(profile string, args []string) error {
 		if err != nil {
 			return err
 		}
+	}
+	if binding.pane != "" {
+		release, err := o.bind(binding)
+		if err != nil {
+			return err
+		}
+		defer release()
 	}
 	cmd := exec.Command(flags.Arg(0), flags.Args()[1:]...)
 	cmd.Env = append(os.Environ(), "GUAITA_SESSION_PROFILE="+abs, "GUAITA_SESSION_ID="+o.id, "GUAITA_GENERATION="+o.generation)

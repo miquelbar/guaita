@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -75,5 +76,37 @@ func TestSessionLifecyclePreservesHerdrIDs(t *testing.T) {
 	}
 	if !reflect.DeepEqual(calls, want) {
 		t.Fatalf("got CLI calls %q, want %q", calls, want)
+	}
+}
+
+func TestWorkspaceLauncherKeepsDestinationAndValidatedArgs(t *testing.T) {
+	oldExec, oldLookPath := execCommand, lookPath
+	t.Cleanup(func() { execCommand, lookPath = oldExec, oldLookPath })
+	t.Setenv("TEST_HERDR_MODE", "session_lifecycle")
+	lookPath = func(name string) (string, error) { return "/fixture/bin/" + name, nil }
+	var calls [][]string
+	execCommand = func(bin string, args ...string) *exec.Cmd {
+		calls = append(calls, args)
+		return fakeExecCommand(bin, args...)
+	}
+	profile := "/fixture/example's profile/settings.json"
+	for _, input := range [][2]string{{"other", "sonnet"}, {"plan", "bad;command"}} {
+		if _, err := CreateWorkspaceSession("claude", "wA:p1", input[0], false, input[1], profile); !errors.Is(err, ErrAgentKind) {
+			t.Fatal("invalid options accepted")
+		}
+	}
+	if _, err := CreateWorkspaceSession("codex", "wA:p1", "full", false, "", profile); !errors.Is(err, ErrAgentKind) {
+		t.Fatal("missing confirmation")
+	}
+	if len(calls) != 0 {
+		t.Fatal("invalid launch had side effects")
+	}
+	id, err := CreateWorkspaceSession("claude", "wA:p1", "plan", false, "sonnet", profile)
+	if err != nil || id != "wA:pB" || len(calls) != 3 {
+		t.Fatal("launch failed", err)
+	}
+	last := calls[2]
+	if len(last) != 4 || strings.Join(last[:3], " ") != "pane run wA:pB" || !strings.HasSuffix(last[3], `'run' '-config' '/fixture/example'\''s profile/settings.json' '-share' '-pane' 'wA:pB' '-terminal' 'fixture-terminal' '-agent' 'claude' '--' '/fixture/bin/claude' '--permission-mode' 'plan' '--model' 'sonnet'`) {
+		t.Fatal("incorrect workspace arguments")
 	}
 }

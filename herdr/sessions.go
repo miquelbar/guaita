@@ -111,6 +111,12 @@ func CreateSessionWithMode(kind, sourcePane, mode string, confirmed bool) (strin
 	return CreateSessionWithModel(kind, sourcePane, mode, confirmed, "")
 }
 func CreateSessionWithModel(kind, sourcePane, mode string, confirmed bool, model string) (string, error) {
+	return CreateWorkspaceSession(kind, sourcePane, mode, confirmed, model, "")
+}
+
+// CreateWorkspaceSession preserves the host workspace. With a profile the
+// launcher owns the inner PTY and Herdr retains the outer terminal controls.
+func CreateWorkspaceSession(kind, sourcePane, mode string, confirmed bool, model, profile string) (string, error) {
 	flags, err := permissionArgs(kind, mode, confirmed)
 	if model != "" {
 		if !slices.Contains(ModelsForAgent(kind), model) {
@@ -176,7 +182,8 @@ func CreateSessionWithModel(kind, sourcePane, mode string, confirmed bool, model
 	var created struct {
 		Result struct {
 			RootPane struct {
-				ID string `json:"pane_id"`
+				ID       string `json:"pane_id"`
+				Terminal string `json:"terminal_id"`
 			} `json:"root_pane"`
 		} `json:"result"`
 	}
@@ -186,6 +193,28 @@ func CreateSessionWithModel(kind, sourcePane, mode string, confirmed bool, model
 	id := created.Result.RootPane.ID
 	if !herdrPaneID.MatchString(id) {
 		return "", errors.New("Herdr did not return the new pane")
+	}
+	if profile != "" {
+		terminal := created.Result.RootPane.Terminal
+		if terminal == "" {
+			return id, ErrUnknownSession
+		}
+		self, err := os.Executable()
+		if err != nil {
+			return id, err
+		}
+		config, err := filepath.Abs(profile)
+		if err != nil {
+			return id, err
+		}
+		args := append([]string{self, "run", "-config", config, "-share", "-pane", id, "-terminal", terminal, "-agent", kind, "--", executable}, flags...)
+		for i, v := range args {
+			if strings.ContainsAny(v, "\r\n\x00") {
+				return id, ErrAgentKind
+			}
+			args[i] = "'" + strings.ReplaceAll(v, "'", "'\\''") + "'"
+		}
+		return id, execCommand(bin, "pane", "run", id, "exec "+strings.Join(args, " ")).Run()
 	}
 	if kind == "vibe" {
 		// Herdr does not offer a native agent-start kind for Vibe.

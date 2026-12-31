@@ -32,6 +32,8 @@
 
 ## Managed sessions
 
+**Sessions → New session** automatically starts a managed, shared session in the selected Herdr workspace when profile storage is available. The session keeps the selected launch model and permissions. Chat and Terminal share one entry. No shell command is needed.
+
 Launch a trusted CLI with `guaita run -- example-client` to keep local history independently of Herdr. Add `-share` before `--` to grant the paired device live input and history access for that run, including across web server restarts. Managed sessions store terminal text locally in SQLite. Avoid entering secrets. See [managed sessions](docs/managed-sessions.md) for native event hooks, migration, privacy and delivery limits.
 
 ## Linked chats and model selection

@@ -1,6 +1,8 @@
 # Managed sessions
 
-Run a trusted interactive command on the Guaita host. The launcher owns a separate pseudoterminal (PTY) in the current directory and passes the argument vector directly to the program. It works independently of Herdr and tmux.
+From the desktop or paired mobile dashboard, use **Sessions → New session**. With profile storage enabled, Guaita starts the selected agent in a managed PTY inside the new Herdr pane and shares it for the life of that launch. This records terminal output in the private SQLite history. Existing sessions keep their original launch mode. A verified native transcript or a pending terminal question takes priority over the managed stream. If the pane or terminal changes, the previous link cannot send to its replacement.
+
+For a standalone launch, run a trusted interactive command on the Guaita host. The launcher owns a separate pseudoterminal (PTY) in the current directory and passes the argument vector directly to the program. It works independently of Herdr and tmux.
 
 ```sh
 guaita run -- example-client

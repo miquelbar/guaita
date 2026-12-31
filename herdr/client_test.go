@@ -55,8 +55,8 @@ func TestHelperProcess(t *testing.T) {
 		case "pane list":
 			fmt.Print(`{"result":{"panes":[{"pane_id":"wA:p1","workspace_id":"wA","cwd":"/fixture/project"},{"pane_id":"wA:pB","workspace_id":"wA"}]}}`)
 		case "tab create":
-			fmt.Print(`{"result":{"root_pane":{"pane_id":"wA:pB"}}}`)
-		case "agent start", "pane close":
+			fmt.Print(`{"result":{"root_pane":{"pane_id":"wA:pB","terminal_id":"fixture-terminal"}}}`)
+		case "agent start", "pane close", "pane run":
 		default:
 			os.Exit(2)
 		}

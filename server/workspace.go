@@ -2658,6 +2658,7 @@ const workspaceScript = attachmentScript + `
         const chatButton = document.querySelector('#tabChat,#btnAdminChat');
         const badge = document.querySelector('.session-identity .session-state');
         let chats = [], latestPanes = [], chosen = '', linked = null;
+        let usePaneActivity = false;
         let paneLabel = '', firstFrame = true, awaitingLink = false;
         let restoreChat = history.state?.conversation;
         let expiredLink = false;
@@ -2720,6 +2721,8 @@ const workspaceScript = attachmentScript + `
             // Keep the terminal composer hidden while a selected link is missing.
             const unavailable = !chosen && Boolean(restoreChat || expiredLink);
             linked = chosen ? chats.find(c => c.key === chosen) : unavailable ? null : chats.find(c => c.pane && c.pane === active);
+            // Keep native questions and verified transcripts in the pane UI.
+            if (linked?.source==='Managed' && linked.pane===active && usePaneActivity) linked=null;
             const detached = unavailable || Boolean(linked && (!linked.pane || linked.pane !== active));
             if (detached && shell.classList.contains('terminal-mode')) chatButton.click();
             terminalButton.disabled = detached;
@@ -2854,6 +2857,10 @@ const workspaceScript = attachmentScript + `
                     method: 'POST',
                     body: new URLSearchParams(params)
                 });
+                if (creating && response.status === 409) {
+                    reportOperation('Unlink or close a conversation to free a session slot.', true);
+                    return;
+                }
                 if (creating && response.status === 422) {
                     reportOperation('That agent is no longer installed.', true);
                     agent.selectedOptions[0]?.remove();
@@ -2866,6 +2873,7 @@ const workspaceScript = attachmentScript + `
                     const result = await response.json();
                     expiredLink = false; restoreChat = null;
                     chosen = initialLink = '';
+                    linked = null;
                     history.replaceState({pane:result.pane_id},'',location.pathname);
                     resetModes();
                     if (result.ready) {
@@ -3238,6 +3246,7 @@ const workspaceScript = attachmentScript + `
                     count.hidden = !data.pending_requests;
                     count.textContent = String(data.pending_requests || 0);
                 }
+                usePaneActivity = Boolean(data.waiting || data.native_request || Array.isArray(data.activity?.messages));
                 latestPanes = panes;
                 updateChat(data.chats || []);
                 updatePermissions(data,activeSession);

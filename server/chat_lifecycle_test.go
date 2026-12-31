@@ -129,3 +129,42 @@ func TestDeliveryRequiresUniqueLiveGrant(t *testing.T) {
 	c.Close()
 	check(false)
 }
+
+type workspaceFixture struct{ *testConversation }
+
+func (w workspaceFixture) WorkspacePane() (string, string, string) {
+	return "pane", "original", "sample"
+}
+
+func TestWorkspaceChatRevalidatesItsTerminal(t *testing.T) {
+	c := workspaceFixture{&testConversation{done: make(chan struct{})}}
+	s := New(Config{ChatProviders: map[string]request.ChatProvider{"Managed": testProvider{c.testConversation}}})
+	s.chats = map[string]*linkedChat{"key": {thread: c, source: "Managed", healthy: true}}
+	st := herdr.AgentStatus{PaneID: "pane", TerminalID: "original", Panes: []herdr.PaneSummary{{PaneID: "pane", TerminalID: "original", Agent: "sample", Backend: "herdr"}}}
+	s.statusProvider = func() (herdr.AgentStatus, error) { return st, nil }
+	chats, _ := s.sessionChats(st)
+	if len(chats) != 1 || chats[0].Pane != "pane" || !s.workspaceWritable(c) {
+		t.Fatal("valid session detached")
+	}
+	st.Panes[0].Waiting = true
+	if s.workspaceWritable(c) {
+		t.Fatal("bypassed active question")
+	}
+	st.Panes[0].Waiting = false
+	st.Panes[0].CaptureMissing = true
+	if s.workspaceWritable(c) {
+		t.Fatal("blind delivery")
+	}
+	st.Panes[0].CaptureMissing = false
+	st.Panes[0].Agent = "different"
+	if s.workspaceWritable(c) {
+		t.Fatal("changed agent")
+	}
+	st.Panes[0].Agent = "sample"
+	st.Panes[0].TerminalID = "replacement"
+	st.TerminalID = "replacement"
+	chats, _ = s.sessionChats(st)
+	if len(chats) != 0 || s.workspaceWritable(c) {
+		t.Fatal("reused pane inherited a link")
+	}
+}
