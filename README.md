@@ -7,11 +7,15 @@
 
 Keep working from your phone while your agents run on your Mac or Linux machine. Read a reply, answer a question, check the terminal or dictate the next step from a mobile browser.
 
-**[Download Guaita](https://github.com/miquelbar/guaita/releases/latest)** · [Watch the 30-second demo](https://miquelbar.github.io/guaita/#demo) · [Quick start](#quick-start) · [MIT license](LICENSE)
+**[Download Guaita](https://github.com/miquelbar/guaita/releases/latest)** · [Watch the 30-second demo](docs/assets/guaita-demo.mp4) · [Quick start](#quick-start) · [MIT license](LICENSE)
 
-[![Sample reading list task in Guaita with two theme choices](docs/assets/guaita-workspace.png)](https://miquelbar.github.io/guaita/#demo)
+<p align="center">
+  <a href="docs/assets/guaita-mobile.png">
+    <img src="docs/assets/guaita-mobile.png" width="320" alt="Guaita on a phone showing the agent’s question, two theme choices and the preceding chat">
+  </a>
+</p>
 
-The demo uses a fictional task and simulated agent responses. It shows the mobile interface, a choice, a terminal check and a follow-up message.
+The demo shows a fictional task in the mobile browser. Choose a theme, check the tests in Terminal and ask for another test in Chat.
 
 ## What works with my setup?
 

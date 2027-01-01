@@ -12,11 +12,11 @@
     <meta property="og:title" content="Guaita — Your coding agents in your pocket">
     <meta property="og:description" content="Switch between chat and live terminals, dictate your next step and answer questions from a mobile browser.">
     <meta property="og:url" content="https://miquelbar.github.io/guaita/">
-    <meta property="og:image" content="https://miquelbar.github.io/guaita/assets/guaita-workspace.png">
-    <meta property="og:image:width" content="1200">
-    <meta property="og:image:height" content="710">
-    <meta property="og:image:alt" content="Guaita monitoring a demonstration coding session and showing two response options.">
-    <meta name="twitter:card" content="summary_large_image">
+    <meta property="og:image" content="https://miquelbar.github.io/guaita/assets/guaita-mobile.png">
+    <meta property="og:image:width" content="780">
+    <meta property="og:image:height" content="1340">
+    <meta property="og:image:alt" content="A mobile chat with two theme choices above the conversation.">
+    <meta name="twitter:card" content="summary">
     <link rel="icon" href="assets/guaita.png" type="image/png">
     <link rel="stylesheet" href="styles.css">
     <script defer src="demo.js"></script>
@@ -33,7 +33,7 @@
       "downloadUrl": "https://github.com/miquelbar/guaita/releases",
       "screenshot": [
         "https://miquelbar.github.io/guaita/assets/guaita-mobile.png",
-        "https://miquelbar.github.io/guaita/assets/guaita-workspace.png"
+        "https://miquelbar.github.io/guaita/assets/guaita-mobile-chat.png"
       ]
     }
     </script>
@@ -79,17 +79,17 @@
         </section>
 
         <section class="workspace-section" aria-labelledby="workspace-title">
-            <div class="shell">
+            <div class="shell mobile-flow">
+                <figure class="workspace">
+                    <a href="assets/guaita-mobile-chat.png" aria-label="Open the mobile chat screenshot at full size">
+                        <img src="assets/guaita-mobile-chat.png" width="780" height="1340" alt="The user asks for one more test in Guaita’s mobile chat. The agent reports four passing tests." loading="lazy">
+                    </a>
+                    <figcaption>Following up in Chat after checking Terminal</figcaption>
+                </figure>
                 <div class="section-intro">
                     <h2 id="workspace-title">Pick up where you left off</h2>
-                    <p>Link a Codex or OpenCode conversation for chat history. Switch to Terminal to see what ran in Herdr or tmux. Sessions brings agents that need you to the top.</p>
+                    <p>Link a Codex or OpenCode conversation to read the chat on your phone. Switch to Terminal to see what ran in Herdr or tmux, then return to Chat to send the next instruction.</p>
                 </div>
-                <figure class="workspace">
-                    <a href="assets/guaita-workspace.png" aria-label="Open the desktop screenshot at full size">
-                        <img src="assets/guaita-workspace.png" width="1200" height="710" alt="Guaita desktop monitor showing a sample conversation, active question, and Chat and Terminal controls." loading="lazy">
-                    </a>
-                    <figcaption>The same sample question in a wider browser</figcaption>
-                </figure>
                 <dl class="details">
                     <div>
                         <dt>Catch a blocked task</dt>

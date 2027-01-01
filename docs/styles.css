@@ -81,9 +81,9 @@ h2 { font-size: clamp(2rem, 5vw, 3.2rem); letter-spacing: -0.035em; }
 .hero-copy > p { max-width: 48ch; margin-top: 20px; color: var(--muted); font-size: 1.125rem; }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 26px; }
 .hero-copy .support { margin-top: 16px; font-size: 0.875rem; }
-.phone { justify-self: center; width: min(100%, 320px); }
-.phone video, .workspace img { border: 1px solid var(--border); background: var(--surface); }
-.phone video {
+.phone, .workspace { justify-self: center; width: min(100%, 320px); }
+.phone video, .workspace img {
+    background: var(--surface);
     display:block;
     width:100%;
     height:auto;
@@ -98,22 +98,17 @@ figcaption { margin-top: 12px; color: var(--muted); font-size: 0.875rem; }
     border-block: 1px solid var(--border);
     background: #101726;
 }
-.section-intro {
+.mobile-flow {
     display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 24px;
-    align-items: end;
-    margin-bottom: 28px;
+    grid-template-columns: minmax(260px, .75fr) minmax(0, 1fr);
+    gap: 26px clamp(36px, 7vw, 100px);
 }
-.section-intro p { max-width: 47ch; color: var(--muted); }
-.workspace a { display: block; border-radius: 14px; }
-.workspace img { width: 100%; border-radius: 14px; }
-.details {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 26px;
-    margin-top: 36px;
-}
+.workspace { grid-row: 1 / 3; align-self: center; }
+.workspace a { display: block; border-radius: 22px; }
+.workspace figcaption { text-align: center; }
+.section-intro { align-self: end; }
+.section-intro p { margin-top: 18px; color: var(--muted); }
+.details { display: grid; align-self: start; gap: 16px; }
 .details div { border-top: 1px solid var(--border); padding-top: 14px; }
 .details dt { font-weight: 700; }
 .details dd { margin-top: 6px; color: var(--muted); }
@@ -164,8 +159,8 @@ footer { border-top: 1px solid var(--border); }
 
 @media (max-width: 720px) {
     .shell { width: calc(100% - 32px); }
-    .hero, .section-intro, .details, .setup { grid-template-columns: 1fr; }
-    .section-intro, .details { gap: 14px; }
+    .hero, .mobile-flow, .setup { grid-template-columns: 1fr; }
+    .workspace { grid-row: 2; }
     .hero { gap: 32px; }
     h1 { max-width: 17ch; font-size: clamp(2rem, 9.5vw, 3.9rem); }
     nav { gap: 12px; }
