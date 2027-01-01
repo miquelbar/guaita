@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestQuestionHistoryMatchesOnlyExactReplies(t *testing.T) {
+func TestQuestionHistoryMatchesOnlyExactReplyKeys(t *testing.T) {
 	var original threadItem
 	if err := json.Unmarshal([]byte(`{"type":"agentMessage","delivery":"async","id":"a","questions":[{"title":"Same?"},{"title":"Another?"}]}`), &original); err != nil {
 		t.Fatal(err)
@@ -29,6 +29,26 @@ func TestQuestionHistoryMatchesOnlyExactReplies(t *testing.T) {
 	items = append(items, reply(kind, "a", "Another?", 1))
 	if got = answeredQuestions(items); len(got["a"]) != 2 {
 		t.Fatal(got)
+	}
+	// Clients can reformat the displayed prompt while retaining its stable key.
+	changed := reply(kind, "a", "Reformatted prompt", 0)
+	plain := threadItem{Type: "userMessage"}
+	plain.Content = append(plain.Content, struct{ Type, Text string }{"text", "yes"})
+	for _, tc := range []struct {
+		name  string
+		items []threadItem
+		want  int
+	}{
+		{"rendered title differs", []threadItem{original, changed, changed}, 1},
+		{"reply before question", []threadItem{changed, original}, 0},
+		{"plain text", []threadItem{original, plain}, 0},
+		{"other item", []threadItem{other, changed}, 0},
+		{"duplicate item identity", []threadItem{original, first, original, first}, 0},
+		{"out of range", []threadItem{original, reply(kind, "a", "Same?", 2)}, 0},
+	} {
+		if got := answeredQuestions(tc.items); len(got["a"]) != tc.want || len(got["b"]) != 0 {
+			t.Errorf("%s: unexpected matches %v", tc.name, got)
+		}
 	}
 	store := NewStore([]string{Codex}, nil)
 	store.SetOnline(Codex, true)

@@ -35,14 +35,20 @@ func questionReplies(text string) []questionReply {
 	return replies
 }
 
-// Match within a turn and only to a preceding item. A repeated title, an
-// ordinary user message or completion of the turn cannot establish delivery.
+// Match the structured item key within its turn. The echoed question text
+// may be shortened or reformatted by the client and is not an identifier.
 func answeredQuestions(items []threadItem) map[string]map[int]bool {
 	questions := map[string]threadItem{}
 	answered := map[string]map[int]bool{}
 	for _, item := range items {
 		if item.Type == "agentMessage" && item.Delivery == "async" && item.ID != "" && len(item.Questions) > 0 {
-			questions[item.ID] = item
+			if _, duplicate := questions[item.ID]; duplicate {
+				// Neither occurrence can be distinguished by the reply key.
+				questions[item.ID] = threadItem{}
+				delete(answered, item.ID)
+			} else {
+				questions[item.ID] = item
+			}
 		}
 		if item.Type != "userMessage" {
 			continue
@@ -56,8 +62,11 @@ func answeredQuestions(items []threadItem) map[string]map[int]bool {
 				json.Unmarshal(key[1], &id) != nil || json.Unmarshal(key[2], &index) != nil || index == nil {
 				continue
 			}
-			q := questions[id].Questions
-			if *index < 0 || *index >= len(q) || q[*index].Title != reply.Question || strings.TrimSpace(reply.Answer) == "" {
+			q := questions[id]
+			if *index < 0 || *index >= len(q.Questions) || strings.TrimSpace(reply.Answer) == "" {
+				continue
+			}
+			if !consistentQuestion(q, *index, reply.Question) {
 				continue
 			}
 			if answered[id] == nil {
@@ -67,6 +76,22 @@ func answeredQuestions(items []threadItem) map[string]map[int]bool {
 		}
 	}
 	return answered
+}
+
+// A title identifying a different field contradicts the supplied index.
+func consistentQuestion(item threadItem, index int, title string) bool {
+	if item.Questions[index].Title == title {
+		return true
+	}
+	if strings.TrimSpace(title) == "" {
+		return false
+	}
+	for _, q := range item.Questions {
+		if q.Title == title {
+			return false
+		}
+	}
+	return true
 }
 
 func (t *LocalThread) projectQuestion(row *ChatRow, turn string, item threadItem, answered int, live bool) {

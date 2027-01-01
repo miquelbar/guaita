@@ -150,6 +150,10 @@ func TestLocalThreadAsyncDelivery(t *testing.T) {
 				result = `{"thread":{"id":"demo"}}`
 			case "thread/turns/list":
 				result = `{"data":[{"id":"turn-1","status":"inProgress","items":[{"id":"item","type":"agentMessage","delivery":"async","text":"Color?","questions":[{"title":"Color?"}]}]}]}`
+				if writes.Load() > 0 {
+					answer, _ := json.Marshal("<send_user_message_question_reply>" + `[{"answer":"blue","question":"Which color?","questionItemId":"[\"request_user_input_async\",\"item\",0]"}]` + "</send_user_message_question_reply>")
+					result = fmt.Sprintf(`{"data":[{"id":"turn-1","status":"inProgress","items":[{"id":"item","type":"agentMessage","delivery":"async","questions":[{"title":"Color?"}]},{"id":"reply","type":"userMessage","content":[{"type":"text","text":%s}]}]}]}`, answer)
+				}
 			case "turn/steer":
 				var p struct {
 					ThreadID, ExpectedTurnID string
@@ -189,5 +193,16 @@ func TestLocalThreadAsyncDelivery(t *testing.T) {
 	c.Page(ctx, "")
 	if store.HasSession(Codex, "demo") || writes.Load() != 1 {
 		t.Fatal("replayed request")
+	}
+	c.Close()
+	<-c.Done()
+	relinked, err := LinkThread(ctx, socket, "demo", store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relinked.Close()
+	page, err := relinked.Page(ctx, "")
+	if err != nil || len(page.Rows) != 2 || page.Rows[0].QuestionState != "answered" || store.HasSession(Codex, "demo") || writes.Load() != 1 {
+		t.Fatal("relink reopened an answered request or submitted a second answer")
 	}
 }
