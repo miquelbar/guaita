@@ -72,8 +72,8 @@ nav a:hover, .setup-command a:hover { color: var(--accent-hover); }
 }
 h1, h2 { line-height: 1.09; text-wrap: balance; }
 h1 {
-    max-width: 15ch;
-    font-size: clamp(2.75rem, 7vw, 5.1rem);
+    max-width: 17ch;
+    font-size: clamp(2.15rem, 5.65vw, 4.65rem);
     letter-spacing: -0.035em;
 }
 h1 em { display: block; color: var(--accent-hover); font-style: normal; }
@@ -82,9 +82,11 @@ h2 { font-size: clamp(2rem, 5vw, 3.2rem); letter-spacing: -0.035em; }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 26px; }
 .hero-copy .support { margin-top: 16px; font-size: 0.875rem; }
 .phone { justify-self: center; width: min(100%, 320px); }
-.phone img, .workspace img { border: 1px solid var(--border); background: var(--surface); }
-.phone img {
-    width: 100%;
+.phone video, .workspace img { border: 1px solid var(--border); background: var(--surface); }
+.phone video {
+    display:block;
+    width:100%;
+    height:auto;
     border: 6px solid var(--surface-hover);
     border-radius: 22px;
     box-shadow: 0 26px 54px #050811;
@@ -133,17 +135,31 @@ figcaption { margin-top: 12px; color: var(--muted); font-size: 0.875rem; }
     border-radius: 14px;
     background: var(--surface);
 }
-.setup-command p { font-weight: 650; }
-.setup-command pre {
+[hidden] { display: none !important; }
+button, select { font: inherit; cursor: pointer; }
+button.button { gap: 8px; }
+#watch svg { color: var(--accent-hover); }
+summary { cursor: pointer; text-align: center; }
+details p { margin-block: 10px; }
+.setup-command label { font-weight: 650; }
+.setup-command select {
+    display:block;
+    width:100%;
     margin: 12px 0;
-    padding: 12px;
-    border-radius: 8px;
+    padding: 10px;
+    min-height: 46px;
+    color: var(--text);
     background: var(--bg);
-    color: var(--accent-hover);
-    line-height: 1.65;
-    overflow-x: auto;
+    border: 1px solid var(--muted);
+    border-radius: 8px;
 }
-.setup-command a { color: var(--muted); text-underline-offset: 0.2em; }
+.setup-command p { font-size: .9375rem; color: var(--muted); overflow-wrap: anywhere; margin: 12px 0; }
+.setup-command a { text-underline-offset: .2em; }
+#release { width:100%; margin-bottom: 12px; }
+#release:hover { color: var(--bg); }
+#release[aria-busy] { opacity: .8; cursor: wait; }
+::selection { color: var(--bg); background: var(--accent-hover); }
+.setup > * { min-width: 0; }
 footer { border-top: 1px solid var(--border); }
 
 @media (max-width: 720px) {
@@ -151,7 +167,7 @@ footer { border-top: 1px solid var(--border); }
     .hero, .section-intro, .details, .setup { grid-template-columns: 1fr; }
     .section-intro, .details { gap: 14px; }
     .hero { gap: 32px; }
-    h1 { max-width: 17ch; }
+    h1 { max-width: 17ch; font-size: clamp(2rem, 9.5vw, 3.9rem); }
     nav { gap: 12px; }
 }
 @media (max-width: 360px) {

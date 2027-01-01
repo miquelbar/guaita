@@ -40,6 +40,12 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Check first install and mobile reply flow
+        run: |
+          sh scripts/test-install.sh
+          browser=$(command -v google-chrome)
+          GUAITA_TEST_BROWSER="$browser" go test -count=1 -run '^TestMobileDecisionAndFollowUp$' ./server
+
       - name: Verify tests, privacy, and vet
         run: |
           make test-privacy
@@ -64,7 +70,7 @@ jobs:
             PKG_DIR="guaita_${VERSION}_${GOOS}_${GOARCH}"
             mkdir -p "dist/${PKG_DIR}"
             CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" make build VERSION="${VERSION}" BINARY="dist/${PKG_DIR}/guaita"
-            cp LICENSE README.md "dist/${PKG_DIR}/"
+            cp LICENSE README.md scripts/install.sh "dist/${PKG_DIR}/"
             tar -C dist -czf "dist/${PKG_DIR}.tar.gz" "${PKG_DIR}"
             rm -rf "dist/${PKG_DIR}"
           done

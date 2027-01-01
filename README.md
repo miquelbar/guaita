@@ -1,34 +1,71 @@
 <p align="center">
-  <img src="assets/logo.png" width="140" alt="Guaita Logo">
+  <img src="assets/logo.png" width="84" alt="Guaita Logo">
 </p>
 
-<h1 align="center">Guaita 🛡️</h1>
+<h1 align="center">Guaita</h1>
+<p align="center"><strong>Your coding agents in your pocket.</strong></p>
 
-<p align="center">
-  <a href="https://golang.org"><img src="https://img.shields.io/badge/go-1.24-blue.svg" alt="Go Version"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License"></a>
-  <a href="https://github.com/miquelbar/guaita/releases/latest"><img src="https://img.shields.io/github/v/release/miquelbar/guaita?label=release" alt="Release"></a>
-  <a href="https://github.com/miquelbar/guaita/actions/workflows/ci.yml"><img src="https://github.com/miquelbar/guaita/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/miquelbar/guaita"><img src="https://img.shields.io/badge/architecture-mobile--first-purple.svg" alt="Architecture"></a>
-</p>
+Keep working from your phone while your agents run on your Mac or Linux machine. Read a reply, answer a question, check the terminal or dictate the next step from a mobile browser.
 
-<p align="center">
-  <a href="https://miquelbar.github.io/guaita/"><strong>Guaita website</strong></a>
-</p>
+**[Download Guaita](https://github.com/miquelbar/guaita/releases/latest)** · [Watch the 30-second demo](https://miquelbar.github.io/guaita/#demo) · [Quick start](#quick-start) · [MIT license](LICENSE)
 
-> **Guaita** (*Catalan for "sentinel" or "lookout"*) is a lightweight, mobile-first human-in-the-loop sentinel written in pure Go. It monitors AI coding agents (Claude Code, Agy, or orchestrators) running in terminal workspaces via [Herdr](https://herdr.dev), notifies you on your mobile phone whenever an agent is waiting for human approval (`Yes/No` or text input), and allows instant, cryptographically secured responses.
+[![Sample reading list task in Guaita with two theme choices](docs/assets/guaita-workspace.png)](https://miquelbar.github.io/guaita/#demo)
 
----
+The demo uses a fictional task and simulated agent responses. It shows the mobile interface, a choice, a terminal check and a follow-up message.
 
-## Highlights
+## What works with my setup?
 
-* **🖥️ Localhost Admin Dashboard:** Manage mobile pairing QR codes, connected clients (kick/ban), security audit logs, Telegram/ntfy settings, and live agent output from your desktop browser.
-* **📱 Mobile Web UI:** Dark-mode interface designed for quick mobile responses—live terminal stream, chat view with message timestamps, one-tap quick actions (`Approve`, `Reject`, `Enter`, `Esc`), and custom text input.
-* **🔔 Multi-Channel Notifications:** Supports **ntfy.sh**, **Telegram Bot** (with inline approval buttons), and **Web Push (PWA)**.
-* **⚡ Native Herdr Integration (with `tmux` Fallback):** Auto-discovers `herdr`, queries active sessions and focused panes, parses lifecycle states (`blocked`, `idle`, `working`), and injects actions via `pane send-keys` / `pane send-text`. Falls back automatically to `tmux` (`list-panes`, `capture-pane`, `send-keys`) if `herdr` is offline.
-* **🛡️ Single-Session Security:** One-time pairing tokens exchanged for a 256-bit `HttpOnly`, `SameSite=Lax` session cookie (`Secure` under TLS/HTTPS), single active remote session enforcement, built-in HTTPS/WSS (`-tls`), DNS Rebinding & CSRF/CSWSH protection, and per-IP rate limiting.
+| What you use | What you can do |
+| --- | --- |
+| Herdr TUI or tmux | Monitor existing terminals, switch panes and send input. Available controls depend on the client. |
+| Codex or OpenCode | Link a supported conversation for structured chat, model selection and live questions. |
+| ACP v1 | [Link a configured session](docs/chat-adapters.md#acp-over-standard-input-and-output) with history replay, text and permissions when the agent supports loading. |
+| Herdr Core | [Select machines](docs/chat-adapters.md#herdr-core-terminals) to monitor through the Core CLI. |
 
----
+[Voice dictation](#voice-messages) · [File sharing](#send-attachments) · [Web Push, Telegram and ntfy](#mobile-push-notifications-ios--android)
+
+## Quick Start
+
+### Run a release
+
+1. Download the archive on the computer running your agents. Pick `darwin_arm64` for Apple silicon, `darwin_amd64` for Intel Macs, or `linux_arm64` or `linux_amd64` for Linux.
+2. Check the archive against the published `checksums.txt`. Extract it and open a terminal in the extracted folder.
+3. Run `./guaita` on a trusted network. Open the printed admin link on the computer and scan the pairing QR with your phone. Keep these links private.
+4. Open **Sessions** and select a terminal. To enable chat history, use **Manage shared conversations** on the host and link a supported conversation.
+
+For an optional per-user installation, run `sh install.sh` in the extracted folder. It copies the included executable to `~/.local/bin/guaita`, leaves existing installations untouched and makes no shell profile changes. Run `"$HOME/.local/bin/guaita"` to start it.
+
+Prebuilt archives for macOS (`darwin/arm64`, `darwin/amd64`) and Linux (`linux/amd64`, `linux/arm64`) with SHA-256 checksums are automatically published on every push to `master`:
+* **[Download Latest Release](https://github.com/miquelbar/guaita/releases/latest)** · [All Releases](https://github.com/miquelbar/guaita/releases)
+
+### Build & Install from Source
+```bash
+make install   # Installs `guaita` to ~/.local/bin
+```
+
+Check the installed version with `guaita --version` or in the dashboard header on desktop and mobile. Local builds after a release include the tag and commit, and builds without release tags display `dev`.
+
+### Run (Encrypted HTTPS/WSS — Default)
+```bash
+./guaita -port 8085 -days 7
+```
+Guaita generates a temporary self-signed certificate by default. For browser features that require a trusted origin, provide a certificate your devices trust.
+
+Or with your own trusted certificate (e.g., generated via `mkcert`):
+```bash
+./guaita -tls-cert ./cert.pem -tls-key ./key.pem
+```
+
+### Run (Plain HTTP — Behind a Reverse Proxy / Tunnel Only)
+```bash
+./guaita -tls=false -port 8085 -days 7
+```
+
+### Pairing and reconnecting
+* **On your Mac (Admin Dashboard):** Open the admin link printed at startup. The dashboard is at `https://localhost:8085/admin` (or `http://localhost:8085/admin` with `-tls=false`).
+* **On your iPhone (Mobile Gate):** Scan the QR code shown in the terminal or on the Admin web page. The one-time pairing token is immediately exchanged for a single-device `HttpOnly` session cookie and stripped from the URL.
+
+The paired device can reconnect after Guaita restarts using the same configuration file and address. The original session deadline still applies. Regenerating the pairing token revokes the existing pairing across restarts.
 
 ## Managed sessions
 
@@ -210,43 +247,7 @@ Guaita supports three notification channels to alert you on **iOS**, **Android**
 
 ---
 
-## Quick Start
-
-### Download Prebuilt Binaries (Releases)
-Prebuilt archives for macOS (`darwin/arm64`, `darwin/amd64`) and Linux (`linux/amd64`, `linux/arm64`) with SHA-256 checksums are automatically published on every push to `master`:
-* **[Download Latest Release](https://github.com/miquelbar/guaita/releases/latest)** · [All Releases](https://github.com/miquelbar/guaita/releases)
-
-### Build & Install from Source
-```bash
-make build
-make install   # Installs `guaita` to ~/.local/bin
-```
-
-Check the installed version with `guaita --version` or in the dashboard header on desktop and mobile. Local builds after a release include the tag and commit, and builds without release tags display `dev`.
-
-### Run (Encrypted HTTPS/WSS — Default)
-```bash
-./bin/guaita -port 8085 -days 7
-```
-*(Uses an auto-generated in-memory ECDSA P-256 certificate — zero setup required on your phone; just accept the browser's self-signed warning once).*
-
-Or with your own trusted certificate (e.g., generated via `mkcert`):
-```bash
-./bin/guaita -tls-cert ./cert.pem -tls-key ./key.pem
-```
-
-### Run (Plain HTTP — Behind a Reverse Proxy / Tunnel Only)
-```bash
-./bin/guaita -tls=false -port 8085 -days 7
-```
-
-### Access
-* **On your Mac (Admin Dashboard):** Open the admin link printed at startup. The dashboard is at `https://localhost:8085/admin` (or `http://localhost:8085/admin` with `-tls=false`).
-* **On your iPhone (Mobile Gate):** Scan the QR code shown in the terminal or on the Admin web page. The one-time pairing token is immediately exchanged for a single-device `HttpOnly` session cookie and stripped from the URL.
-
-The paired device can reconnect after Guaita restarts using the same configuration file and address. The original session deadline still applies. Regenerating the pairing token revokes the existing pairing across restarts.
-
-### Event-based Requests inbox
+## Event-based Requests inbox
 
 The **Requests** link opens the same inbox on desktop and paired mobile devices. Each request stays associated with its originating session. Concurrent responses can claim a pending request only once, and the inbox waits for the source to close it. Notifications link to the inbox.
 

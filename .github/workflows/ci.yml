@@ -18,6 +18,12 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Check first install and mobile reply flow
+        run: |
+          sh scripts/test-install.sh
+          browser=$(command -v google-chrome)
+          GUAITA_TEST_BROWSER="$browser" go test -count=1 -run '^TestMobileDecisionAndFollowUp$' ./server
+
       - name: Run tests with race detector
         run: go test -race -count=1 -v ./...
 
