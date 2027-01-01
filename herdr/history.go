@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+
+	"guaita/internal/questionreply"
 )
 
 // HistoryReader holds only text for approved links. It has no image index or
@@ -200,6 +202,12 @@ func historyBoundary(messages []ActivityMessage, output string) (int, bool) {
 					}
 				}
 				prefix, short := strings.CutSuffix(line, "…")
+				// The pinned line for an async answer quotes the question.
+				// Only corroborate it with distinct, ordered replies through
+				// the latest agent message in this exact history.
+				if short && i == 0 && j == latestUser && last == len(messages)-1 && len(evidence) >= 2 && matchesPinnedQuestion(messages[j].Text, prefix) {
+					return first, true
+				}
 				if short && len(prefix) >= 24 && strings.HasPrefix(full, prefix) {
 					if len(evidence) > 0 {
 						return first, true
@@ -250,6 +258,20 @@ func historyBoundary(messages []ActivityMessage, output string) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+func matchesPinnedQuestion(text, prefix string) bool {
+	quote, ok := strings.CutPrefix(prefix, "> ")
+	if !ok || len(quote) < 96 {
+		return false
+	}
+	replies := questionreply.Parse(text)
+	if len(replies) != 1 {
+		return false
+	}
+	_, _, valid := replies[0].Field()
+	return valid &&
+		strings.HasPrefix(codexActivityText(replies[0].Question), quote)
 }
 
 // Lifecycle rows and queued input may follow the answer. Compare the entire

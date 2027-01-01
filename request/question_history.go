@@ -1,15 +1,10 @@
 package request
 
 import (
-	"encoding/json"
 	"strings"
-)
 
-type questionReply struct {
-	QuestionItemID string
-	Question       string
-	Answer         string
-}
+	"guaita/internal/questionreply"
+)
 
 func userText(item threadItem) string {
 	var text strings.Builder
@@ -19,20 +14,6 @@ func userText(item threadItem) string {
 		}
 	}
 	return text.String()
-}
-
-func questionReplies(text string) []questionReply {
-	const start = "<send_user_message_question_reply>"
-	const end = "</send_user_message_question_reply>"
-	text = strings.TrimSpace(text)
-	if !strings.HasPrefix(text, start) || !strings.HasSuffix(text, end) {
-		return nil
-	}
-	var replies []questionReply
-	if json.Unmarshal([]byte(text[len(start):len(text)-len(end)]), &replies) != nil {
-		return nil
-	}
-	return replies
 }
 
 // Match the structured item key within its turn. The echoed question text
@@ -53,26 +34,19 @@ func answeredQuestions(items []threadItem) map[string]map[int]bool {
 		if item.Type != "userMessage" {
 			continue
 		}
-		for _, reply := range questionReplies(userText(item)) {
-			var key []json.RawMessage
-			var kind, id string
-			var index *int
-			if json.Unmarshal([]byte(reply.QuestionItemID), &key) != nil || len(key) != 3 ||
-				json.Unmarshal(key[0], &kind) != nil || kind != "request_user_input_async" ||
-				json.Unmarshal(key[1], &id) != nil || json.Unmarshal(key[2], &index) != nil || index == nil {
-				continue
-			}
+		for _, reply := range questionreply.Parse(userText(item)) {
+			id, index, ok := reply.Field()
 			q := questions[id]
-			if *index < 0 || *index >= len(q.Questions) || strings.TrimSpace(reply.Answer) == "" {
+			if !ok || index >= len(q.Questions) {
 				continue
 			}
-			if !consistentQuestion(q, *index, reply.Question) {
+			if !consistentQuestion(q, index, reply.Question) {
 				continue
 			}
 			if answered[id] == nil {
 				answered[id] = map[int]bool{}
 			}
-			answered[id][*index] = true
+			answered[id][index] = true
 		}
 	}
 	return answered

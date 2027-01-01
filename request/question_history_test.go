@@ -3,6 +3,8 @@ package request
 import (
 	"encoding/json"
 	"testing"
+
+	"guaita/internal/questionreply"
 )
 
 func TestQuestionHistoryMatchesOnlyExactReplyKeys(t *testing.T) {
@@ -14,7 +16,7 @@ func TestQuestionHistoryMatchesOnlyExactReplyKeys(t *testing.T) {
 	other.ID = "b"
 	reply := func(kind, itemID, title string, index any) threadItem {
 		key, _ := json.Marshal([]any{kind, itemID, index})
-		raw, _ := json.Marshal([]questionReply{{QuestionItemID: string(key), Question: title, Answer: "yes"}})
+		raw, _ := json.Marshal([]questionreply.Reply{{QuestionItemID: string(key), Question: title, Answer: "yes"}})
 		row := threadItem{Type: "userMessage"}
 		row.Content = append(row.Content, struct{ Type, Text string }{"text", "<send_user_message_question_reply>\n" + string(raw) + "\n</send_user_message_question_reply>"})
 		return row

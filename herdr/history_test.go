@@ -209,3 +209,25 @@ func TestTimedProgressDoesNotReplaceLastReply(t *testing.T) {
 		}
 	}
 }
+
+func TestPinnedAsyncQuestionNeedsIndependentReplies(t *testing.T) {
+	q := strings.Repeat("Review the example table before selecting a column. ", 4)
+	wrapped := fmt.Sprintf(`<send_user_message_question_reply>[{"question":%q,"answer":"first","questionItemId":"[\"request_user_input_async\",\"item\",0]"}]</send_user_message_question_reply>`, q)
+	const a = "The first column contains a complete set of values."
+	const b = "All entries match the sample ledger."
+	ms := []ActivityMessage{{Role: "user", Text: wrapped}, {Role: "agent", Text: a}, {Role: "agent", Text: b}}
+	pinned := "› > " + q[:121] + "…"
+	tail := "\n• " + a + "\n• " + b
+	if n, ok := historyBoundary(ms, pinned+tail); !ok || n != 1 {
+		t.Fatal("verified quote lost the linked history")
+	}
+	for _, frame := range []string{pinned + "\n• " + b, pinned + "\n• " + b + "\n• " + a, "› > " + q[:25] + "…" + tail, "› > Changed " + q[:121] + "…" + tail, pinned + tail + "\n• Another response"} {
+		if _, ok := historyBoundary(ms, frame); ok {
+			t.Fatal("accepted a conflicting or ambiguous quote")
+		}
+	}
+	ms[0].Text = q
+	if _, ok := historyBoundary(ms, pinned+tail); ok {
+		t.Fatal("plain text was interpreted as a structured response")
+	}
+}

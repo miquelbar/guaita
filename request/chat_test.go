@@ -14,6 +14,8 @@ import (
 	"testing"
 
 	"github.com/gorilla/websocket"
+
+	"guaita/internal/questionreply"
 )
 
 func fixtureSocket(t *testing.T, h http.Handler) string {
@@ -244,7 +246,7 @@ func TestPartialFormKeepsOriginalIndices(t *testing.T) {
 					t.Error("missing input")
 					return
 				}
-				replies := questionReplies(p.Input[0].Text)
+				replies := questionreply.Parse(p.Input[0].Text)
 				if len(replies) != 1 || replies[0].QuestionItemID != `["request_user_input_async","item",1]` || replies[0].Answer != "winter" {
 					t.Error("replayed or renumbered a field")
 				}

@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"guaita/internal/questionreply"
 )
 
 // LocalSocket only discovers an existing user daemon. Never start or reconfigure it.
@@ -306,7 +308,7 @@ func (t *LocalThread) page(ctx context.Context, cursor string) (ChatPage, error)
 			case "userMessage":
 				row.Role = "user"
 				row.Text = userText(item)
-				if replies := questionReplies(row.Text); len(replies) > 0 {
+				if replies := questionreply.Parse(row.Text); len(replies) > 0 {
 					var lines []string
 					for _, reply := range replies {
 						lines = append(lines, reply.Answer)
