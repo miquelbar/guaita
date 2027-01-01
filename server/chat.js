@@ -237,8 +237,9 @@ function mountChat(choose,reportOperation){
     async function manage(link){
         const c=choices[available.value];
         if(isBusy()||!(link?c:current))return;
-        if(!link&&!confirm('Remove paired access to '+label(current)+'? The agent will keep running.'))return;
-        if(link&&!confirm('Share history and allow replies for '+label(c)+'?'))return;
+        const owned=(link?c:current).info.features?.includes('owned-worker');
+        if(!link&&!confirm('Remove paired access to '+label(current)+'? '+(owned?'This stops the linked worker and may interrupt its turn.':'The agent will keep running.')))return;
+        if(link&&!confirm((owned?'Start the configured ACP worker, load history and allow replies for ':'Share history and allow replies for ')+label(c)+'?'))return;
         managing=true;buttons();
         try{
             const body=new URLSearchParams(link?{source:c.source,id:c.info.id}:{key:current.key});
@@ -246,7 +247,7 @@ function mountChat(choose,reportOperation){
             if(!r.ok)throw Error();
             if(link)choose((await r.json()).key);
             await load();
-        }catch{reportOperation('Could not change the link. Start a first turn in the client, then refresh.',true)}
+        }catch{reportOperation(owned?'Check the ACP profile, sign-in and session loading support.':'Could not change the link. Start a first turn in the client, then refresh.',true)}
         finally{managing=false;buttons()}
     }
     el('older').onclick=async()=>{

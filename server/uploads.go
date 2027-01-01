@@ -37,7 +37,7 @@ func (s *Server) offerAttachments(offer attachmentOffer, prompt string) int {
 		return 409
 	}
 	for _, pane := range status.Panes {
-		if pane.PaneID != offer.Pane || pane.Agent == "" || pane.Waiting || pane.CaptureMissing {
+		if pane.PaneID != offer.Pane || pane.Backend == "core" || pane.Agent == "" || pane.Waiting || pane.CaptureMissing {
 			continue
 		}
 		err = s.messageSender(pane.PaneID, prompt)

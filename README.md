@@ -36,6 +36,10 @@
 
 Launch a trusted CLI with `guaita run -- example-client` to keep local history independently of Herdr. Add `-share` before `--` to grant the paired device live input and history access for that run, including across web server restarts. Managed sessions store terminal text locally in SQLite. Avoid entering secrets. See [managed sessions](docs/managed-sessions.md) for native event hooks, migration, privacy and delivery limits.
 
+## Additional clients and machines
+
+Use `-core-machines local` to include existing Herdr Core terminals alongside the usual monitor. Use `-acp-config` with a private profile file to link existing ACP conversations with text history and permission requests. Both integrations are opt-in. Review the [configuration, sharing scope and compatibility limits](docs/chat-adapters.md#acp-over-standard-input-and-output) before enabling them.
+
 ## Linked chats and model selection
 
 Open **Sessions** on the host dashboard, expand **Manage shared conversations**, select a conversation and choose **Link**. Review the sharing prompt first. Choose the conversation from **Sessions** on the paired device. A linked conversation and its terminal share a row only when the provider and complete session ID identify exactly one pane. Use **Chat** and **Terminal** to switch views. Chat-only sessions have no terminal controls. Choose **Unlink current chat** on the host to remove access. Link only conversations intended for the paired device. Manual links expire when Guaita restarts.

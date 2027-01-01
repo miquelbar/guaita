@@ -59,3 +59,37 @@ Return an opaque receipt only after the provider accepts the input.
 ## Boundaries
 
 Linking a conversation grants read and send access to Guaita's paired device until unlink or server restart. History stays with its provider. Guaita keeps active links, local claims and cached windows in memory. A browser reconnect can recover history. A lost provider connection may require relinking. A transport receipt alone cannot establish that the agent processed a message. The terminal and an independent native client cannot share atomic claims without a provider-level identity and conditional send operation.
+
+## ACP over standard input and output
+
+Use `guaita -acp-config "$HOME/.config/guaita/acp.json"` to offer existing sessions from trusted local programs. The file must be private (mode 0600). Keep it outside the checkout. For example, replace the sample executable, directory and session ID with values from the same agent installation.
+
+```json
+[
+  {
+    "name": "example",
+    "command": "/opt/bin/opencode",
+    "args": ["acp", "--pure"],
+    "cwd": "/work/example",
+    "sessionId": "example-session"
+  }
+]
+```
+
+Each entry is a separate provider instance. Keep names unique and stable. The command runs directly with the server user's privileges and environment. Only use trusted binaries and directories. No agent starts during discovery. On the host, open **Sessions → Manage shared conversations**, select the profile, then **Link**. Linking launches a dedicated worker and grants the paired device access to that session. Unlinking stops the worker and can interrupt its turn. Manual grants expire on server restart.
+
+The agent must already be authenticated and support [ACP v1 session loading](https://agentclientprotocol.com/protocol/session-setup). Loading replays text updates with explicit user and agent roles. It does not attach to an arbitrary running terminal. Keep one writer for a session. The adapter sends text and answers live permission choices through the existing inbox. It does not expose reasoning, tool contents, file APIs, model switching or a generic terminal. Limits are 8 MiB per protocol line, 16 MiB of text and 100,000 rows. An unsupported or inconsistent replay fails the link.
+
+After an idle disconnect Guaita tries to reload the same session three times. It never resends a prompt or a permission. If the worker exits during a turn, check the original client before linking again. A transport write alone cannot confirm a prompt. An uncertain reply should be checked against the agent.
+
+## Herdr Core terminals
+
+Install the [Core CLI](https://herdr.dev/core) as `hc` on the host. The default monitor stays unchanged. Choose which machines the paired device may see and control.
+
+- `guaita -backend core` monitors local Core terminals only.
+- `guaita -core-machines local,lab` adds local Core and a previously configured Core machine named `lab` to normal terminal discovery.
+- `guaita -backend tmux -core-machines lab` combines tmux with that machine alone.
+
+These options share **all live terminals** on each selected Core machine, including ordinary shells. Use only with a trusted paired device. No machine is added to Core by Guaita. A machine prefix, terminal address, creation time and process ID distinguish terminals. Replacing a process invalidates its old controls. The CLI must report the complete machine-qualified address for remote terminals.
+
+Core events trigger inventory refreshes. Polling reconciles missed events. OSC 7501 supplies status. A blocked terminal opens for manual key review. A normal terminal accepts text via `hc send`. The output stays in Terminal, separate from chat history. Core does not provide a provider receipt, author roles or a native conversation ID. Use the original Core client to start or close terminals. Local attachment commands and TUI permission menus are unavailable on Core panes.

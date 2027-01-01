@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -37,6 +38,7 @@ const (
 
 // Config specifies runtime parameters for the server.
 type Config struct {
+	Core            *herdr.Core
 	HistoryLinks    map[string]string
 	Backend         string
 	Version         string
@@ -166,6 +168,7 @@ type Server struct {
 	voiceBusy             atomic.Bool
 	attachmentBusy        atomic.Bool
 	messageSender         func(string, string) error
+	coreSending           map[string]bool
 	voiceStreaming        atomic.Bool
 	mu                    sync.RWMutex
 	cfg                   Config
@@ -1017,11 +1020,18 @@ func (s *Server) readStatus(preferred string) (herdr.AgentStatus, []herdr.AgentS
 		}
 		return st, waiting, preferred, err
 	}
-	if backend == "tmux" {
-		st, waiting, err := herdr.GetTmuxStatus(preferred)
-		return st, waiting, preferred, err
+	var st herdr.AgentStatus
+	var waiting []herdr.AgentStatus
+	var err error
+	switch backend {
+	case "tmux":
+		st, waiting, err = herdr.GetTmuxStatus(preferred)
+	case "core":
+		st.Output = "No Core terminals available"
+	default:
+		st, waiting, err = herdr.GetStatusWithPanes(preferred)
 	}
-	st, waiting, err := herdr.GetStatusWithPanes(preferred)
+	st, waiting, err = s.cfg.Core.Merge(preferred, st, waiting, err)
 	return st, waiting, preferred, err
 }
 
@@ -1040,6 +1050,9 @@ func (s *Server) sendPaneAction(paneID, action string) error {
 	if paneID != "" && customSender != nil && customPaneSender == nil {
 		// Preserve compatibility when a test only overrides actionSender
 		return customSender(action)
+	}
+	if strings.HasPrefix(paneID, "core:") || s.cfg.Backend == "core" {
+		return herdr.ErrQuestionChanged
 	}
 	return herdr.SendActionToPane(paneID, action)
 }
@@ -1152,9 +1165,18 @@ func (s *Server) maskConsumedWaiting(status *herdr.AgentStatus) {
 // StartMonitor polls statusProvider in the background and dispatches notifications
 // even when no browser or mobile WebSocket client is connected.
 func (s *Server) StartMonitor(stop <-chan struct{}) {
-	go herdr.WatchAgentBlocked(stop, func() {
-		s.pollStatus()
-	})
+	if s.cfg.Backend != "core" {
+		go herdr.WatchAgentBlocked(stop, func() {
+			s.pollStatus()
+		})
+	}
+	var wake chan struct{}
+	if s.cfg.Core != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		wake = make(chan struct{}, 1)
+		go s.cfg.Core.Watch(ctx, wake)
+	}
 
 	ticker := time.NewTicker(s.cfg.PollInterval)
 	defer ticker.Stop()
@@ -1172,6 +1194,12 @@ func (s *Server) StartMonitor(stop <-chan struct{}) {
 		case <-stop:
 			return
 		case <-ticker.C:
+		case <-wake:
+			select {
+			case <-stop:
+				return
+			case <-time.After(200 * time.Millisecond):
+			}
 		}
 	}
 }
@@ -1183,7 +1211,7 @@ func (t *completedTurns) observe(panes []herdr.PaneSummary) []string {
 	next := make(completedTurns)
 	var completed []string
 	for _, pane := range panes {
-		if !strings.EqualFold(pane.Agent, "codex") || pane.PaneID == "" {
+		if (pane.Backend != "core" && !strings.EqualFold(pane.Agent, "codex")) || pane.PaneID == "" {
 			continue
 		}
 		previous, observed := (*t)[pane.PaneID]
@@ -1399,7 +1427,16 @@ func (s *Server) HandleTerminal(w http.ResponseWriter, r *http.Request) {
 	if !s.checkRemoteAuth(w, r) {
 		return
 	}
-	output, err := herdr.ReadScrollback(r.URL.Query().Get("pane_id"))
+	id := r.URL.Query().Get("pane_id")
+	var output string
+	var err error
+	if strings.HasPrefix(id, "core:") {
+		output, err = s.cfg.Core.History(r.Context(), id)
+	} else if s.cfg.Backend == "core" {
+		err = herdr.ErrUnknownSession
+	} else {
+		output, err = herdr.ReadScrollback(id)
+	}
 	if err != nil {
 		http.Error(w, "Terminal history unavailable", http.StatusBadGateway)
 		return
@@ -1694,7 +1731,7 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if errors.Is(err, herdr.ErrSubmissionUnconfirmed) {
-				http.Error(w, "Codex did not confirm the submission", http.StatusGatewayTimeout)
+				http.Error(w, "The client did not confirm the submission", http.StatusGatewayTimeout)
 				return
 			}
 			http.Error(w, "Bad Gateway: failed to dispatch action", http.StatusBadGateway)
@@ -1862,6 +1899,10 @@ func (s *Server) HandleClosePane(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) readSessionForm(w http.ResponseWriter, r *http.Request) bool {
 	if !s.requirePostAndSameOrigin(w, r) || !s.checkRemoteAuth(w, r) {
+		return false
+	}
+	if s.cfg.Backend == "core" {
+		http.Error(w, "Operation requires a Herdr TUI session", 409)
 		return false
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)

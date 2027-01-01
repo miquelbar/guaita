@@ -219,10 +219,12 @@ func main() {
 	configFlag := flag.String("config", defaultCfgPath, "Path to persistent JSON configuration file")
 	port := flag.String("port", "8085", "Web server port")
 	bind := flag.String("bind", "", "Listener IP address (defaults to loopback for a plaintext tunnel origin)")
-	backend := flag.String("backend", "auto", "Terminal backend: auto or tmux")
+	backend := flag.String("backend", "auto", "Terminal backend: auto, tmux or core")
+	coreNames := flag.String("core-machines", "", "Include these hc machines (comma-separated, local for this host)")
 	codexEndpoint := flag.String("codex-app-server", "", "Loopback WebSocket URL for native requests")
 	openCodeEndpoint := flag.String("opencode-server", "", "Loopback HTTP URL for native requests")
 	openCodeDirectory := flag.String("opencode-directory", "", "Workspace directory served by the native OpenCode connection")
+	acpConfig := flag.String("acp-config", "", "Private JSON file of trusted ACP session profiles")
 	chatSocket := flag.String("chat-bridge-socket", "", "Private Unix socket of a compatible chat adapter")
 	requestSocket := flag.String("request-mcp-socket", "", "Private local socket for agent question tools")
 	days := flag.Int("days", 7, "Persistent mobile session lifetime in days")
@@ -264,8 +266,19 @@ func main() {
 		fmt.Printf("Guaita %s\n", version)
 		return
 	}
-	if *backend != "auto" && *backend != "tmux" {
-		log.Fatal("Invalid backend: use auto or tmux")
+	var core *herdr.Core
+	if *backend == "core" && *coreNames == "" {
+		*coreNames = "local"
+	}
+	if *coreNames != "" {
+		var coreErr error
+		core, coreErr = herdr.NewCore(*coreNames)
+		if coreErr != nil {
+			log.Fatal(coreErr)
+		}
+	}
+	if *backend != "auto" && *backend != "tmux" && *backend != "core" {
+		log.Fatal("Invalid backend: use auto, tmux or core")
 	}
 
 	explicitFlags := make(map[string]bool)
@@ -386,6 +399,12 @@ func main() {
 	}
 
 	providers := map[string]request.ChatProvider{}
+	if *acpConfig != "" {
+		providers, err = request.ACPProviders(*acpConfig)
+		if err != nil {
+			log.Fatal("Cannot read ACP profiles. Check private file permissions and session settings.")
+		}
+	}
 	if cfgPath != "" {
 		if manager, err := managed.Open(cfgPath); err == nil {
 			defer manager.Close()
@@ -408,6 +427,7 @@ func main() {
 		HistoryLinks:    historyLinks,
 		ChatProviders:   providers,
 		Backend:         *backend,
+		Core:            core,
 		Version:         version,
 		SessionToken:    sessionToken,
 		AdminToken:      adminToken,
@@ -429,6 +449,11 @@ func main() {
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	for source := range providers {
+		if strings.HasPrefix(source, "ACP/") {
+			srv.RequestStore().SetOnline(source, true)
+		}
+	}
 	if providers[request.Codex] != nil {
 		srv.RequestStore().SetOnline(request.Codex, true)
 	}

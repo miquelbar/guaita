@@ -2300,7 +2300,7 @@ const workspaceScript = attachmentScript + `
         const drafts = new Map();
         const draftsToReview = new Map();
         let draftKey = '';
-        const reviewSubmission = 'Delivery unconfirmed. Check Chat before retrying to avoid a duplicate.';
+        const reviewSubmission = 'Delivery unconfirmed. Check Chat or Terminal before retrying to avoid a duplicate.';
         const pendingSubmission = 'Sent to terminal. Check Chat or Terminal for confirmation.';
         const staleDraft = 'This draft belongs to an earlier prompt. Copy anything you want to keep, then use Clear.';
         const createForm = panel.querySelector('form.session-create');
@@ -2759,7 +2759,7 @@ const workspaceScript = attachmentScript + `
                     chat: match?.key || history?.key,
                     history: history?.key,
                     closeable: pane.backend === 'herdr',
-                    details: [match?.source || pane.agent,match && chat.preference(match),match?.state || label,pane.pane_id].filter(Boolean).join(' · ')
+                    details: [match?.source || pane.agent,match && chat.preference(match),match?.state || label,pane.backend === 'core' ? 'Core · '+pane.pane_id.split(':')[1] : pane.pane_id].filter(Boolean).join(' · ')
                 };
             });
             for (const item of chats.filter(c=>!c.pane && !grouped.has(c.key))) {
@@ -3290,7 +3290,7 @@ const workspaceScript = attachmentScript + `
                 }
                 const panes = data.panes || [];
                 const activeSession = panes.find(pane => pane.pane_id === active);
-                fileSession = activeSession?.agent ? data.attachment_session || '' : '';
+                fileSession = activeSession?.agent && activeSession.backend !== 'core' ? data.attachment_session || '' : '';
                 confirmsSubmission = Boolean(data.codex_activity && activeSession?.backend === 'herdr');
                 confirmReviewedDraft();
                 if (!sending && draftContextChanged(drafts.get(draftKey))) report(staleDraft, true);

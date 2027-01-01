@@ -11,7 +11,7 @@ import (
 )
 
 // ErrSubmissionUnconfirmed indicates that the draft must be retained for review.
-var ErrSubmissionUnconfirmed = errors.New("Codex did not confirm the submission")
+var ErrSubmissionUnconfirmed = errors.New("The client did not confirm the submission")
 
 // ErrSubmissionPending means the terminal write succeeded but acceptance is not visible yet.
 var ErrSubmissionPending = errors.New("message sent to terminal; awaiting confirmation")

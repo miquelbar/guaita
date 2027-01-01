@@ -82,7 +82,7 @@ var nativeInput = regexp.MustCompile(`(?m)^[ \t]*│?[ \t]*[›>❯][ \t]+(/perm
 func SessionPermissions(s AgentStatus) *PermissionControl {
 	var agent string
 	for _, p := range s.Panes {
-		if p.PaneID == s.PaneID && !p.CaptureMissing {
+		if p.PaneID == s.PaneID && p.Backend != "core" && !p.CaptureMissing {
 			agent = p.Agent
 			break
 		}

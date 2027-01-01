@@ -177,6 +177,9 @@ func setNativeRequest(pane *herdr.AgentStatus, items []request.Request) {
 }
 
 func promptContent(status herdr.AgentStatus) string {
+	if strings.HasPrefix(status.PaneID, "core:") {
+		return request.ID(status.Output, status.PromptText)
+	}
 	if status.NativeRequest {
 		return "inbox:" + strings.Join(status.NativeRequestIDs, ",")
 	}
@@ -223,7 +226,7 @@ func (s *Server) sendTerminalKey(paneID, requestID, key string) error {
 		return herdr.ErrQuestionChanged
 	}
 	if interaction := snapshotInteraction(prompt.status); interaction != nil {
-		if interaction.Input != herdr.InteractionReview || interaction.ID != requestID || !herdr.MatchesPromptVersion(prompt.status) {
+		if interaction.Input != herdr.InteractionReview || interaction.ID != requestID || (!strings.HasPrefix(paneID, "core:") && !herdr.MatchesPromptVersion(prompt.status)) {
 			return herdr.ErrQuestionChanged
 		}
 	} else if requestID != "" {
@@ -231,6 +234,12 @@ func (s *Server) sendTerminalKey(paneID, requestID, key string) error {
 	}
 	for _, pane := range status.Panes {
 		if pane.PaneID == paneID && !pane.CaptureMissing {
+			if pane.Backend == "core" {
+				if status.PaneID != paneID {
+					return herdr.ErrQuestionChanged
+				}
+				return s.sendCoreLocked(status, key, true)
+			}
 			return herdr.SendTerminalKey(paneID, key)
 		}
 	}
@@ -256,6 +265,9 @@ func (s *Server) sendConversationMessage(paneID, session, revision, message stri
 		}
 		if pane.Waiting || pane.CaptureMissing {
 			return herdr.ErrAgentBlocked
+		}
+		if pane.Backend == "core" {
+			return s.sendCoreLocked(status, message, false)
 		}
 		return s.messageSender(paneID, message)
 	}
@@ -332,4 +344,20 @@ func hasInteractionOption(options []herdr.PromptOption, key string, allowManual 
 		}
 	}
 	return false
+}
+
+// hc can wait for an agent to start. Serialize by terminal while leaving
+// other machines free to poll, handle permissions and send messages.
+func (s *Server) sendCoreLocked(status herdr.AgentStatus, value string, key bool) error {
+	id := status.PaneID
+	if s.coreSending[id] {
+		return herdr.ErrSubmissionInProgress
+	}
+	if s.coreSending == nil {
+		s.coreSending = map[string]bool{}
+	}
+	s.coreSending[id] = true
+	s.promptMu.Unlock()
+	defer func() { s.promptMu.Lock(); delete(s.coreSending, id); s.dashboard = dashboardObservation{} }()
+	return s.cfg.Core.Input(status, value, key)
 }
