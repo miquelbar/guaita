@@ -4,22 +4,23 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#0b0f19">
-    <title>Guaita — Mobile approvals for coding agents</title>
-    <meta name="description" content="Guaita brings coding-agent approvals, questions and terminal output to your phone. Pair with a QR code and respond from a mobile browser.">
+    <title>Guaita — Chat with coding agents from your phone</title>
+    <meta name="description" content="Chat with Codex or OpenCode, reply to requests and check Herdr or tmux terminals from your phone. Guaita runs on your Mac or Linux machine.">
     <link rel="canonical" href="https://miquelbar.github.io/guaita/">
     <meta property="og:type" content="website">
     <meta property="og:site_name" content="Guaita">
-    <meta property="og:title" content="Guaita — Answer your coding agents from your phone">
-    <meta property="og:description" content="Get notified when a coding agent needs you, review the request, and respond from your browser.">
+    <meta property="og:title" content="Guaita — Your coding agents in your pocket">
+    <meta property="og:description" content="Switch between chat and live terminals, dictate your next step and answer questions from a mobile browser.">
     <meta property="og:url" content="https://miquelbar.github.io/guaita/">
-    <meta property="og:image" content="https://miquelbar.github.io/guaita/assets/guaita-workspace.png">
-    <meta property="og:image:width" content="1132">
-    <meta property="og:image:height" content="573">
-    <meta property="og:image:alt" content="Guaita monitoring a demonstration coding session and showing two response options.">
-    <meta name="twitter:card" content="summary_large_image">
+    <meta property="og:image" content="https://miquelbar.github.io/guaita/assets/guaita-mobile.png">
+    <meta property="og:image:width" content="780">
+    <meta property="og:image:height" content="1340">
+    <meta property="og:image:alt" content="A mobile chat with two theme choices above the conversation.">
+    <meta name="twitter:card" content="summary">
     <link rel="icon" href="assets/guaita.png" type="image/png">
+    <link rel="preload" href="assets/manrope-700-latin.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="styles.css">
-    <script async src="https://gc.zgo.at/count.js" data-goatcounter="https://miquelbar.goatcounter.com/count"></script>
+    <script defer src="demo.js"></script>
     <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -28,12 +29,12 @@
       "applicationCategory": "DeveloperApplication",
       "operatingSystem": "macOS, Linux",
       "isAccessibleForFree": true,
-      "description": "Open-source mobile notifications and responses for coding agents running in Herdr or tmux.",
+      "description": "Mobile chat, approvals and terminal access for coding agents running on your own machine.",
       "url": "https://miquelbar.github.io/guaita/",
       "downloadUrl": "https://github.com/miquelbar/guaita/releases",
       "screenshot": [
         "https://miquelbar.github.io/guaita/assets/guaita-mobile.png",
-        "https://miquelbar.github.io/guaita/assets/guaita-workspace.png"
+        "https://miquelbar.github.io/guaita/assets/guaita-mobile-chat.png"
       ]
     }
     </script>
@@ -53,44 +54,62 @@
     <main id="main">
         <section class="shell hero" aria-labelledby="hero-title">
             <div class="hero-copy">
-                <h1 id="hero-title">Answer your coding agents <em>from your phone.</em></h1>
-                <p>Guaita lets you know when an agent needs a decision. Read the request, pick an option, or send a reply from your browser.</p>
+                <h1 id="hero-title">Your coding agents <em>in your pocket.</em></h1>
+                <p>Your agent needs a decision. Read the question, check the terminal and send your answer from your phone. The session stays on your computer.</p>
                 <div class="actions">
-                    <a class="button primary" href="https://github.com/miquelbar/guaita/releases/latest">Download Guaita</a>
-                    <a class="button secondary" href="#setup">Quick start</a>
+                    <a class="button primary" href="#setup"><svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Get Guaita</a>
+                    <button class="button secondary" id="watch" type="button" hidden aria-controls="demo">
+                        <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M5 3l11 7-11 7z"/></svg>
+                        <span>Watch demo</span>
+                    </button>
                 </div>
-                <p class="support">Open source · macOS and Linux · Herdr and tmux</p>
+                <p class="support">Free and open source for macOS and Linux</p>
             </div>
             <figure class="phone">
-                <img src="assets/guaita-mobile.png" width="780" height="1240" alt="Mobile Guaita screen with a pending question and two selectable responses." fetchpriority="high">
-                <figcaption>Demo session in the mobile browser</figcaption>
+                <video id="demo" controls playsinline preload="none" width="780" height="1340" poster="assets/guaita-mobile.png" aria-label="Guaita on a phone" aria-describedby="demo-description">
+                    <source src="assets/guaita-demo.mp4" type="video/mp4">
+                </video>
+                <figcaption>
+                    <details>
+                        <summary>Demo transcript · 30 seconds</summary>
+                        <p id="demo-description">In a simulated reading list task, the agent asks which theme to use. The user picks “Follow system settings”, opens Terminal to check three passing tests, then returns to Chat and asks for a test for switching themes. The agent reports four passing tests.</p>
+                        <a href="assets/guaita-demo.mp4" download>Download the silent video</a>
+                    </details>
+                </figcaption>
             </figure>
         </section>
 
         <section class="workspace-section" aria-labelledby="workspace-title">
-            <div class="shell">
-                <div class="section-intro">
-                    <h2 id="workspace-title">Read the request in context</h2>
-                    <p>Activity puts the agent’s current question where you can reach it. Switch to Terminal for the live output, or open Sessions to look at another agent.</p>
-                </div>
+            <div class="shell mobile-flow">
                 <figure class="workspace">
-                    <a href="assets/guaita-workspace.png" aria-label="Open the desktop screenshot at full size">
-                        <img src="assets/guaita-workspace.png" width="1132" height="573" alt="Guaita desktop monitor showing a sample conversation, active question, and Activity and Terminal controls." loading="lazy">
+                    <div class="view-switch" role="group" aria-label="Mobile preview" hidden>
+                        <button type="button" aria-pressed="true" aria-controls="chat-preview"><svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14a4 4 0 0 1-4 4h-5l-6 3v-4a4 4 0 0 1-2-3V8a4 4 0 0 1 4-4h9a4 4 0 0 1 4 4zM8 9h7m-7 4h4"/></svg>Chat</button>
+                        <button type="button" aria-pressed="false" aria-controls="terminal-preview"><svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>Terminal</button>
+                    </div>
+                    <a id="chat-preview" href="assets/guaita-mobile-chat.png" aria-label="Open the mobile chat screenshot at full size">
+                        <img src="assets/guaita-mobile-chat.png" width="780" height="1340" alt="The user asks for one more test in Guaita’s mobile chat. The agent reports four passing tests." loading="lazy">
                     </a>
-                    <figcaption>Desktop monitor with the same demo session</figcaption>
+                    <a id="terminal-preview" href="assets/guaita-mobile-terminal.png" aria-label="Open the mobile terminal screenshot at full size" hidden>
+                        <img src="assets/guaita-mobile-terminal.png" width="780" height="1340" alt="The mobile terminal shows three passing theme checks and a row of keyboard controls.">
+                    </a>
+                    <figcaption aria-live="polite">Chat · Follow up after checking the tests</figcaption>
                 </figure>
+                <div class="section-intro">
+                    <h2 id="workspace-title">Pick up where you left off</h2>
+                    <p>Link a Codex or OpenCode conversation for chat history. Switch to Terminal to see what ran in Herdr or tmux, then return to Chat to give the next instruction.</p>
+                </div>
                 <dl class="details">
                     <div>
-                        <dt>Get the signal</dt>
-                        <dd>Use Telegram or ntfy to find out when an agent is waiting for input.</dd>
+                        <dt><svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 10a7 7 0 1 1 14 0v3l2 4H3l2-4zm5 10q2 2 4 0"/></svg>Catch a blocked task</dt>
+                        <dd>Choose Web Push, Telegram or ntfy. Open the request and reply from your phone.</dd>
                     </div>
                     <div>
-                        <dt>Stay in control</dt>
-                        <dd>Pair your phone with a one-time QR code. Manage connected devices from the desktop dashboard.</dd>
+                        <dt><svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v4"/></svg>Dictate a reply</dt>
+                        <dd>Use local transcription with whisper.cpp or a supported browser. Review the draft before sending.</dd>
                     </div>
                     <div>
-                        <dt>Keep your setup</dt>
-                        <dd>Guaita detects agents running in Herdr and can fall back to tmux.</dd>
+                        <dt><svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="12" rx="2"/><path d="M12 15v5m-5 0h10m-9-9 3-3-3-2m6 5h2"/></svg>Connect more clients</dt>
+                        <dd>Add ACP conversations or Herdr Core machines explicitly. Available controls depend on the client.</dd>
                     </div>
                 </dl>
             </div>
@@ -98,18 +117,25 @@
 
         <section id="setup" class="shell setup" aria-labelledby="setup-title">
             <div>
-                <h2 id="setup-title">Try Guaita</h2>
+                <h2 id="setup-title">Get Guaita</h2>
                 <ol>
-                    <li>Download a build for macOS or Linux, or install from the repository.</li>
-                    <li>Run Guaita on the machine where your agents work.</li>
-                    <li>Open the admin link shown at startup, then scan the pairing QR with your phone.</li>
+                    <li>On the computer running your agents, download and extract the archive for your system.</li>
+                    <li>Open a terminal in the extracted folder and run <code>./guaita</code>. Use a trusted network.</li>
+                    <li>Open the admin link printed at startup. Scan the one-time QR code with your phone. Keep both links private.</li>
                 </ol>
             </div>
             <div class="setup-command">
-                <p>From the source checkout</p>
-                <pre><code>make install
-guaita</code></pre>
-                <a href="https://github.com/miquelbar/guaita#quick-start">Read the installation guide</a>
+                <label for="platform">Choose your computer</label>
+                <select id="platform" hidden>
+                    <option value="">Select a platform</option>
+                    <option value="darwin_arm64">Mac · Apple silicon</option>
+                    <option value="darwin_amd64">Mac · Intel</option>
+                    <option value="linux_amd64">Linux · x86-64</option>
+                    <option value="linux_arm64">Linux · ARM64</option>
+                </select>
+                <p id="archive" role="status">Choose darwin for macOS or linux for Linux.</p>
+                <a class="button primary" id="release" href="https://github.com/miquelbar/guaita/releases/latest">Open latest release</a>
+                <a href="https://github.com/miquelbar/guaita#quick-start">Installation guide</a>
             </div>
         </section>
     </main>
