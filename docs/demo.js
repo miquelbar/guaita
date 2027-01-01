@@ -62,3 +62,20 @@ release.addEventListener('click', async event => {
         release.removeAttribute('aria-busy');
     }
 });
+
+// Both views are static samples from the same fictional session.
+const viewSwitch = document.querySelector('.view-switch');
+const views = viewSwitch.querySelectorAll('button');
+const caption = document.querySelector('.workspace figcaption');
+const chatCaption = caption.textContent;
+viewSwitch.hidden = false;
+for (const button of views) {
+    button.addEventListener('click', () => {
+        for (const view of views) {
+            const active = view === button;
+            view.setAttribute('aria-pressed', String(active));
+            document.getElementById(view.getAttribute('aria-controls')).hidden = !active;
+        }
+        caption.textContent = button === views[0] ? chatCaption : 'Terminal · Check the three test results';
+    });
+}

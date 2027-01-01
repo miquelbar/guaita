@@ -18,6 +18,7 @@
     <meta property="og:image:alt" content="A mobile chat with two theme choices above the conversation.">
     <meta name="twitter:card" content="summary">
     <link rel="icon" href="assets/guaita.png" type="image/png">
+    <link rel="preload" href="assets/manrope-700-latin.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="styles.css">
     <script defer src="demo.js"></script>
     <script type="application/ld+json">
@@ -54,15 +55,15 @@
         <section class="shell hero" aria-labelledby="hero-title">
             <div class="hero-copy">
                 <h1 id="hero-title">Your coding agents <em>in your pocket.</em></h1>
-                <p>Leave your agents running on your computer. Read the latest reply, check the terminal and dictate the next step from your phone.</p>
+                <p>Your agent needs a decision. Read the question, check the terminal and send your answer from your phone. The session stays on your computer.</p>
                 <div class="actions">
-                    <a class="button primary" href="#setup">Get Guaita</a>
+                    <a class="button primary" href="#setup"><svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Get Guaita</a>
                     <button class="button secondary" id="watch" type="button" hidden aria-controls="demo">
                         <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M5 3l11 7-11 7z"/></svg>
-                        <span>Watch 30s demo</span>
+                        <span>Watch demo</span>
                     </button>
                 </div>
-                <p class="support">Free and open source · macOS and Linux · Mobile browser</p>
+                <p class="support">Free and open source for macOS and Linux</p>
             </div>
             <figure class="phone">
                 <video id="demo" controls playsinline preload="none" width="780" height="1340" poster="assets/guaita-mobile.png" aria-label="Guaita on a phone" aria-describedby="demo-description">
@@ -81,26 +82,33 @@
         <section class="workspace-section" aria-labelledby="workspace-title">
             <div class="shell mobile-flow">
                 <figure class="workspace">
-                    <a href="assets/guaita-mobile-chat.png" aria-label="Open the mobile chat screenshot at full size">
+                    <div class="view-switch" role="group" aria-label="Mobile preview" hidden>
+                        <button type="button" aria-pressed="true" aria-controls="chat-preview"><svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14a4 4 0 0 1-4 4h-5l-6 3v-4a4 4 0 0 1-2-3V8a4 4 0 0 1 4-4h9a4 4 0 0 1 4 4zM8 9h7m-7 4h4"/></svg>Chat</button>
+                        <button type="button" aria-pressed="false" aria-controls="terminal-preview"><svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>Terminal</button>
+                    </div>
+                    <a id="chat-preview" href="assets/guaita-mobile-chat.png" aria-label="Open the mobile chat screenshot at full size">
                         <img src="assets/guaita-mobile-chat.png" width="780" height="1340" alt="The user asks for one more test in Guaita’s mobile chat. The agent reports four passing tests." loading="lazy">
                     </a>
-                    <figcaption>Following up in Chat after checking Terminal</figcaption>
+                    <a id="terminal-preview" href="assets/guaita-mobile-terminal.png" aria-label="Open the mobile terminal screenshot at full size" hidden>
+                        <img src="assets/guaita-mobile-terminal.png" width="780" height="1340" alt="The mobile terminal shows three passing theme checks and a row of keyboard controls.">
+                    </a>
+                    <figcaption aria-live="polite">Chat · Follow up after checking the tests</figcaption>
                 </figure>
                 <div class="section-intro">
                     <h2 id="workspace-title">Pick up where you left off</h2>
-                    <p>Link a Codex or OpenCode conversation to read the chat on your phone. Switch to Terminal to see what ran in Herdr or tmux, then return to Chat to send the next instruction.</p>
+                    <p>Link a Codex or OpenCode conversation for chat history. Switch to Terminal to see what ran in Herdr or tmux, then return to Chat to give the next instruction.</p>
                 </div>
                 <dl class="details">
                     <div>
-                        <dt>Catch a blocked task</dt>
+                        <dt><svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 10a7 7 0 1 1 14 0v3l2 4H3l2-4zm5 10q2 2 4 0"/></svg>Catch a blocked task</dt>
                         <dd>Choose Web Push, Telegram or ntfy. Open the request and reply from your phone.</dd>
                     </div>
                     <div>
-                        <dt>Dictate a reply</dt>
+                        <dt><svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v4"/></svg>Dictate a reply</dt>
                         <dd>Use local transcription with whisper.cpp or a supported browser. Review the draft before sending.</dd>
                     </div>
                     <div>
-                        <dt>Connect more clients</dt>
+                        <dt><svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="12" rx="2"/><path d="M12 15v5m-5 0h10m-9-9 3-3-3-2m6 5h2"/></svg>Connect more clients</dt>
                         <dd>Add ACP conversations or Herdr Core machines explicitly. Available controls depend on the client.</dd>
                     </div>
                 </dl>
@@ -117,9 +125,9 @@
                 </ol>
             </div>
             <div class="setup-command">
-                <label for="platform">Computer running your agents</label>
+                <label for="platform">Choose your computer</label>
                 <select id="platform" hidden>
-                    <option value="">Choose your platform</option>
+                    <option value="">Select a platform</option>
                     <option value="darwin_arm64">Mac · Apple silicon</option>
                     <option value="darwin_amd64">Mac · Intel</option>
                     <option value="linux_amd64">Linux · x86-64</option>

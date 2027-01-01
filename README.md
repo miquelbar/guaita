@@ -7,7 +7,7 @@
 
 Keep working from your phone while your agents run on your Mac or Linux machine. Read a reply, answer a question, check the terminal or dictate the next step from a mobile browser.
 
-**[Download Guaita](https://github.com/miquelbar/guaita/releases/latest)** · [Watch the 30-second demo](docs/assets/guaita-demo.mp4) · [Quick start](#quick-start) · [MIT license](LICENSE)
+**[Download Guaita](https://github.com/miquelbar/guaita/releases/latest)** · [Watch the 30-second demo](https://miquelbar.github.io/guaita/#demo) · [Quick start](#quick-start) · [MIT license](LICENSE)
 
 <p align="center">
   <a href="docs/assets/guaita-mobile.png">
