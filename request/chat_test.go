@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -286,5 +287,73 @@ func TestPartialFormKeepsOriginalIndices(t *testing.T) {
 	}
 	if err = s.Submit(ctx, next.ID, Answers{"1": {"winter"}}); err != nil || writes.Load() != 1 || s.HasSession(Codex, "demo") {
 		t.Fatal("partial completion failed", err)
+	}
+}
+
+func TestDaemonTransportRecovery(t *testing.T) {
+	var sessions, writes atomic.Int32
+	socket := fixtureSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		n := sessions.Add(1)
+		for {
+			var m rpcMessage
+			if conn.ReadJSON(&m) != nil {
+				return
+			}
+			if len(m.ID) == 0 {
+				continue
+			}
+			result := "{}"
+			switch m.Method {
+			case "thread/loaded/list":
+				result = `{"data":["demo"]}`
+			case "thread/resume":
+				result = `{"thread":{"id":"demo"}}`
+			case "thread/turns/list":
+				result = `{"data":[]}`
+			case "turn/start", "turn/steer":
+				writes.Add(1)
+			}
+			if conn.WriteJSON(map[string]any{"id": m.ID, "result": json.RawMessage(result)}) != nil {
+				return
+			}
+			if m.Method == "thread/turns/list" {
+				if n == 2 {
+					conn.WriteJSON(map[string]any{"method": "thread/closed", "params": map[string]string{"threadId": "demo"}})
+				}
+				return
+			}
+		}
+	}))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	link, err := CodexDaemon(socket).Link(ctx, "demo", NewStore([]string{Codex}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.Close()
+	for i := range 2 {
+		for {
+			if _, err := link.Page(ctx, ""); err == nil {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("no recovery", i)
+			case <-link.Events():
+			}
+		}
+	}
+	select {
+	case <-link.Done():
+	case <-ctx.Done():
+		t.Fatal("ignored explicit close")
+	}
+	if sessions.Load() != 2 || writes.Load() != 0 {
+		t.Fatal(sessions.Load(), writes.Load())
 	}
 }

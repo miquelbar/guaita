@@ -7,6 +7,8 @@
 
 Keep working from your phone while your agents run on your Mac or Linux machine. Read a reply, answer a question, check the terminal or dictate the next step from a mobile browser.
 
+**No SSH app or SSH keys on your phone.** Pair by QR code over a trusted network or VPN. Guaita uses HTTPS and WSS by default. Herdr Core may use SSH separately to reach another machine.
+
 **[Download Guaita](https://github.com/miquelbar/guaita/releases/latest)** · [Watch the 30-second demo](https://miquelbar.github.io/guaita/#demo) · [Quick start](#quick-start) · [MIT license](LICENSE)
 
 <p align="center">
@@ -84,6 +86,8 @@ Use `-core-machines local` to include existing Herdr Core terminals alongside th
 ## Linked chats and model selection
 
 Open **Sessions** on the host dashboard, expand **Manage shared conversations**, select a conversation and choose **Link**. Review the sharing prompt first. Choose the conversation from **Sessions** on the paired device. A linked conversation and its terminal share a row only when the provider and complete session ID identify exactly one pane. Use **Chat** and **Terminal** to switch views. Chat-only sessions have no terminal controls. Choose **Unlink current chat** on the host to remove access. Link only conversations intended for the paired device. Manual links expire when Guaita restarts.
+
+To share all eligible current and future local sessions with paired devices, opt in at startup with `-attach-live codex` or `-attach-live codex,opencode`. Read the [sharing scope and identity checks](docs/chat-adapters.md#automatic-attachment) first.
 
 Guaita can use an existing local Codex daemon when no explicit Codex WebSocket endpoint is configured. Start a first turn in the client before linking. OpenCode uses the configured local server. Other clients can use the [private adapter contract](docs/chat-adapters.md), or register the generic question tool with `guaita request-mcp MCP SOCKET` on an enabled request socket. Terminal monitoring remains available independently.
 

@@ -225,6 +225,7 @@ func main() {
 	openCodeEndpoint := flag.String("opencode-server", "", "Loopback HTTP URL for native requests")
 	openCodeDirectory := flag.String("opencode-directory", "", "Workspace directory served by the native OpenCode connection")
 	acpConfig := flag.String("acp-config", "", "Private JSON file of trusted ACP session profiles")
+	attachLive := flag.String("attach-live", "", "Share current and future verified local sessions with paired devices (codex,opencode)")
 	chatSocket := flag.String("chat-bridge-socket", "", "Private Unix socket of a compatible chat adapter")
 	requestSocket := flag.String("request-mcp-socket", "", "Private local socket for agent question tools")
 	days := flag.Int("days", 7, "Persistent mobile session lifetime in days")
@@ -423,7 +424,25 @@ func main() {
 	if openCodeURL != nil {
 		providers[request.OpenCode] = request.OpenCodeChat(openCodeURL, *openCodeDirectory, os.Getenv("OPENCODE_SERVER_PASSWORD"))
 	}
+	auto := map[string]bool{}
+	if *attachLive != "" {
+		for _, name := range strings.Split(*attachLive, ",") {
+			var source string
+			switch strings.ToLower(strings.TrimSpace(name)) {
+			case "codex":
+				source = request.Codex
+			case "opencode":
+				source = request.OpenCode
+			}
+			if source == "" || providers[source] == nil || auto[source] {
+				log.Fatal("Use each enabled local adapter at most once with -attach-live (codex,opencode)")
+			}
+			auto[source] = true
+		}
+		log.Print("Live attachment enabled. Matching sessions are shared with all paired devices.")
+	}
 	srv := server.New(server.Config{
+		AttachLive:      auto,
 		HistoryLinks:    historyLinks,
 		ChatProviders:   providers,
 		Backend:         *backend,

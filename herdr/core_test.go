@@ -122,3 +122,84 @@ func TestCoreRealCLI(t *testing.T) {
 	}
 	t.Fatal("missing terminal input")
 }
+
+func TestCoreSlowPeer(t *testing.T) {
+	c, _ := NewCore("local,lab")
+	release := make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	var calls atomic.Int32
+	c.run = func(ctx context.Context, args ...string) ([]byte, error) {
+		a := args[len(args)-1]
+		switch args[0] {
+		case "ls":
+			return []byte(`{"terminals":[{"address":"lab/t1","state":"live"},{"address":"t1","state":"live"}]}`), nil
+		case "get":
+			if a == "lab/t1" {
+				calls.Add(1)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return fmt.Appendf(nil, `{"address":%q,"pid":12,"created_ms":1,"state":"live"}`, a), nil
+		case "read":
+			return []byte(`{"text":"ready","complete":true}`), nil
+		}
+		return nil, ErrUnknownSession
+	}
+	start := time.Now()
+	for range 3 {
+		rows := c.snapshot("core:t1:1:12")
+		if len(rows) != 1 || rows[0].PaneID != "core:t1:1:12" {
+			t.Fatal(rows)
+		}
+	}
+	if time.Since(start) > time.Second || calls.Load() > 1 {
+		t.Fatal("blocked or duplicated remote observation")
+	}
+	close(release)
+	if rows := c.snapshot("core:lab/t1:1:12"); len(rows) != 2 {
+		t.Fatal(rows)
+	}
+}
+
+func TestCoreSlowInventory(t *testing.T) {
+	c, _ := NewCore("local")
+	release := make(chan struct{})
+	defer close(release)
+	var calls atomic.Int32
+	c.run = func(ctx context.Context, args ...string) ([]byte, error) {
+		if args[0] == "ls" {
+			if calls.Add(1) > 1 {
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return []byte(`{"terminals":[{"address":"t1","state":"live"}]}`), nil
+		}
+		if args[0] == "read" {
+			return []byte(`{"text":"ready","complete":true}`), nil
+		}
+		return []byte(`{"address":"t1","pid":12,"created_ms":1,"state":"live"}`), nil
+	}
+	for range 2 {
+		if len(c.snapshot("")) != 1 {
+			t.Fatal("lost recent observation")
+		}
+	}
+	c.mu.Lock()
+	c.lastList.updated = time.Now().Add(-coreRefreshLimit)
+	c.mu.Unlock()
+	if len(c.snapshot("")) != 0 || calls.Load() != 2 {
+		t.Fatal("used expired inventory or started duplicate work")
+	}
+}

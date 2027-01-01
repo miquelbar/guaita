@@ -61,6 +61,7 @@ type Config struct {
 	ConfigPath      string
 	SessionStore    *config.ProfileStore
 	RequestSources  []string
+	AttachLive      map[string]bool
 	ChatProviders   map[string]request.ChatProvider
 }
 
@@ -197,6 +198,8 @@ type Server struct {
 	prompts               map[string]observedPrompt
 	telegramActionMu      sync.Mutex
 	requests              *request.Store
+	nextAttach            map[[2]string]time.Time
+	attached              map[[2]string]bool
 	linking               map[[2]string]bool
 	views                 map[viewKey]paneView
 	chatMu                sync.Mutex
@@ -1170,10 +1173,10 @@ func (s *Server) StartMonitor(stop <-chan struct{}) {
 			s.pollStatus()
 		})
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	var wake chan struct{}
 	if s.cfg.Core != nil {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
 		wake = make(chan struct{}, 1)
 		go s.cfg.Core.Watch(ctx, wake)
 	}
@@ -1185,6 +1188,7 @@ func (s *Server) StartMonitor(stop <-chan struct{}) {
 	for {
 		status, _, _, err := s.pollStatus()
 		if err == nil {
+			s.attachLive(ctx, status)
 			for _, paneID := range turns.observe(status.Panes) {
 				s.notifyTurnFinished(paneID)
 			}

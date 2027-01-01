@@ -230,7 +230,7 @@ function mountChat(choose,reportOperation){
                 buttons();
             }catch{
                 if(signal.aborted)return;
-                online=false;buttons();el('state').textContent='Reconnecting…';draft.placeholder='Reconnecting…';await delay(1400);
+                online=false;version='';buttons();el('state').textContent='Reconnecting…';draft.placeholder='Reconnecting…';await delay(1400);
             }
         }
     }

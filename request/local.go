@@ -42,22 +42,23 @@ func (d CodexDaemon) List(ctx context.Context) ([]ThreadInfo, error) {
 	return LoadedThreads(ctx, string(d))
 }
 func (d CodexDaemon) Link(ctx context.Context, id string, store *Store) (Conversation, error) {
-	return LinkThread(ctx, string(d), id, store)
+	return connectPinned(ctx, id, func(ctx context.Context) (reconnectable, error) { return LinkThread(ctx, string(d), id, store) })
 }
 func (t *LocalThread) Metadata() ThreadInfo { return t.Info }
 
 var localGeneration atomic.Uint64
 
 type LocalThread struct {
-	owner     uint64
-	Info      ThreadInfo
-	rpc       *rpcConnection
-	mu        sync.Mutex
-	seq       int
-	responses chan rpcMessage
-	events    chan struct{}
-	done      chan struct{}
-	store     *Store
+	closedByProvider bool
+	owner            uint64
+	Info             ThreadInfo
+	rpc              *rpcConnection
+	mu               sync.Mutex
+	seq              int
+	responses        chan rpcMessage
+	events           chan struct{}
+	done             chan struct{}
+	store            *Store
 
 	active  map[string]bool
 	issued  map[string]bool
@@ -83,6 +84,8 @@ func dialLocal(ctx context.Context, path, id string, store *Store) (*LocalThread
 	return t, nil
 }
 
+// Only queried after Done closes. Reattaching to a loaded thread never starts a turn.
+func (t *LocalThread) mayReconnect() bool      { return !t.closedByProvider }
 func (t *LocalThread) Close()                  { _ = t.rpc.conn.Close() }
 func (t *LocalThread) Done() <-chan struct{}   { return t.done }
 func (t *LocalThread) Events() <-chan struct{} { return t.events }
@@ -155,6 +158,7 @@ func (t *LocalThread) read() {
 		}
 		switch m.Method {
 		case "thread/closed":
+			t.closedByProvider = true
 			return
 		case "item/tool/requestUserInput", "item/commandExecution/requestApproval":
 			r, respond := codexRequest(m)

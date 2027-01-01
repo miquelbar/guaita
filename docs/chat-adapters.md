@@ -14,6 +14,16 @@ A provider owns its session identifiers, durable message log, author roles, mode
 
 In-process integrations implement ChatProvider and Conversation in request/chat.go. Events invalidate a snapshot. Providers without events return a nil channel for periodic refresh. The service publishes a changed suffix only when the viewer supplies the matching base revision. Other viewers get a complete current window. Removing the link closes its connection. It does not terminate the underlying agent.
 
+## Automatic attachment
+
+Manual linking is the default. On a trusted host, `-attach-live codex,opencode` authorizes sharing eligible current and future sessions of both adapters with **all paired devices**, including history and input. Specify just one name to limit the scope. Each named adapter must be configured and available at startup. Use manual links if any of those conversations must stay private.
+
+A local Herdr pane must report the native session ID. A tmux pane needs a session marker matching the foreground process group. Only trust markers from a trusted local environment. Guaita requires a unique observed pane, a terminal identity and the same provider session after connection. Titles, text matches, history files and Core terminals cannot grant access. Up to eight conversations can be linked at once.
+
+Once linked, the conversation can outlive its terminal. Unlink on the host to revoke it. Automatic attachment skips that conversation for the remaining lifetime of the server. Restart without the flag to disable discovery.
+
+On a transport interruption Guaita keeps the last visible messages and retries the same loaded local daemon thread or idle ACP profile after 1, 3 and 9 seconds. It never replays input. An explicit close or an interrupted active ACP worker ends the link. If recovery fails, link again on the host.
+
 ## Selection and delivery
 
 Each dashboard window has its own terminal selection. An initial visit with one standalone linked conversation opens its chat. Choosing a terminal overrides this default. If a selected link disappears, the composer waits for a new selection or the same provider and session to be explicitly linked again. This does not create another remote pairing.

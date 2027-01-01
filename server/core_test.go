@@ -39,6 +39,10 @@ esac
 	}
 	s := New(Config{Backend: "core", Core: c})
 	st, _, _, err := s.pollStatus()
+	for until := time.Now().Add(3 * time.Second); len(st.Panes) != 2 && time.Now().Before(until); {
+		time.Sleep(10 * time.Millisecond)
+		st, _, _, err = s.pollStatus()
+	}
 	if err != nil || len(st.Panes) != 2 {
 		t.Fatal(st, err)
 	}

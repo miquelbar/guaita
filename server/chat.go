@@ -44,8 +44,10 @@ func (c *linkedChat) observe() {
 		page, err := c.thread.Page(ctx, "")
 		cancel()
 		c.mu.Lock()
-		if c.healthy != (err == nil) || page.Revision != c.current.Revision {
-			c.previous, c.current = c.current, page
+		if c.healthy != (err == nil) || (err == nil && page.Revision != c.current.Revision) {
+			if err == nil {
+				c.previous, c.current = c.current, page
+			}
 			c.healthy = err == nil
 			close(c.changed)
 			c.changed = make(chan struct{})
@@ -184,15 +186,7 @@ func (s *Server) sessionChats(status herdr.AgentStatus) ([]sessionChat, int) {
 	if len(s.chats) == 0 {
 		return nil, pending
 	}
-	refs := make(map[string]herdr.NativeSession)
-	for _, pane := range status.Panes {
-		if obs, ok := pane.ObservedStatus(); ok {
-			refs[pane.PaneID] = obs.NativeSession
-		}
-		if pane.PaneID == status.PaneID && status.NativeSession.Value != "" {
-			refs[pane.PaneID] = status.NativeSession
-		}
-	}
+	refs := nativeRefs(status)
 	var chats []sessionChat
 	for key, c := range s.chats {
 		select {
@@ -299,10 +293,7 @@ func (s *Server) chatsAPI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"admin": admin, "available": available, "linked": linked, "offline": offline})
 }
-func (s *Server) changeChat(w http.ResponseWriter, r *http.Request) {
-	source, id, key := r.PostForm.Get("source"), r.PostForm.Get("id"), r.PostForm.Get("key")
-	s.chatMu.Lock()
-	defer s.chatMu.Unlock()
+func (s *Server) pruneChatsLocked() {
 	for k, c := range s.chats {
 		select {
 		case <-c.thread.Done():
@@ -310,6 +301,12 @@ func (s *Server) changeChat(w http.ResponseWriter, r *http.Request) {
 		default:
 		}
 	}
+}
+func (s *Server) changeChat(w http.ResponseWriter, r *http.Request) {
+	source, id, key := r.PostForm.Get("source"), r.PostForm.Get("id"), r.PostForm.Get("key")
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	s.pruneChatsLocked()
 	if key != "" {
 		if c := s.chats[key]; c != nil {
 			if p, ok := s.cfg.ChatProviders[c.source].(sharedProvider); ok {
@@ -318,6 +315,7 @@ func (s *Server) changeChat(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
+			s.excludeAuto(c.source, c.thread.Metadata().ID)
 			delete(s.chats, key)
 			s.chatMu.Unlock()
 			c.thread.Close()
@@ -337,6 +335,9 @@ func (s *Server) changeChat(w http.ResponseWriter, r *http.Request) {
 
 // Called with chatMu held. Release it during provider I/O.
 func (s *Server) linkLocked(parent context.Context, source, id string) (string, int, string) {
+	return s.linkCheckedLocked(parent, source, id, nil)
+}
+func (s *Server) linkCheckedLocked(parent context.Context, source, id string, check func() bool) (string, int, string) {
 	provider := s.cfg.ChatProviders[source]
 	target := [2]string{source, id}
 	if provider == nil || id == "" || s.linking[target] || len(s.chats)+len(s.linking) >= 8 {
@@ -354,13 +355,29 @@ func (s *Server) linkLocked(parent context.Context, source, id string) (string, 
 	}
 	s.linking[target] = true
 	s.chatMu.Unlock()
+	// Automatic links must be visible in the same catalog used by the host.
+	if check != nil {
+		items, err := provider.List(ctx)
+		matches := 0
+		for _, item := range items {
+			if item.ID == id {
+				matches++
+			}
+		}
+		if err != nil || matches != 1 || ctx.Err() != nil {
+			s.chatMu.Lock()
+			delete(s.linking, target)
+			return "", 409, "Session unavailable"
+		}
+	}
 	thread, err := provider.Link(ctx, id, s.requests)
+	valid := err == nil && thread.Metadata().ID == id && (check == nil || check()) && ctx.Err() == nil
 	s.chatMu.Lock()
 	delete(s.linking, target)
 	if err != nil {
 		return "", 502, "Cannot connect. Start a first turn in the client, then refresh."
 	}
-	if thread.Metadata().ID != id {
+	if !valid {
 		thread.Close()
 		return "", 409, "Session changed"
 	}
@@ -370,6 +387,7 @@ func (s *Server) linkLocked(parent context.Context, source, id string) (string, 
 		s.chats = make(map[string]*linkedChat)
 	}
 	s.chats[key] = c
+	s.excludeAuto(source, id)
 	stop := s.requests.TrackQuestions(source, id)
 	go func() { defer stop(); c.observe() }()
 	return key, 200, ""
@@ -500,6 +518,10 @@ func (s *Server) chatAPI(w http.ResponseWriter, r *http.Request) {
 		c.mu.Lock()
 		page, prev, changed, ok := c.current, c.previous, c.changed, c.healthy
 		c.mu.Unlock()
+		if !ok && page.Revision != "" {
+			http.Error(w, "Reconnecting", 503)
+			return
+		}
 		version := request.ID(page.Revision, strings.Join(ids, ","), string(questionBytes))
 		if ok && after != version {
 			if !s.checkRemoteAuth(w, r) {

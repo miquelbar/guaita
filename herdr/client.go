@@ -36,6 +36,7 @@ type PaneSummary struct {
 	TerminalID     string         `json:"-"`
 	CompletionSeq  uint64         `json:"-"`
 	StateSeq       uint64         `json:"-"`
+	TmuxSession    NativeSession  `json:"-"`
 	CaptureMissing bool           `json:"-"`
 	// Keep every pane in the same observation without publishing its contents.
 	observation *paneObservation
@@ -1104,7 +1105,6 @@ func getTmuxStatus(preferredPane string) (AgentStatus, []AgentStatus, bool) {
 	panes := make([]PaneSummary, 0, len(lines))
 	outputs := make(map[string]string, len(lines))
 	metadata := make(map[string]paneMeta, len(lines))
-	sessionMarkers := make(map[string]string, len(lines))
 	waitingStatuses := make([]AgentStatus, 0)
 
 	for _, line := range lines {
@@ -1152,7 +1152,7 @@ func getTmuxStatus(preferredPane string) (AgentStatus, []AgentStatus, bool) {
 			panePID: parts[3], serverPID: parts[4],
 			blocked: isWaiting,
 		}
-		sessionMarkers[id] = parts[6]
+		panes[len(panes)-1].TmuxSession = tmuxNativeSession(agent, parts[6], parts[3])
 
 		if isWaiting {
 			waitingStatuses = append(waitingStatuses, AgentStatus{
@@ -1211,7 +1211,7 @@ func getTmuxStatus(preferredPane string) (AgentStatus, []AgentStatus, bool) {
 	}
 	activePaneMu.Unlock()
 
-	native := tmuxNativeSession(selected.Agent, sessionMarkers[selected.PaneID], metadata[selected.PaneID].panePID)
+	native := selected.TmuxSession
 	var dir string
 	if native.Value != "" {
 		if raw, err := execCommand(tmuxBin, "display-message", "-p", "-t", selected.PaneID, "#{pane_current_path}").Output(); err == nil {

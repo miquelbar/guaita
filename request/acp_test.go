@@ -186,7 +186,7 @@ func TestACPReconnectIdle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer chat.Close()
-	link := chat.(*acpLink)
+	link := chat.(*reconnectLink)
 	before := link.chat()
 	for before == link.chat() {
 		select {
@@ -222,5 +222,49 @@ func TestACPConfig(t *testing.T) {
 	os.Chmod(path, 0644)
 	if _, err := ACPProviders(path); err == nil {
 		t.Fatal("public config")
+	}
+}
+
+func TestACPTurnEcho(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		chunks []string
+		want   string
+	}{
+		{"progress before user", []string{"Hello"}, ""},
+		{"fragmented echo", []string{"He", "ll", "o"}, ""},
+		{"different continuation", []string{"He", "lp"}, "Help"},
+		{"second message", []string{"Hello", "Hello"}, "Hello"},
+		{"longer message", []string{"He", "lloMore"}, "HelloMore"},
+		{"shorter message", []string{"He"}, "He"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &acpChat{acpProfile: acpProfile{SessionID: "sample"}, phase: "live", prompt: "Hello", accepted: make(chan struct{}), events: make(chan struct{}, 1), page: ChatPage{Turn: "3"}}
+			emit := func(kind, text string) {
+				msg := fmt.Sprintf(`{"sessionId":"sample","update":{"sessionUpdate":%q,"content":{"type":"text","text":%q}}}`, kind, text)
+				if err := c.update(json.RawMessage(msg)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			emit("tool_call", "")
+			emit("agent_message_chunk", "Hello")
+			for _, text := range tc.chunks {
+				emit("user_message_chunk", text)
+			}
+			if err := c.handle(acpMessage{ID: json.RawMessage("3"), Result: json.RawMessage(`{"stopReason":"end_turn"}`)}); err != nil {
+				t.Fatal(err)
+			}
+			rows := c.page.Rows
+			if len(rows) < 2 || rows[0].Role != "user" || rows[1].Role != "agent" || rows[0].Text != "Hello" || rows[1].Text != "Hello" {
+				t.Fatal(rows)
+			}
+			if tc.want == "" && len(rows) != 2 || tc.want != "" && (len(rows) != 3 || rows[2].Text != tc.want) {
+				t.Fatal(rows)
+			}
+			emit("user_message_chunk", "Hello")
+			if len(c.page.Rows) != len(rows)+1 {
+				t.Fatal("suppressed a later turn")
+			}
+		})
 	}
 }

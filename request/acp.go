@@ -74,6 +74,8 @@ type acpChat struct {
 	output   io.ReadCloser
 	accepted chan struct{}
 	prompt   string
+	echo     string
+	matched  int
 	dirty    bool
 	text     strings.Builder
 	seen     map[string]bool
@@ -216,6 +218,8 @@ func (c *acpChat) begin(ctx context.Context, rev, nonce, text, model string) (<-
 	c.page.Turn = strconv.Itoa(c.sequence)
 	c.accepted = make(chan struct{})
 	c.prompt = text
+	c.echo = ""
+	c.matched = 0
 	c.changed()
 	return c.accepted, nil
 }
@@ -253,6 +257,7 @@ func (c *acpChat) accept(echo bool) {
 	}
 	c.boundary = true
 	if !echo {
+		c.echo = c.prompt
 		c.chunk("user", c.prompt)
 		c.boundary = true
 	}
@@ -333,6 +338,14 @@ func (c *acpChat) handle(m acpMessage) error {
 			return ErrInvalid
 		}
 		c.accept(false)
+		if c.matched > 0 {
+			if c.size+c.matched > 16<<20 || len(c.page.Rows) >= 100000 {
+				return ErrUnavailable
+			}
+			c.chunk("user", c.echo[:c.matched])
+		}
+		c.echo = ""
+		c.matched = 0
 		c.clearRequests()
 		c.page.Turn = ""
 		c.boundary = true
@@ -378,6 +391,23 @@ func (c *acpChat) update(raw json.RawMessage) error {
 	}
 	if u.Content.Type != "text" || u.Content.Text == "" {
 		return nil
+	}
+	// Progress can precede the protocol's user echo. Match only the
+	// prompt already projected for this turn, even across split chunks.
+	// Never deduplicate history, other turns, or agent text by content.
+	if role == "user" && c.echo != "" {
+		remaining := c.echo[c.matched:]
+		if strings.HasPrefix(remaining, u.Content.Text) {
+			c.matched += len(u.Content.Text)
+			if c.matched == len(c.echo) {
+				c.echo = ""
+				c.matched = 0
+			}
+			return nil
+		}
+		u.Content.Text = c.echo[:c.matched] + u.Content.Text
+		c.echo = ""
+		c.matched = 0
 	}
 	if c.size+len(c.prompt)+len(u.Content.Text) > 16<<20 || len(c.page.Rows) >= 100000 {
 		return ErrUnavailable

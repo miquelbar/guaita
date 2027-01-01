@@ -9,12 +9,19 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 // Core is independent of the TUI's process-wide selection. Only explicitly
 // enabled machines enter the paired device's inventory.
 type Core struct {
+	mu        sync.Mutex
+	inventory *coreInventory
+	lastList  *coreInventory
+	snapshots map[string]*coreMachineView
+
+	bin      string
 	machines map[string]bool
 	run      func(context.Context, ...string) ([]byte, error)
 }
@@ -23,8 +30,9 @@ var coreMachine = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$")
 var coreTerminal = regexp.MustCompile("^t[0-9a-z]+$")
 
 func NewCore(names string) (*Core, error) {
-	c := &Core{machines: map[string]bool{}, run: func(ctx context.Context, args ...string) ([]byte, error) {
-		return exec.CommandContext(ctx, "hc", args...).Output()
+	bin, _ := exec.LookPath("hc")
+	c := &Core{bin: bin, machines: map[string]bool{}, run: func(ctx context.Context, args ...string) ([]byte, error) {
+		return exec.CommandContext(ctx, bin, args...).Output()
 	}}
 	for _, name := range strings.Split(names, ",") {
 		if !coreMachine.MatchString(name) || c.machines[name] {
@@ -129,26 +137,7 @@ func (c *Core) Merge(preferred string, st AgentStatus, waiting []AgentStatus, ba
 	if c == nil {
 		return st, waiting, baseErr
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	raw, err := c.run(ctx, "ls", "--json")
-	var list struct {
-		Terminals []struct{ Address, State string }
-	}
-	if err != nil || json.Unmarshal(raw, &list) != nil {
-		return st, waiting, baseErr
-	}
-	var panes []PaneSummary
-	seen := map[string]bool{}
-	for _, t := range list.Terminals {
-		if t.State != "live" || !c.allowed(t.Address) || seen[t.Address] {
-			continue
-		}
-		seen[t.Address] = true
-		panes = append(panes, PaneSummary{PaneID: t.Address})
-	}
-	// Reuse the bounded worker pool and keep the CLI inventory order.
-	acquired := observeBatch(panes, func(p PaneSummary) PaneSummary { return c.observe(ctx, p.PaneID) })
+	acquired := c.snapshot(preferred)
 	all := st.Panes
 	for _, p := range acquired {
 		if p.PaneID == "" {
@@ -231,7 +220,7 @@ func (c *Core) Input(s AgentStatus, value string, key bool) error {
 // Coalesce events into invalidations. Polling still reconciles missed events.
 func (c *Core) Watch(ctx context.Context, wake chan<- struct{}) {
 	for ctx.Err() == nil {
-		cmd := exec.CommandContext(ctx, "hc", "events", "--json")
+		cmd := exec.CommandContext(ctx, c.bin, "events", "--json")
 		out, err := cmd.StdoutPipe()
 		if err == nil && cmd.Start() == nil {
 			scanner := bufio.NewScanner(out)
