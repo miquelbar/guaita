@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -145,11 +146,11 @@ func (p *projection) text(data []byte) string {
 			}
 		case 2:
 			if r >= 64 && r <= 126 {
-				if p.params == "?2004" && (r == 'h' || r == 'l') {
+				if strings.HasPrefix(p.params, "?") && (r == 'h' || r == 'l') && slices.Contains(strings.Split(p.params[1:], ";"), "2004") {
 					p.paste = r == 'h'
 				}
 				p.state = 0
-			} else if len(p.params) < 16 {
+			} else if len(p.params) < 256 {
 				p.params += string(r)
 			}
 		case 3:

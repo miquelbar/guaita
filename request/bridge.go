@@ -130,12 +130,13 @@ func (c *bridgeChat) Send(ctx context.Context, revision, nonce, text, model stri
 		return "", ErrUnavailable
 	default:
 	}
-	if err := c.store.reserveDelivery("Bridge", c.info.ID, revision, nonce); err != nil {
+	if err := c.store.reserveDelivery("Bridge", c.info.ID, revision, nonce, text); err != nil {
 		return "", err
 	}
 	var ack struct{ Session, Nonce, Receipt string }
 	payload := map[string]string{"session": c.info.ID, "revision": revision, "nonce": nonce, "text": text, "model": model, "turn": p.Turn}
 	if c.provider.call(ctx, "send", payload, &ack) != nil || ack.Session != c.info.ID || ack.Nonce != nonce || ack.Receipt == "" {
+		c.store.markUnconfirmed("Bridge", c.info.ID, revision, nonce, text)
 		return "", ErrUnknownDelivery
 	}
 	return ack.Receipt, nil

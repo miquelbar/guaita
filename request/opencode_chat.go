@@ -150,11 +150,12 @@ func (c *openChat) Send(ctx context.Context, rev, nonce, text, model string) (st
 		provider, name, _ := strings.Cut(model, "/")
 		body["model"] = map[string]string{"providerID": provider, "modelID": name}
 	}
-	if err := c.store.reserveDelivery(OpenCode, c.info.ID, rev, nonce); err != nil {
+	if err := c.store.reserveDelivery(OpenCode, c.info.ID, rev, nonce, text); err != nil {
 		return "", err
 	}
 	resp, err := c.source.call(ctx, "POST", "/session/"+c.info.ID+"/prompt_async", body)
 	if err != nil {
+		c.store.markUnconfirmed(OpenCode, c.info.ID, rev, nonce, text)
 		return "", ErrUnknownDelivery
 	}
 	resp.Body.Close()

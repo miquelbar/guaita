@@ -206,3 +206,83 @@ func TestLocalThreadAsyncDelivery(t *testing.T) {
 		t.Fatal("relink reopened an answered request or submitted a second answer")
 	}
 }
+
+func TestPartialFormKeepsOriginalIndices(t *testing.T) {
+	var partial atomic.Bool
+	var writes atomic.Int32
+	socket := fixtureSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			var m rpcMessage
+			if conn.ReadJSON(&m) != nil {
+				return
+			}
+			if len(m.ID) == 0 {
+				continue
+			}
+			result := "{}"
+			switch m.Method {
+			case "thread/loaded/list":
+				result = `{"data":["demo"]}`
+			case "thread/resume":
+				result = `{"thread":{"id":"demo"}}`
+			case "thread/turns/list":
+				extra := ""
+				if partial.Load() {
+					reply, _ := json.Marshal(`<send_user_message_question_reply>[{"answer":"orange","question":"Color?","questionItemId":"[\"request_user_input_async\",\"item\",0]"}]</send_user_message_question_reply>`)
+					extra = fmt.Sprintf(`,{"type":"userMessage","id":"a","content":[{"type":"text","text":%s}]}`, reply)
+				}
+				result = fmt.Sprintf(`{"data":[{"id":"turn","status":"inProgress","items":[{"id":"item","type":"agentMessage","delivery":"async","questions":[{"title":"Color?"},{"title":"Season?"}]}%s]}]}`, extra)
+			case "turn/steer":
+				writes.Add(1)
+				var p struct{ Input []struct{ Text string } }
+				if json.Unmarshal(m.Params, &p) != nil || len(p.Input) != 1 {
+					t.Error("missing input")
+					return
+				}
+				replies := questionReplies(p.Input[0].Text)
+				if len(replies) != 1 || replies[0].QuestionItemID != `["request_user_input_async","item",1]` || replies[0].Answer != "winter" {
+					t.Error("replayed or renumbered a field")
+				}
+				result = `{"turnId":"turn"}`
+			}
+			if conn.WriteJSON(map[string]any{"id": m.ID, "result": json.RawMessage(result)}) != nil {
+				return
+			}
+		}
+	}))
+	ctx := t.Context()
+	s := NewStore([]string{Codex}, nil)
+	s.SetOnline(Codex, true)
+	c, err := LinkThread(ctx, socket, "demo", s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	current := func() Request {
+		if _, err := c.Page(ctx, ""); err != nil {
+			t.Fatal(err)
+		}
+		_, forms, _ := s.ChatQuestions(Codex, "demo")
+		if len(forms) != 1 {
+			t.Fatal("expected exactly one form")
+		}
+		return forms[0]
+	}
+	old := current()
+	partial.Store(true)
+	next := current()
+	if old.ID == next.ID || len(next.Questions) != 1 || next.Questions[0].ID != "1" {
+		t.Fatal("obsolete form or wrong field")
+	}
+	if s.Submit(ctx, old.ID, Answers{"0": {"orange"}, "1": {"winter"}}) != ErrUnavailable {
+		t.Fatal("stale form accepted")
+	}
+	if err = s.Submit(ctx, next.ID, Answers{"1": {"winter"}}); err != nil || writes.Load() != 1 || s.HasSession(Codex, "demo") {
+		t.Fatal("partial completion failed", err)
+	}
+}

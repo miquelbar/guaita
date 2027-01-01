@@ -139,6 +139,12 @@ function responseForms(list, feedback, inline = false) {
             }
             answers[entry.id] = values;
         }
+        const body = JSON.stringify(answers);
+        if (new TextEncoder().encode(body).length > 512*1024) {
+            card.error = 'Combined answers exceed 512 KiB. Shorten them before sending.';
+            updateCard(card);
+            return;
+        }
         card.error = '';
         card.sending = true;
         updateCard(card);
@@ -147,7 +153,7 @@ function responseForms(list, feedback, inline = false) {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
                 signal: AbortSignal.timeout(20000),
-                body: JSON.stringify(answers)
+                body
             });
             if (inline && !card.article.isConnected) return;
             if (response.status === 202) {

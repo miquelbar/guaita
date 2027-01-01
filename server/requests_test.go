@@ -1,7 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -100,5 +103,60 @@ func TestIndependentPaneSelection(t *testing.T) {
 	}
 	if s.preferredPane(admin) != "desktop" || s.preferredPane(mobile) != "" {
 		t.Fatal("pairing reset kept remote selection or cleared local selection")
+	}
+}
+
+func TestCombinedAnswerByteLimit(t *testing.T) {
+	for _, tc := range []struct {
+		text           string
+		fields, status int
+	}{{"a", 6, 202}, {"界", 6, 202}, {"界", 23, 413}} {
+		s := New(Config{RequestSources: []string{"demo"}})
+		s.requests.SetOnline("demo", true)
+		req := request.Request{Source: "demo", Session: "one", ID: "q"}
+		ans := request.Answers{}
+		for i := 0; i < tc.fields; i++ {
+			key := fmt.Sprint(i)
+			req.Questions = append(req.Questions, request.Question{ID: key, Text: "Example", Custom: true})
+			ans[key] = []string{strings.Repeat(tc.text, 8000)}
+		}
+		s.requests.Open(req, func(context.Context, request.Answers) error { return nil })
+		encoded, _ := json.Marshal(ans)
+		r := httptest.NewRequest("POST", "http://localhost/api/requests/q/reply", bytes.NewReader(encoded))
+		r.RemoteAddr = "127.0.0.1:8081"
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		s.Routes().ServeHTTP(w, r)
+
+		if w.Code != tc.status {
+			t.Errorf("body %d bytes: status %d, want %d", len(encoded), w.Code, tc.status)
+		}
+	}
+}
+func TestUnconfirmedReplyDoesNotBlockHistory(t *testing.T) {
+	s := New(Config{RequestSources: []string{request.Codex}})
+	s.requests.SetOnline(request.Codex, true)
+	s.requests.Open(request.Request{ID: "ask", Session: "first", Source: request.Codex, Questions: []request.Question{{ID: "q", Text: "Example", Custom: true}}}, func(context.Context, request.Answers) error { return request.ErrUnknownDelivery })
+	if s.requests.Submit(context.Background(), "ask", request.Answers{"q": {"blue"}}) == nil {
+		t.Fatal("setup")
+	}
+	c := &testConversation{done: make(chan struct{})}
+	defer c.Close()
+	s.chats = map[string]*linkedChat{"test": {source: request.Codex, thread: c, healthy: true, current: request.ChatPage{Revision: "one"}}}
+	_, forms, _ := s.requests.ChatQuestions(request.Codex, "first")
+	items := s.inboxBySession()(herdr.NativeSession{Agent: "codex", Kind: "id", Value: "first"})
+	st := herdr.AgentStatus{TerminalID: "t", PaneID: "p", CodexActivity: true}
+	s.cfg.HistoryLinks = map[string]string{herdr.ActivitySessionID(st): "first"}
+	activity := &herdr.ActivitySnapshot{Recovered: true, Session: request.ID("history", "first")}
+	route := s.historyDelivery(&st, activity, nil)
+	if st.Waiting || st.NativeRequest || route == nil || len(forms) != 0 || len(items) != 0 {
+		t.Fatal("ambiguous response still requests interaction")
+	}
+	if s.requests.Submit(t.Context(), "ask", request.Answers{"q": {"another"}}) != request.ErrUnavailable {
+		t.Fatal("replayed answer")
+	}
+	s.requests.SetOnline(request.Codex, false)
+	if len(s.inboxBySession()(herdr.NativeSession{Agent: "codex", Kind: "id", Value: "first"})) != 0 {
+		t.Fatal("stale question resurfaced on disconnect")
 	}
 }

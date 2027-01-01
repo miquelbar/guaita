@@ -94,7 +94,7 @@ func consistentQuestion(item threadItem, index int, title string) bool {
 	return true
 }
 
-func (t *LocalThread) projectQuestion(row *ChatRow, turn string, item threadItem, answered int, live bool) {
+func (t *LocalThread) projectQuestion(row *ChatRow, turn string, item threadItem, answered map[int]bool, live bool) {
 	for _, q := range item.Questions {
 		if !strings.Contains(row.Text, q.Title) {
 			row.Text = strings.TrimSpace(row.Text + "\n" + q.Title)
@@ -102,21 +102,15 @@ func (t *LocalThread) projectQuestion(row *ChatRow, turn string, item threadItem
 	}
 	row.QuestionState = "closed"
 	row.QuestionCount = len(item.Questions)
-	row.AnsweredCount = answered
-	if answered == len(item.Questions) {
+	row.AnsweredCount = len(answered)
+	if len(answered) == len(item.Questions) {
 		row.QuestionState = "answered"
 		return
 	}
 	if !live || t.store == nil {
 		return
 	}
-	// Never reissue a partially answered form with the original full set of fields.
-	if answered != 0 {
-		row.QuestionState = "unconfirmed"
-		return
-	}
-	t.openAsync(turn, item)
-	row.RequestID = ID(Codex, t.Info.ID, turn, item.ID, "async")
+	row.RequestID = t.openAsync(turn, item, answered)
 	row.QuestionState = "pending"
 }
 

@@ -1063,16 +1063,16 @@ func (s *Server) sendCoordinatedAction(paneID, action string) error {
 	dispatcher := s.cfg.Dispatcher
 	s.mu.RUnlock()
 
-	claim := notify.ClaimMissing
+	var claim notify.Claim
 	if dispatcher != nil {
 		claim = dispatcher.ClaimWaiting(paneID)
 	}
-	if claim == notify.ClaimConsumed {
+	if claim.Result == notify.ClaimConsumed {
 		return errApprovalConsumed
 	}
 	err := s.sendPaneAction(paneID, action)
-	if claim == notify.ClaimAcquired {
-		dispatcher.FinishWaiting(paneID, action, err == nil)
+	if claim.Result == notify.ClaimAcquired {
+		dispatcher.FinishWaiting(claim, action, err == nil)
 	}
 	return err
 }
@@ -1098,8 +1098,11 @@ func (s *Server) HandleTelegramAction(source *notify.TelegramNotifier, action no
 		return s.resolveInteractionLocked(action.PaneID, action.PromptKey, action.Action, false)
 	}
 	if prompt.id != action.PromptKey || action.PromptKey == "" || prompt.unavailable || prompt.outcome != "" || reviewOnlyPrompt(prompt.status) ||
-		!herdr.MatchesPromptVersion(prompt.status) ||
-		dispatcher.ClaimPrompt(action.PaneID, action.PromptKey) != notify.ClaimAcquired {
+		!herdr.MatchesPromptVersion(prompt.status) {
+		return errApprovalConsumed
+	}
+	claim := dispatcher.ClaimPrompt(action.PaneID, action.PromptKey)
+	if claim.Result != notify.ClaimAcquired {
 		return errApprovalConsumed
 	}
 	// Consume the request even if delivery fails after writing part of the input.
@@ -1107,12 +1110,12 @@ func (s *Server) HandleTelegramAction(source *notify.TelegramNotifier, action no
 	if err != nil {
 		prompt.outcome = "unconfirmed"
 		s.prompts[action.PaneID] = prompt
-		dispatcher.FinishWaiting(action.PaneID, "unconfirmed", true)
+		dispatcher.FinishWaiting(claim, "unconfirmed", true)
 		return errors.New("Could not confirm delivery. Review the current request in Guaita")
 	}
 	prompt.outcome = "advanced"
 	s.prompts[action.PaneID] = prompt
-	dispatcher.FinishWaiting(action.PaneID, action.Action, true)
+	dispatcher.FinishWaiting(claim, action.Action, true)
 	return nil
 }
 

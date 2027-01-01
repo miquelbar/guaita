@@ -88,8 +88,9 @@ type chatOption struct {
 
 type sessionChat struct {
 	chatOption
-	Pane  string `json:"pane,omitempty"`
-	State string `json:"state"`
+	Pane        string `json:"pane,omitempty"`
+	HistoryPane string `json:"history_pane,omitempty"`
+	State       string `json:"state"`
 }
 
 // Only publish the temporary handle and metadata of already shared chats.
@@ -225,7 +226,26 @@ func (s *Server) sessionChats(status herdr.AgentStatus) ([]sessionChat, int) {
 				state = "waiting"
 			}
 		}
-		chats = append(chats, sessionChat{chatOption{key, c.source, info}, pane, state})
+		item := sessionChat{chatOption: chatOption{key, c.source, info}, Pane: pane, State: state}
+		if pane == "" && c.source == request.Codex && len(s.cfg.HistoryLinks) > 0 {
+			for _, p := range status.Panes {
+				if !strings.EqualFold(p.Agent, "codex") || p.TerminalID == "" || refs[p.PaneID].Value != "" {
+					continue
+				}
+				k := herdr.ActivitySessionID(herdr.AgentStatus{PaneID: p.PaneID, TerminalID: p.TerminalID})
+				if s.cfg.HistoryLinks[k] != info.ID {
+					continue
+				}
+				if history := s.archives.resolve(k, nil); history != nil && history.Metadata().ID == request.ID("history", info.ID) {
+					if item.HistoryPane != "" {
+						item.HistoryPane = ""
+						break
+					}
+					item.HistoryPane = p.PaneID
+				}
+			}
+		}
+		chats = append(chats, item)
 	}
 	sort.Slice(chats, func(i, j int) bool { return chats[i].Key < chats[j].Key })
 	return chats, pending

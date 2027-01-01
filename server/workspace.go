@@ -335,7 +335,7 @@ const workspaceCSS = `
         .session-operation-status:empty { display: none; }
         .session-operation-status[data-error="true"] { color: #fca5a5; }
         .session-row .session-choice { flex: 1; min-width: 0; }
-        .session-row .session-close { flex: 0 0 44px; width: 44px; height: 44px; }
+        .session-row :is(.session-close,.session-history) { flex: 0 0 44px; width: 44px; height: 44px; }
         .session-preferences {
             flex-shrink: 0;
             margin-top: 8px;
@@ -2742,25 +2742,35 @@ const workspaceScript = attachmentScript + `
                 linked.state==='waiting'?'var(--warning)':linked.state==='working'?'var(--accent)':linked.state==='offline'?'var(--text-dim)':'var(--success)');
         }
 
-        function renderList(panes) {
+        function sessionRows(panes) {
+            // Group a confirmed history link for navigation only. It never
+            // changes terminal selection or grants a write capability.
+            const grouped = new Set();
             const sessions = panes.map(pane => {
                 const [state, label] = describe(pane);
                 const match = chats.find(c=>c.pane===pane.pane_id);
+                const history = !match && chats.find(c=>!c.pane && (c.history_pane===pane.pane_id ||
+                    (pane.pane_id===active && c.key===delivery?.key)));
+                if (history) grouped.add(history.key);
                 return {
                     id: pane.pane_id,
                     name: match?.info.name || pane.title || pane.agent || pane.pane_id,
                     state: match?.state || state,
-                    chat: match?.key,
+                    chat: match?.key || history?.key,
+                    history: history?.key,
                     closeable: pane.backend === 'herdr',
                     details: [match?.source || pane.agent,match && chat.preference(match),match?.state || label,pane.pane_id].filter(Boolean).join(' · ')
                 };
             });
-            for (const item of chats.filter(c=>!c.pane)) {
+            for (const item of chats.filter(c=>!c.pane && !grouped.has(c.key))) {
                 sessions.push({chat:item.key,name:item.info.name||item.source,state:item.state,
                     details:[item.source,chat.preference(item),item.state,item.info.id.slice(-8)].filter(Boolean).join(' · ')});
             }
             sessions.sort((a, b) => Number(b.state === 'waiting') - Number(a.state === 'waiting'));
-            const rows = [{ id: '', name: 'Automatic', state: 'auto', details: 'Switches to sessions that need you' }, ...sessions];
+            return [{ id: '', name: 'Automatic', state: 'auto', details: 'Switches to sessions that need you' }, ...sessions];
+        }
+        function renderList(panes) {
+            const rows = sessionRows(panes);
             const signature = JSON.stringify([rows, selected, active, chosen]);
             if (listSignature === signature) return;
             listSignature = signature;
@@ -2787,6 +2797,16 @@ const workspaceScript = attachmentScript + `
                 const line = document.createElement('div');
                 line.className = 'session-row';
                 line.appendChild(button);
+                if (row.history) {
+                    const open = document.createElement('button');
+                    open.type = 'button';
+                    open.className = 'session-icon-button session-history';
+                    open.dataset.chatKey = row.history;
+                    open.title = 'Open linked chat';
+                    open.setAttribute('aria-label',open.title+' · '+row.name);
+                    open.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 3V6a2 2 0 0 1 2-2Z"/><path d="M7 9h10M7 13h6"/></svg>';
+                    line.appendChild(open);
+                }
                 if (row.closeable) {
                     const close = document.createElement('button');
                     close.type = 'button';
@@ -2800,7 +2820,7 @@ const workspaceScript = attachmentScript + `
                 }
                 fragment.appendChild(line);
             }
-            if (!sessions.length) {
+            if (rows.length === 1) {
                 const empty = document.createElement('div');
                 empty.className = 'session-empty';
                 empty.textContent = 'No sessions available.';
@@ -2855,7 +2875,7 @@ const workspaceScript = attachmentScript + `
             updateSendButton();
             try {
                 const response = await fetch(viewURL('/api/panes/' + action), {
-                    method: 'POST',
+                    method: 'POST', signal: AbortSignal.timeout(20000),
                     body: new URLSearchParams(params)
                 });
                 if (creating && response.status === 409) {
@@ -2893,8 +2913,12 @@ const workspaceScript = attachmentScript + `
                     reportOperation('Session closed');
                     list.querySelector('[aria-current="true"], button')?.focus();
                 }
-            } catch {
-                reportOperation(creating ? 'Could not start the session.' : 'Could not close the session.', true);
+            } catch (error) {
+                if (error.name === 'TimeoutError') {
+                    reportOperation('Session change unconfirmed. Check the session list before retrying.', true);
+                } else {
+                    reportOperation(creating ? 'Could not start the session.' : 'Could not close the session.', true);
+                }
             } finally {
                 changingSessions = false;
                 updateSendButton();
@@ -2919,7 +2943,7 @@ const workspaceScript = attachmentScript + `
                 }
                 return;
             }
-            const button = event.target.closest('.session-choice');
+            const button = event.target.closest('.session-choice,.session-history');
             if (!button || pendingSelection !== null || changingSessions) return;
             const id = button.dataset.sessionId;
             if (panel.classList.contains('is-open')) {

@@ -338,3 +338,25 @@ func TestConcurrentFirstOpen(t *testing.T) {
 		}
 	}
 }
+
+func TestCombinedPasteModesAcrossReadBoundaries(t *testing.T) {
+	for _, mode := range []string{"?2004", "?1;2004", "?2004;25"} {
+		data := "Δ\x1b[" + mode + "h🪴\x1b]0;title\x07é"
+		for i := 0; i <= len(data); i++ {
+			var screen projection
+			got := screen.text([]byte(data[:i])) + screen.text([]byte(data[i:]))
+			if got != "Δ🪴é" || !screen.paste {
+				t.Fatalf("mode %s split %d", mode, i)
+			}
+			screen.text([]byte("\x1b[" + mode + "l"))
+			if screen.paste {
+				t.Fatal("paste mode stayed active")
+			}
+		}
+	}
+	var screen projection
+	screen.text([]byte("\x1b[?12004;25h"))
+	if screen.paste {
+		t.Fatal("partial mode match")
+	}
+}

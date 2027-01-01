@@ -268,7 +268,11 @@ func (s *Server) resolveInteractionLocked(paneID, requestID, action string, repl
 		return herdr.ErrQuestionChanged
 	}
 	dispatcher := s.cfg.Dispatcher
-	if dispatcher != nil && dispatcher.ClaimPrompt(paneID, requestID) == notify.ClaimConsumed {
+	var claim notify.Claim
+	if dispatcher != nil {
+		claim = dispatcher.ClaimPrompt(paneID, requestID)
+	}
+	if claim.Result == notify.ClaimConsumed {
 		return herdr.ErrQuestionChanged
 	}
 	send := s.interactionSender
@@ -291,7 +295,7 @@ func (s *Server) resolveInteractionLocked(paneID, requestID, action string, repl
 		if err != nil {
 			result = "unconfirmed"
 		}
-		dispatcher.FinishWaiting(paneID, result, prompt.outcome != "")
+		dispatcher.FinishWaiting(claim, result, prompt.outcome != "")
 	}
 	return err
 }

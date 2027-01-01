@@ -22,6 +22,13 @@ const (
 	ClaimConsumed
 )
 
+// Claim identifies one attempt, even if a pane or prompt ID is reused.
+type Claim struct {
+	Result ClaimResult
+	pane   string
+	ticket uint64
+}
+
 // NotificationOption represents an interactive choice on actionable notifications.
 type NotificationOption struct {
 	Key   string `json:"key"`
@@ -67,11 +74,13 @@ type Dispatcher struct {
 	deliveredByPane map[string]map[string]bool
 	inFlightByPane  map[string]map[string]uint64
 	deliverySeq     uint64
+	claims          map[string]uint64
 }
 
 // NewDispatcher creates an empty notification dispatcher.
 func NewDispatcher() *Dispatcher {
 	return &Dispatcher{
+		claims:          make(map[string]uint64),
 		notifiers:       make([]Notifier, 0),
 		waitingByPane:   make(map[string]waitingState),
 		promptKeyByPane: make(map[string]string),
@@ -124,6 +133,7 @@ func (d *Dispatcher) resetPaneDeliveryLocked(key, promptKey string) {
 }
 
 func (d *Dispatcher) deletePaneStateLocked(key string) {
+	delete(d.claims, key)
 	delete(d.waitingByPane, key)
 	delete(d.promptKeyByPane, key)
 	delete(d.deliveredByPane, key)
@@ -196,6 +206,7 @@ func (d *Dispatcher) DispatchOnWaiting(isWaiting bool, event NotificationEvent) 
 		}
 	} else {
 		if key == "_default" {
+			clear(d.claims)
 			d.waitingByPane = make(map[string]waitingState)
 			d.promptKeyByPane = make(map[string]string)
 			d.deliveredByPane = make(map[string]map[string]bool)
@@ -259,42 +270,45 @@ func paneKey(paneID string) string {
 }
 
 // ClaimWaiting atomically acquires a pending request so only one control channel can answer it.
-func (d *Dispatcher) ClaimWaiting(paneID string) ClaimResult {
+func (d *Dispatcher) ClaimWaiting(paneID string) Claim {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.claimWaitingLocked(paneKey(paneID))
 }
 
 // ClaimPrompt acquires a pending notification only if it still identifies the current prompt.
-func (d *Dispatcher) ClaimPrompt(paneID, promptKey string) ClaimResult {
+func (d *Dispatcher) ClaimPrompt(paneID, promptKey string) Claim {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if paneID == "" || promptKey == "" || d.promptKeyByPane[paneID] != promptKey {
-		return ClaimMissing
+		return Claim{Result: ClaimMissing}
 	}
 	return d.claimWaitingLocked(paneID)
 }
 
-func (d *Dispatcher) claimWaitingLocked(key string) ClaimResult {
+func (d *Dispatcher) claimWaitingLocked(key string) Claim {
 	switch d.waitingByPane[key] {
 	case waitingPending:
 		d.waitingByPane[key] = waitingResolving
-		return ClaimAcquired
+		d.deliverySeq++
+		d.claims[key] = d.deliverySeq
+		return Claim{Result: ClaimAcquired, pane: key, ticket: d.deliverySeq}
 	case waitingResolving, waitingResolved:
-		return ClaimConsumed
+		return Claim{Result: ClaimConsumed}
 	default:
-		return ClaimMissing
+		return Claim{Result: ClaimMissing}
 	}
 }
 
 // FinishWaiting commits a successful action or releases the request after a delivery failure.
-func (d *Dispatcher) FinishWaiting(paneID, action string, success bool) {
+func (d *Dispatcher) FinishWaiting(claim Claim, action string, success bool) {
 	d.mu.Lock()
-	key := paneKey(paneID)
-	if d.waitingByPane[key] != waitingResolving {
+	key := claim.pane
+	if claim.ticket == 0 || d.claims[key] != claim.ticket || d.waitingByPane[key] != waitingResolving {
 		d.mu.Unlock()
 		return
 	}
+	delete(d.claims, key)
 	if !success {
 		d.waitingByPane[key] = waitingPending
 		d.mu.Unlock()
@@ -312,7 +326,7 @@ func (d *Dispatcher) FinishWaiting(paneID, action string, success bool) {
 
 	for _, resolver := range resolvers {
 		go func(target ResolutionNotifier) {
-			if err := target.Resolve(paneID, promptKey, action); err != nil {
+			if err := target.Resolve(key, promptKey, action); err != nil {
 				log.Printf("notification resolution update failed: %v", err)
 			}
 		}(resolver)

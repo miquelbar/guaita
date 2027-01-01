@@ -65,7 +65,7 @@ func (s *Server) inboxBySession() func(herdr.NativeSession) []request.Request {
 	if s.requests != nil {
 		snapshot, _ := s.requests.Watch()
 		for _, item := range snapshot.Requests {
-			if item.Session == "" || item.Source == "" {
+			if item.Session == "" || item.Source == "" || item.State == "unconfirmed" {
 				continue
 			}
 			k := key{item.Source, item.Session}
@@ -157,13 +157,18 @@ func (s *Server) handleRequestReply(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePostAndSameOrigin(w, r) || !s.requestAccess(w, r) {
 		return
 	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 512<<10))
 	var answers request.Answers
-	if decoder.Decode(&answers) != nil || decoder.Decode(new(any)) != io.EOF {
+	if err != nil || json.Unmarshal(body, &answers) != nil {
+		var limit *http.MaxBytesError
+		if errors.As(err, &limit) {
+			http.Error(w, "Combined answers exceed 512 KiB", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "Invalid response", http.StatusBadRequest)
 		return
 	}
-	err := s.requests.Submit(r.Context(), r.PathValue("id"), answers)
+	err = s.requests.Submit(r.Context(), r.PathValue("id"), answers)
 	switch {
 	case err == nil:
 		w.WriteHeader(http.StatusAccepted)
@@ -184,6 +189,9 @@ func (s *Server) updateRequestNotifications(snapshot request.Snapshot) {
 	defer s.notificationMu.Unlock()
 	s.requestEvents = s.requestEvents[:0]
 	for _, r := range snapshot.Requests {
+		if r.State == "unconfirmed" {
+			continue
+		}
 		s.requestEvents = append(s.requestEvents, notify.NotificationEvent{
 			PaneID: "request/" + r.ID, PromptKey: r.ID, Title: "Guaita: " + r.Source + " needs input",
 			Body: "Open the Requests inbox to review.", PairingURL: s.BaseURL() + "/requests", ReviewOnly: true,

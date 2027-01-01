@@ -240,16 +240,80 @@ func TestDeliverySurvivesProcessRestart(t *testing.T) {
 		return s, profile
 	}
 	s, profile := open()
-	if err := s.reserveDelivery("one", "thread", "base", "first"); err != nil {
+	if err := s.reserveDelivery("one", "thread", "base", "first", "message"); err != nil {
 		t.Fatal(err)
 	}
 	profile.Close()
 	s, profile = open()
 	defer profile.Close()
-	if s.reserveDelivery("one", "thread", "new", "first") == nil || s.reserveDelivery("one", "thread", "base", "second") == nil {
+	if s.reserveDelivery("one", "thread", "new", "first", "message") == nil || s.reserveDelivery("one", "thread", "base", "second", "message") == nil {
 		t.Fatal("delivery replayed after restart")
 	}
-	if s.reserveDelivery("two", "thread", "base", "first") != nil || s.reserveDelivery("one", "thread", "new", "second") != nil {
+	if s.reserveDelivery("two", "thread", "base", "first", "message") != nil || s.reserveDelivery("one", "thread", "new", "second", "message") != nil {
 		t.Fatal("new revision or independent provider blocked")
+	}
+}
+
+func TestBridgeFailureAllowsDifferentMessageWithoutReplay(t *testing.T) {
+	var calls atomic.Int32
+	path := fixtureSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/sessions":
+			fmt.Fprint(w, `[{"id":"one","features":["send"]}]`)
+		case "/v1/history":
+			fmt.Fprint(w, `{"session":"one","revision":"current","rows":[]}`)
+		case "/v1/send":
+			if calls.Add(1) == 1 {
+				w.WriteHeader(503)
+			} else {
+				fmt.Fprint(w, `{"session":"one","nonce":"b","receipt":"ok"}`)
+			}
+		}
+	}))
+	ctx := t.Context()
+	c, e := BridgeProvider(path).Link(ctx, "one", nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer c.Close()
+	if _, e = c.Send(ctx, "current", "a", "first", ""); e != ErrUnknownDelivery {
+		t.Fatal("setup", e)
+	}
+	if _, err := c.Send(ctx, "current", "other", "first", ""); err != ErrUnavailable || calls.Load() != 1 {
+		t.Fatal("duplicate")
+	}
+	_, e = c.Send(ctx, "current", "b", "a different text", "")
+	if e != nil || calls.Load() != 2 {
+		t.Errorf("new text after 503: %v, requests %d", e, calls.Load())
+	}
+}
+
+func TestUnconfirmedDeliverySurvivesRestart(t *testing.T) {
+	profile, err := config.OpenProfileStore(filepath.Join(t.TempDir(), "profile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer profile.Close()
+	open := func() *Store {
+		s := NewStore(nil, nil)
+		if err := s.RestoreDeliveries(profile); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := open()
+	if err = s.reserveDelivery("source", "one", "base", "a", "example"); err != nil {
+		t.Fatal(err)
+	}
+	s.markUnconfirmed("source", "one", "base", "a", "example")
+	s = open()
+	if s.reserveDelivery("source", "one", "base", "b", "example") == nil || s.reserveDelivery("source", "one", "new", "a", "different") == nil {
+		t.Fatal("replayed uncertain write")
+	}
+	if err = s.reserveDelivery("source", "one", "base", "b", "different"); err != nil {
+		t.Fatal(err)
+	}
+	if s.reserveDelivery("source", "one", "base", "c", "third") == nil {
+		t.Fatal("in-flight reservation lost")
 	}
 }

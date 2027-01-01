@@ -168,3 +168,28 @@ func TestWorkspaceChatRevalidatesItsTerminal(t *testing.T) {
 		t.Fatal("reused pane inherited a link")
 	}
 }
+
+func TestOnlyVerifiedHistoryGroupsWithTerminal(t *testing.T) {
+	st := herdr.AgentStatus{PaneID: "p", TerminalID: "t", CodexActivity: true}
+	st.Panes = []herdr.PaneSummary{{PaneID: "p", TerminalID: "t", Agent: "codex"}}
+	key := herdr.ActivitySessionID(st)
+	s := New(Config{RequestSources: []string{request.Codex}, HistoryLinks: map[string]string{key: "first"}})
+	c := &testConversation{done: make(chan struct{})}
+	defer c.Close()
+	s.chats = map[string]*linkedChat{"link": {source: request.Codex, thread: c, healthy: true}}
+	check := func(want string) {
+		t.Helper()
+		rows, _ := s.sessionChats(st)
+		if len(rows) != 1 || rows[0].HistoryPane != want || rows[0].Pane != "" {
+			t.Fatal("incorrect navigation or terminal binding")
+		}
+	}
+	check("")
+	s.archives.resolve(key, localTranscript{&s.historyReader, "first"})
+	check("p")
+	st.Panes[0].TerminalID = "replacement"
+	check("")
+	st.Panes[0].TerminalID = "t"
+	st.NativeSession = herdr.NativeSession{Agent: "codex", Kind: "id", Value: "second"}
+	check("")
+}

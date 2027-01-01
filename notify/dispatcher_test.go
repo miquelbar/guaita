@@ -384,13 +384,14 @@ func TestDispatcher_ApprovalCanOnlyBeConsumedOnce(t *testing.T) {
 	d.Register(notifier)
 	d.SyncWaitingPanes([]NotificationEvent{{PaneID: "%7", Body: "Approve?"}})
 
-	if got := d.ClaimWaiting("%7"); got != ClaimAcquired {
+	claim := d.ClaimWaiting("%7")
+	if got := claim.Result; got != ClaimAcquired {
 		t.Fatalf("expected first claim to acquire request, got %v", got)
 	}
-	if got := d.ClaimWaiting("%7"); got != ClaimConsumed {
+	if got := d.ClaimWaiting("%7"); got.Result != ClaimConsumed {
 		t.Fatalf("expected concurrent claim to be consumed, got %v", got)
 	}
-	d.FinishWaiting("%7", "approve", true)
+	d.FinishWaiting(claim, "approve", true)
 	if !d.IsWaitingConsumed("%7") {
 		t.Fatal("expected successful request to remain consumed while source is still waiting")
 	}
@@ -405,12 +406,12 @@ func TestDispatcher_ApprovalCanOnlyBeConsumedOnce(t *testing.T) {
 	}
 
 	d.SyncWaitingPanes([]NotificationEvent{{PaneID: "%7", Body: "Still stale"}})
-	if got := d.ClaimWaiting("%7"); got != ClaimConsumed {
+	if got := d.ClaimWaiting("%7"); got.Result != ClaimConsumed {
 		t.Fatalf("expected stale waiting state to stay consumed, got %v", got)
 	}
 	d.SyncWaitingPanes(nil)
 	d.SyncWaitingPanes([]NotificationEvent{{PaneID: "%7", Body: "New request"}})
-	if got := d.ClaimWaiting("%7"); got != ClaimAcquired {
+	if got := d.ClaimWaiting("%7"); got.Result != ClaimAcquired {
 		t.Fatalf("expected a new request after source cleared, got %v", got)
 	}
 }
@@ -418,11 +419,12 @@ func TestDispatcher_ApprovalCanOnlyBeConsumedOnce(t *testing.T) {
 func TestDispatcher_FailedActionReopensRequest(t *testing.T) {
 	d := NewDispatcher()
 	d.SyncWaitingPanes([]NotificationEvent{{PaneID: "%3"}})
-	if got := d.ClaimWaiting("%3"); got != ClaimAcquired {
+	claim := d.ClaimWaiting("%3")
+	if got := claim.Result; got != ClaimAcquired {
 		t.Fatalf("expected claim, got %v", got)
 	}
-	d.FinishWaiting("%3", "reject", false)
-	if got := d.ClaimWaiting("%3"); got != ClaimAcquired {
+	d.FinishWaiting(claim, "reject", false)
+	if got := d.ClaimWaiting("%3"); got.Result != ClaimAcquired {
 		t.Fatalf("expected retry after failure, got %v", got)
 	}
 }
@@ -736,4 +738,25 @@ func TestTelegramNotifier_CompletionUsesAlertFormatWithoutApprovalButtons(t *tes
 	if err := tg.NotifyTurnFinished("w1:p1<&"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestLateCompletionCannotConsumeReplacementClaim(t *testing.T) {
+	d := NewDispatcher()
+	acquire := func() Claim {
+		d.SyncWaitingPanes([]NotificationEvent{{PaneID: "p", PromptKey: "same"}})
+		claim := d.ClaimPrompt("p", "same")
+		if claim.Result != ClaimAcquired {
+			t.Fatal("claim not acquired")
+		}
+		return claim
+	}
+	old := acquire()
+	d.SyncWaitingPanes(nil)
+	next := acquire()
+	d.FinishWaiting(old, "yes", true)
+	d.FinishWaiting(next, "no", false)
+	retry := acquire()
+	d.FinishWaiting(next, "yes", true)
+	d.FinishWaiting(retry, "no", false)
+	acquire()
 }

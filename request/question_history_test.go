@@ -57,12 +57,18 @@ func TestQuestionHistoryMatchesOnlyExactReplyKeys(t *testing.T) {
 		n     int
 		live  bool
 		state string
-	}{{0, false, "closed"}, {1, false, "closed"}, {1, true, "unconfirmed"}, {2, true, "answered"}, {2, false, "answered"}, {0, true, "pending"}} {
+	}{{0, false, "closed"}, {1, false, "closed"}, {1, true, "pending"}, {2, true, "answered"}, {2, false, "answered"}, {0, true, "pending"}} {
 		row := ChatRow{}
-		thread.projectQuestion(&row, "turn", original, tc.n, tc.live)
+		answered := map[int]bool{}
+		for i := 0; i < tc.n; i++ {
+			answered[i] = true
+		}
+		thread.projectQuestion(&row, "turn", original, answered, tc.live)
+
 		if row.QuestionState != tc.state || row.Text != "Same?\nAnother?" || (row.RequestID != "") != (tc.state == "pending") || store.HasSession(Codex, "demo") != (tc.state == "pending") {
 			t.Fatal(tc, row)
 		}
+		store.Resolve(row.RequestID)
 	}
 }
 func TestLiveOnlyQuestionsStayWithinLink(t *testing.T) {

@@ -5,7 +5,8 @@ import (
 	"sync"
 )
 
-// DeliveryHistory stores only hashed session, revision and nonce identifiers.
+// DeliveryHistory stores hashes of session, revision and nonce. Unconfirmed
+// writes use a session-scoped message fingerprint in the revision slot.
 // A reservation survives an ambiguous acknowledgement and a replaced link.
 type DeliveryHistory interface {
 	LoadDeliveries() ([][3]string, error)
@@ -41,7 +42,7 @@ func (s *Store) RestoreDeliveries(history DeliveryHistory) error {
 }
 
 // Serialize only the reservation. Network I/O is outside this critical section.
-func (s *Store) reserveDelivery(source, session, revision, nonce string) error {
+func (s *Store) reserveDelivery(source, session, revision, nonce, text string) error {
 	log := &s.delivery
 	log.mu.Lock()
 	defer log.mu.Unlock()
@@ -49,13 +50,14 @@ func (s *Store) reserveDelivery(source, session, revision, nonce string) error {
 		return ErrUnavailable
 	}
 	record := [3]string{ID(source, session), ID(revision), ID(nonce)}
+	uncertain := ID("unconfirmed", record[0], revision, text)
 	latest := true
 	for i := len(log.recent) - 1; i >= 0; i-- {
 		old := log.recent[i]
 		if old[0] != record[0] {
 			continue
 		}
-		if old[2] == record[2] || (latest && old[1] == record[1]) {
+		if old[2] == record[2] || old[1] == uncertain || (latest && old[1] == record[1]) {
 			return ErrUnavailable
 		}
 		latest = false
@@ -71,4 +73,24 @@ func (s *Store) reserveDelivery(source, session, revision, nonce string) error {
 	}
 	log.recent = next
 	return nil
+}
+
+// An ambiguous write must not be replayed. Narrow the revision reservation
+// to this message while retaining the original nonce across reconnects.
+// Keep the stricter reservation if persistence fails or the process exits.
+func (s *Store) markUnconfirmed(source, session, revision, nonce, text string) {
+	log := &s.delivery
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	record := [3]string{ID(source, session), ID(revision), ID(nonce)}
+	for i := len(log.recent) - 1; i >= 0; i-- {
+		if log.recent[i] != record {
+			continue
+		}
+		log.recent[i][1] = ID("unconfirmed", record[0], revision, text)
+		if log.history != nil && log.history.SaveDeliveries(log.recent) != nil {
+			log.recent[i] = record
+		}
+		return
+	}
 }

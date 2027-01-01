@@ -312,6 +312,18 @@ async function live(key){
     assert.equal(el('send').disabled,true);
     select('b');
     assert.equal(el('send').disabled,false);
+    const relink=(key,source,id)=>app.select({key,source,info:{id,features:['send']}});
+    relink('one','demo','thread');
+    el('draft').value='keep';el('draft').oninput();
+    relink('two','other','thread');
+    assert.equal(el('draft').value,'');
+    relink('three','demo','different');
+    assert.equal(el('draft').value,'');
+    relink('four','demo','thread');
+    assert.equal(el('draft').value,'keep');
+    pending.splice(0,pending.length-1);
+    await live('four');
+    el('draft').value='next';el('draft').oninput();
     crypto={getRandomValues(){throw Error('unavailable')}};
     await el('draft').form.onsubmit({preventDefault(){}});
     assert.equal(el('draft').disabled,false);
@@ -457,6 +469,60 @@ const guard=setTimeout(()=>process.exit(1),2000);
  assert.equal(drafts.size,1);
  clearTimeout(guard);
 })().catch(err=>{console.error(err);process.exit(1)});
+`
+	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+}
+
+func TestSessionNavigationAndTimeout(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	part := func(a, b string) string {
+		start := strings.Index(workspaceScript, a)
+		return workspaceScript[start : start+strings.Index(workspaceScript[start:], b)]
+	}
+	script := part("function sessionRows(", "function finishSelection(") + part("async function changeSessions(", "createForm.addEventListener(") + `
+const assert=require('node:assert/strict');
+const active='p',panes=[{pane_id:active,title:'Same'}],chat={preference:()=>''},describe=()=>['idle','Idle'];
+const link={source:'demo',key:'first',info:{name:'Same',id:'thread'}};
+let chats=[link],delivery=null;
+assert.equal(sessionRows(panes).length,3);
+delivery={key:'first'};
+assert.equal(sessionRows(panes).length,2);
+assert.equal(sessionRows(panes)[1].history,'first');
+delivery=null;
+chats=[{...link,history_pane:'p'},{...link,key:'second'}];
+assert.equal(sessionRows(panes).length,3);
+assert.equal(sessionRows(panes)[2].chat,'second');
+function node(){return {dataset:{},children:[],appendChild(child){this.children.push(child)},setAttribute(){}}}
+const document={createElement:node,createDocumentFragment:node};
+const list={replaceChildren(fragment){this.children=fragment.children}};
+const selected='p',chosen='';
+let listSignature='';
+renderList(panes);
+assert.equal(list.children.length,3);
+assert.equal(list.children[1].children[1].dataset.chatKey,'first');
+chats=[];
+renderList([]);
+assert.equal(list.children.at(-1).className,'session-empty');
+const connected=true,pendingSelection=null,viewURL=x=>x,cancelDeferred=()=>{},reportOperation=()=>{};
+let changingSessions=false,disabled=false;
+const updateSendButton=()=>disabled=changingSessions;
+let deadline;
+const AbortSignal={timeout:ms=>{deadline=ms;return globalThis.AbortSignal.abort(new DOMException('timeout','TimeoutError'))}};
+const fetch=async (url,{signal})=>signal.throwIfAborted();
+(async()=>{
+ for(const op of ['create','close']){
+ const job=changeSessions(op,{});
+ assert.equal(disabled,true);
+ await job;
+ assert.equal(deadline,20000);
+ assert.equal(disabled,false);
+ }
+})().catch(err=>{console.error(err);process.exitCode=1});
 `
 	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)

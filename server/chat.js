@@ -9,14 +9,17 @@ function mountChat(choose,reportOperation){
     const el=id=>root.getElementById(id)||document.getElementById(id);
     const available=el('available'),model=el('model'),draft=el('draft'),timeline=el('timeline');
     let choices=[],current=null,abort=null,page=null,version='',prior=[],online=false,waiting=false,managing=false;
+    // Only the in-memory composer follows a relink. Network requests still
+    // use the current grant and never derive a destination from draft text.
+    const scope=c=>c?.source&&c.info.id?JSON.stringify([c.source,c.info.id]):c?.key;
     const sending=new Set();
-    const isBusy=()=>managing||sending.has(current?.key);
+    const isBusy=()=>managing||sending.has(scope(current));
     let questionOnly=false,extraQuestions=[],liveRequests=[];
     let forms=[];
     const responses=el('responses');
     const renderForms=responseForms(responses,el('receipt'),true);
     function syncForms(){
-        renderForms(forms,online&&!isBusy(),current?.key);
+        renderForms(forms,online&&!isBusy(),scope(current));
         updateJump();
     }
     function updateJump(){
@@ -103,9 +106,9 @@ function mountChat(choose,reportOperation){
         el('empty').hidden=!!current;
 
         el('state').textContent='';
-        el('receipt').textContent=reports.get(current?.key)||'';
+        el('receipt').textContent=reports.get(scope(current))||'';
         draft.placeholder='Message';
-        draft.value=drafts.get(current?.key)||'';
+        draft.value=drafts.get(scope(current))||'';
         model.replaceChildren(new Option(current?.info.model?'Default · '+current.info.model:'Agent default',''),...(current?.info.models||[]).map(m=>new Option(m,m)));
         model.hidden=model.options.length<2;
         model.value=current?preference(current):'';
@@ -262,13 +265,13 @@ function mountChat(choose,reportOperation){
         }catch{if(!signal.aborted)el('receipt').textContent='Earlier history unavailable.'}
         finally{button.disabled=false}
     };
-    draft.oninput=()=>{drafts.set(current.key,draft.value);buttons()};
+    draft.oninput=()=>{drafts.set(scope(current),draft.value);buttons()};
     draft.onkeydown=e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();draft.form.requestSubmit()}};
     draft.form.onsubmit=async e=>{
         e.preventDefault();if(el('send').disabled)return;
-        const chat=current;
+        const chat=current,key=scope(chat);
         let result='Delivery unconfirmed. Check history before retrying.';
-        sending.add(chat.key);
+        sending.add(key);
         try{
             buttons();
             const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
@@ -277,12 +280,12 @@ function mountChat(choose,reportOperation){
             if(res.ok){
                 const ack=await res.json();
                 result=ack.receipt?'Provider accepted · '+ack.receipt.slice(-8):'Submitted · awaiting confirmation in history';
-                drafts.delete(chat.key);if(current?.key===chat.key){draft.value=''}
+                drafts.delete(key);if(scope(current)===key){draft.value=''}
             }else if(res.status===409)result='Conversation changed. Check the latest messages before sending.';
         }catch{}finally{
-            sending.delete(chat.key);
-            reports.set(chat.key,result);
-            if(current?.key===chat.key)el('receipt').textContent=result;
+            sending.delete(key);
+            reports.set(key,result);
+            if(scope(current)===key)el('receipt').textContent=result;
             buttons();
         }
     };

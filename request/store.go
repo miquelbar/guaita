@@ -86,7 +86,7 @@ func (s *Store) HasSession(source, session string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, item := range s.entries {
-		if item.request.Source == source && item.request.Session == session {
+		if item.request.Source == source && item.request.Session == session && item.request.State != "unconfirmed" {
 			return true
 		}
 	}
@@ -254,7 +254,7 @@ func (s *Store) snapshotLocked() Snapshot {
 	}
 	for _, item := range s.entries {
 		r := item.request
-		if !snapshot.Sources[r.Source] {
+		if !snapshot.Sources[r.Source] && r.State != "unconfirmed" {
 			r.State = "disconnected"
 		}
 		snapshot.Requests = append(snapshot.Requests, r)

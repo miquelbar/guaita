@@ -317,7 +317,7 @@ func (t *LocalThread) page(ctx context.Context, cursor string) (ChatPage, error)
 				row.Role = "agent"
 				row.Text = item.Text
 				if item.Delivery == "async" && item.ID != "" && len(item.Questions) > 0 {
-					t.projectQuestion(&row, turn.ID, item, len(answered[item.ID]), page.Turn != "" && turn.ID == page.Turn)
+					t.projectQuestion(&row, turn.ID, item, answered[item.ID], page.Turn != "" && turn.ID == page.Turn)
 				}
 			default:
 				continue
@@ -354,10 +354,14 @@ func (t *LocalThread) Send(ctx context.Context, revision, nonce, text, model str
 	if err != nil || p.Revision != revision || (p.Turn != "" && model != "") {
 		return "", ErrUnavailable
 	}
-	if err := t.store.reserveDelivery(Codex, t.Info.ID, revision, nonce); err != nil {
+	if err := t.store.reserveDelivery(Codex, t.Info.ID, revision, nonce, text); err != nil {
 		return "", err
 	}
-	return t.send(ctx, p.Turn, text, model, nonce)
+	receipt, err := t.send(ctx, p.Turn, text, model, nonce)
+	if errors.Is(err, ErrUnknownDelivery) {
+		t.store.markUnconfirmed(Codex, t.Info.ID, revision, nonce, text)
+	}
+	return receipt, err
 }
 
 func (t *LocalThread) send(ctx context.Context, turn, text, model, nonce string) (string, error) {
@@ -388,18 +392,32 @@ func (t *LocalThread) send(ctx context.Context, turn, text, model, nonce string)
 
 // Async questions are agent items, not JSON-RPC requests. Preserve their item
 // identity and require the same turn to be running at the point of submission.
-func (t *LocalThread) openAsync(turn string, item threadItem) {
+func (t *LocalThread) openAsync(turn string, item threadItem, answered map[int]bool) string {
 	if t.store == nil {
-		return
+		return ""
 	}
 	id := ID(Codex, t.Info.ID, turn, item.ID, "async")
+	// A partial answer retires the previous form. Keep each original field
+	// index on the wire and reject submissions from an obsolete form.
+	if len(answered) > 0 {
+		var remaining []string
+		for i := range item.Questions {
+			if !answered[i] {
+				remaining = append(remaining, strconv.Itoa(i))
+			}
+		}
+		id = ID(id, strings.Join(remaining, ","))
+	}
 	t.active[id] = true
 	if t.issued[id] {
-		return
+		return id
 	}
 	t.issued[id] = true
 	req := Request{ID: id, Source: Codex, Session: t.Info.ID, inTranscript: true}
 	for i, q := range item.Questions {
+		if answered[i] {
+			continue
+		}
 		question := Question{ID: strconv.Itoa(i), Text: q.Title, Custom: true}
 		for _, o := range q.Options {
 			question.Options = append(question.Options, Option{Value: o, Label: o})
@@ -414,7 +432,8 @@ func (t *LocalThread) openAsync(turn string, item threadItem) {
 			return ErrUnavailable
 		}
 		var answers []map[string]string
-		for i, q := range req.Questions {
+		for _, q := range req.Questions {
+			i, _ := strconv.Atoi(q.ID)
 			key, _ := json.Marshal([]any{"request_user_input_async", item.ID, i})
 			answers = append(answers, map[string]string{"answer": a[q.ID][0], "question": q.Text, "questionItemId": string(key)})
 		}
@@ -427,4 +446,5 @@ func (t *LocalThread) openAsync(turn string, item threadItem) {
 		t.signal()
 		return nil
 	})
+	return id
 }
