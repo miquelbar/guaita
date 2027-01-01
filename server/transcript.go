@@ -216,3 +216,62 @@ func (s *Server) linkedDelivery(source, id string) *deliveryRoute {
 	}
 	return route
 }
+
+// A relink can happen before the phone reconnects. Catch a corroborated
+// exchange while it is still visible, even for an unselected pane. Never use
+// a grant or the profile alone as evidence of what the terminal displays.
+func (s *Server) verifyLinkedPanes(status herdr.AgentStatus, prior map[string]string) map[string]string {
+	if len(s.cfg.HistoryLinks) == 0 {
+		return nil
+	}
+	s.chatMu.Lock()
+	linked := make(map[string]string)
+	for key, c := range s.chats {
+		if c.source != request.Codex {
+			continue
+		}
+		select {
+		case <-c.thread.Done():
+			continue
+		default:
+		}
+		linked[c.thread.Metadata().ID] = key
+	}
+	s.chatMu.Unlock()
+	next := make(map[string]string)
+	for _, p := range status.Panes {
+		a, ok := p.ObservedStatus()
+		if !ok && p.PaneID == status.PaneID {
+			a = status
+			ok = true
+		}
+		if !ok || a.TerminalID == "" {
+			continue
+		}
+		ref := a.NativeSession
+		a.NativeSession = herdr.NativeSession{}
+		key := herdr.ActivitySessionID(a)
+		id := s.cfg.HistoryLinks[key]
+		if id == "" {
+			continue
+		}
+		if !a.CodexActivity || ref.Value != "" {
+			a.NativeSession = ref
+			s.archiveView(a, nil)
+			continue
+		}
+		grant := linked[id]
+		if grant == "" || p.CaptureMissing || a.Waiting || s.archives.resolve(key, nil) != nil {
+			continue
+		}
+		stamp := request.ID(grant, a.Output)
+		next[key] = stamp
+		if prior[key] == stamp {
+			continue
+		}
+		if history := s.historyReader.RecoverHistory(a, s.cfg.HistoryLinks); history != nil {
+			s.archiveView(a, history)
+		}
+	}
+	return next
+}

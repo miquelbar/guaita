@@ -59,6 +59,54 @@ func TestMobileDecisionAndFollowUp(t *testing.T) {
    document.querySelector('#mobileInputForm .session-send').click();
    await delay();
    if(writes.length!==2||writes[1].get('question_id')||writes[1].get('action')!=='Add a test for switching themes.'||draft.value)return;
+   const settings=document.querySelector('.permission-toggle');
+   const tool=name=>document.querySelector('[data-tool="'+name+'"]');
+   const body=()=>document.querySelector('.review-body');
+   const action=text=>Array.from(body().querySelectorAll('button')).find(b=>b.textContent===text);
+   const other={pane_id:'other',title:'Second',attachment_session:'other',activity:{session:'other',messages:[]},
+     panes:[{pane_id:'other',agent:'sample',backend:'herdr'}]};
+   await frame({panes:[...state.panes,
+     {pane_id:'review',waiting:true,prompt_type:'terminal_review'},
+     {pane_id:'ask',waiting:true,decision:'question'},
+     {pane_id:'allow',waiting:true,decision:'permission'}]});
+   const order=Array.from(document.querySelectorAll('.session-choice[data-state=waiting]'),b=>b.dataset.sessionId);
+   if(order.join(',')!=='allow,ask,review')return;
+   settings.click();
+   tool('handoff').click();
+   if(!body().querySelector('textarea').value.includes('Choose a theme.'))return;
+   body().querySelector('textarea').value='Edited context';
+   action('Keep in tab').click();
+   await frame(other);
+   if(body()||draft.value)return;
+   draft.value='Keep this.';
+   draft.dispatchEvent(new Event('input',{bubbles:true}));
+   settings.click();
+   tool('handoff').click();
+   action('Add to draft').click();
+   if(!draft.value.startsWith('Keep this.')||!draft.value.endsWith('Edited context')||draft.value.includes('Choose a theme.'))return;
+   await delay();
+   settings.click();
+   tool('compare').click();
+   // Keep pixel arithmetic deterministic under headless virtual time.
+   window.createImageBitmap=async file=>{
+     const bitmap=document.createElement('canvas');
+     bitmap.width=bitmap.height=2;
+     bitmap.getContext('2d').fillRect(0,0,Number(file.name[0]),1);
+     bitmap.close=()=>{};
+     return bitmap;
+   };
+   for(const [index,input] of [...body().querySelectorAll('input[type=file]')].entries()){
+     const transfer=new DataTransfer();
+     transfer.items.add(new File(['fixture'],index+'.png',{type:'image/png'}));
+     input.files=transfer.files;
+     input.dispatchEvent(new Event('change'));
+   }
+   for(let i=0;i<8 && body().querySelector('canvas').hidden;i++)await delay();
+   if(!body().querySelector('output').textContent.startsWith('1 pixel'))return;
+   action('Highlight changes').click();
+   if(!body().querySelector('input[type=range]').hidden)return;
+   await frame({});
+   if(body()||writes.length!==2)return;
    document.body.dataset.flow='passed';
  });
  </script>`

@@ -235,3 +235,47 @@ func TestTerminalDeliveryRequiresFreshDestination(t *testing.T) {
 	check(herdr.ActivitySessionID(st), revision, false)
 	check(herdr.ActivitySessionID(st), "", true)
 }
+
+func TestRelinkBeforeBrowserReconnects(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	base := filepath.Join(home, "sessions", "2026", "01", "01")
+	if err := os.MkdirAll(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const reply = "The example report is ready for review."
+	const data = `{"type":"event_msg","payload":{"type":"user_message","message":"Review it"}}
+{"type":"event_msg","payload":{"type":"agent_message","message":"` + reply + `"}}
+`
+	if err := os.WriteFile(filepath.Join(base, "rollout-demo-first.jsonl"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := herdr.AgentStatus{PaneID: "one", TerminalID: "t", CodexActivity: true, Panes: []herdr.PaneSummary{{PaneID: "one", TerminalID: "t", Agent: "codex"}}}
+	key := herdr.ActivitySessionID(a)
+	s := New(Config{HistoryLinks: map[string]string{key: "first"}})
+	a.Output = "› Review it\n• " + reply
+	prior := s.verifyLinkedPanes(a, nil)
+	if s.archives.resolve(key, nil) != nil {
+		t.Fatal("unlinked pane registered")
+	}
+	c := &testConversation{done: make(chan struct{})}
+	defer c.Close()
+	s.chats = map[string]*linkedChat{"grant": {thread: c, source: request.Codex}}
+	good := a.Output
+	a.Output = "› Other\n• " + reply
+	prior = s.verifyLinkedPanes(a, prior)
+	if s.archives.resolve(key, nil) != nil {
+		t.Fatal("contradiction accepted")
+	}
+	a.Output = good
+	prior = s.verifyLinkedPanes(a, prior)
+	a.Output = ""
+	if s.sessionSnapshot(a, "").Archive == nil {
+		t.Fatal("redraw lost verified history")
+	}
+	a.NativeSession = herdr.NativeSession{Agent: "codex", Kind: "id", Value: "another"}
+	s.verifyLinkedPanes(a, prior)
+	if s.archives.resolve(key, nil) != nil {
+		t.Fatal("changed session retained history")
+	}
+}

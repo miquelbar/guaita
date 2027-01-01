@@ -288,7 +288,7 @@ func codexCommandApproval(msg rpcMessage) (Request, bool) {
 		}
 	}
 	id := ID(Codex, p.ThreadID, p.TurnID, p.ItemID, string(msg.ID))
-	return Request{ID: id, Source: Codex, Session: p.ThreadID, Questions: []Question{q}}, len(q.Options) > 0
+	return Request{Permission: true, ID: id, Source: Codex, Session: p.ThreadID, Questions: []Question{q}}, len(q.Options) > 0
 }
 
 func codexQuestion(msg rpcMessage) (Request, bool) {

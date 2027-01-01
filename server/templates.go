@@ -1,12 +1,16 @@
 package server
 
 import (
+	_ "embed"
 	"encoding/base64"
 	"fmt"
 	"html"
 
 	"github.com/skip2/go-qrcode"
 )
+
+//go:embed review.js
+var reviewJS string
 
 // AdminPageData contains parameters needed to render the Localhost Admin Control Center.
 type AdminPageData struct {
@@ -44,7 +48,7 @@ func RenderMobileHTMLWithNonce(sessionDays int, nonce string) string {
 }
 
 func renderMobileHTML(sessionDays int, nonce, version string) string {
-	return fmt.Sprintf(mobileTemplate, versionText(version), localVoiceAvailable(), sessionDays, nonce)
+	return fmt.Sprintf(mobileTemplate, versionText(version), localVoiceAvailable(), sessionDays, nonce, reviewJS)
 }
 
 func versionText(version string) string {
@@ -73,7 +77,7 @@ func RenderAdminHTML(data AdminPageData) string {
 		data.NtfyTopic,
 		data.NtfyURL,
 		tgStatus,
-		data.CSPNonce,
+		data.CSPNonce, reviewJS,
 	)
 }
 
@@ -427,6 +431,7 @@ const mobileTemplate = `<!DOCTYPE html>
     </div>
 
 <script nonce="%s">
+    %s
     ` + workspaceScript + `
     // Strip any leftover token query param from browser history; auth relies on HttpOnly cookie.
     if (window.location.search.includes('token=')) {
@@ -1487,6 +1492,7 @@ const adminTemplate = `<!DOCTYPE html>
     </section>
 
 <script nonce="%s">
+    %s
     ` + workspaceScript + `
     // Strip any leftover admin_token query param from browser history; auth relies on HttpOnly cookie.
     if (window.location.search.includes('admin_token=')) {

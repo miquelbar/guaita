@@ -41,7 +41,7 @@ function responseForms(list, feedback, inline = false) {
 
     function createCard(request) {
         const article = el('article');
-        const title = el('h2', request.source);
+        const title = el('h2', request.source + (request.permission ? ' · Permission' : ''));
         if (request.session) title.append(el('small', request.session.slice(-10)));
         article.className = 'active-question';
         const form = el('form');
@@ -190,7 +190,10 @@ function responseForms(list, feedback, inline = false) {
             if (!card) {
                 card = createCard(request);
                 cards.set(request.id, card);
-                list.append(card.article);
+                const next = request.permission && list.querySelector?.('article:not([data-permission])');
+                if (request.permission) card.article.setAttribute('data-permission','');
+                if (next) list.insertBefore(card.article,next);
+                else list.append(card.article);
                 card.key = active.get(request.id);
                 restore(card);
             }

@@ -99,8 +99,30 @@ func (s *Server) pollStatusLocked(preferred string) (herdr.AgentStatus, []herdr.
 	// the pane yet and the terminal has not entered the blocked state.
 	if s.requests != nil {
 		for i, summary := range status.Panes {
+			status.Panes[i].Decision = ""
 			pane, ok := summary.ObservedStatus()
-			if !ok || pane.Waiting || len(inbox(pane.NativeSession)) == 0 {
+			if !ok && summary.PaneID == status.PaneID {
+				pane = status
+				ok = true
+			}
+			if !ok {
+				continue
+			}
+			items := inbox(pane.NativeSession)
+			if len(items) == 0 {
+				continue
+			}
+			for _, item := range items {
+				if item.State != "pending" {
+					continue
+				}
+				status.Panes[i].Decision = "question"
+				if item.Permission {
+					status.Panes[i].Decision = "permission"
+					break
+				}
+			}
+			if pane.Waiting {
 				continue
 			}
 			pane.Waiting = true

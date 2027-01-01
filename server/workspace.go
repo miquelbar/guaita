@@ -36,6 +36,11 @@ const permissionButton = `<button class="session-icon-button permission-toggle" 
         <button type="button" class="session-icon-button permission-close" aria-label="Close settings" autofocus><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
     </div>
     <p class="permission-source"></p>
+    <div class="review-tools permission-actions" aria-label="Session tools">
+        <button type="button" data-tool="compare"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 2v20M3 16l5-6 4 5"/></svg>Compare</button>
+        <button type="button" data-tool="replay"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 3 8M3 4v7h6M10 8l6 4-6 4Z"/></svg>Replay</button>
+        <button type="button" data-tool="handoff"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 5l7 6-7 6v-4C8 13 5 15 3 19c0-7 4-10 10-10Z"/></svg>Handoff</button>
+    </div>
     <details class="session-health"><summary>Connection details</summary><p></p></details>
     <h3>Model and permissions</h3>
     <div class="chat-model" hidden>
@@ -307,6 +312,23 @@ const workspaceCSS = `
         .permission-actions .mode-option { text-align:left; font-weight:600; }
         .mode-option small { display:block; margin-top:4px; font-weight:400; line-height:1.4; color:var(--text-dim); }
         .permission-actions .current-mode { color:var(--success); border-color:var(--success); }
+        .permission-actions.review-tools { display:flex; gap:0; margin:12px 0; border-block:1px solid var(--surface-border); }
+        .review-tools button { flex:1; min-width:0; display:flex; gap:5px; align-items:center; justify-content:center; border:0; padding:4px 1px; font-size:.8rem; background:transparent; }
+        .review-tools svg { width:17px; height:17px; fill:none; stroke:var(--accent); stroke-width:1.75; stroke-linejoin:round; stroke-linecap:round; }
+        .review-tools button[data-ready] { color:var(--accent); font-weight:600; }
+        .review-body { display:grid; gap:12px; min-width:0; grid-template-columns:minmax(0,1fr); margin-top:10px; }
+        .review-body .permission-actions { margin:0; grid-template-columns:repeat(auto-fit,minmax(min(126px,100%%),1fr)); }
+        .review-body :is(canvas,video) { display:block; max-width:100%%; max-height:40dvh; margin:auto; }
+        .review-body :is(select,textarea) { box-sizing:border-box; width:100%%; min-width:0; border:1px solid var(--surface-border); border-radius:9px; font:inherit; font-size:1rem; line-height:1.45; color:var(--text); background:var(--bg); padding:10px; }
+        .review-body input[type=range] { width:100%%; margin:0; height:36px; accent-color:var(--accent); }
+        .review-body label { display:grid; gap:5px; color:var(--text-dim); font-size:.85rem; }
+        .review-body a { color:var(--accent); text-underline-offset:3px; justify-self:start; }
+        .review-frames { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+        .review-frames button { display:grid; gap:5px; cursor:pointer; padding:0; border:0; background:none; color:var(--text); font:inherit; font-size:.8rem; font-variant-numeric:tabular-nums; }
+        .review-frames canvas { border-radius:5px; max-height:18dvh; }
+        .review-body [hidden] { display:none; }
+        .review-body output { font-size:.85rem; color:var(--accent); font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+        .review-body output[data-error] { color:#fca5a5; }
         .permission-result:not(:empty) { margin-top:12px; }
         .permission-result[data-error="true"] { color:#fca5a5; }
         @media(max-width:520px) {
@@ -2361,7 +2383,7 @@ const workspaceScript = attachmentScript + `
 
         const settingsButton = document.querySelector('.permission-toggle');
         const settings = document.querySelector('.permission-dialog');
-        const permissionActions = settings.querySelector('.permission-actions');
+        const permissionActions = settings.querySelector('.permission-actions:not(.review-tools)');
         const permissionHelp = settings.querySelector('.permission-help');
         const permissionResult = settings.querySelector('.permission-result');
         const permissionScreen = settings.querySelector('.permission-screen');
@@ -2391,6 +2413,7 @@ const workspaceScript = attachmentScript + `
         function updatePermissions(data, pane) {
             liveData = data;
             livePane = pane;
+            review.sync();
             if (!settings.open) return;
             if (settingsTarget !== permissionTarget()) return settings.close();
             renderPermissions();
@@ -2671,6 +2694,23 @@ const workspaceScript = attachmentScript + `
             setOpen(false);
         },reportOperation) : null;
 
+        const review = mountReview(settings, () => {
+            const provider = linked && chat.review(linked.key);
+            const available = connected && !changingSessions && pendingSelection===null && !sending &&
+                !dictation.active() && !expiredLink && !awaitingLink && !deferred;
+            const canDraft = available && (linked ? provider?.draft : active && !activeQuestion && !liveData?.waiting && !liveData?.native_request &&
+                !input.readOnly && !draftContextChanged(drafts.get(draftKey)) && !needsReview(drafts.get(draftKey)));
+            return {
+                target: JSON.stringify([permissionTarget(),linked ? '' : transcriptID]),
+                name: linked?.info.name || liveData?.title || active,
+                rows: linked ? provider?.rows : liveData?.archive?.page?.rows || liveData?.activity?.messages,
+                files: linked ? null : liveData?.files,
+                draft: canDraft ? (linked ? provider.draft : input) : null,
+                attach: !linked && fileSession && !terminalRevision && !attachments.ready() ? attachments.add : null,
+                focus: () => {chatButton.click();setOpen(false)}
+            };
+        });
+
         function updateChat(inventory) {
             if (!chat) return;
             chats = inventory;
@@ -2752,21 +2792,28 @@ const workspaceScript = attachmentScript + `
                 const history = !match && chats.find(c=>!c.pane && (c.history_pane===pane.pane_id ||
                     (pane.pane_id===active && c.key===delivery?.key)));
                 if (history) grouped.add(history.key);
+                const paired = match || history;
+                const waiting = state==='waiting' || Boolean(pane.decision) || paired?.state==='waiting';
+                const reason = !waiting ? '' : paired?.permission || pane.decision==='permission' || pane.prompt_type==='codex_approval' ? 'Permission' :
+                    pane.decision==='question' || paired?.state==='waiting' || pane.prompt_type?.includes('question') ? 'Question' : 'Review';
                 return {
+                    reason,
                     id: pane.pane_id,
                     name: match?.info.name || pane.title || pane.agent || pane.pane_id,
-                    state: match?.state || state,
+                    state: waiting ? 'waiting' : match?.state || state,
                     chat: match?.key || history?.key,
                     history: history?.key,
                     closeable: pane.backend === 'herdr',
-                    details: [match?.source || pane.agent,match && chat.preference(match),match?.state || label,pane.backend === 'core' ? 'Core · '+pane.pane_id.split(':')[1] : pane.pane_id].filter(Boolean).join(' · ')
+                    details: [reason,match?.source || pane.agent,match && chat.preference(match),!reason && (match?.state || label),pane.backend === 'core' ? 'Core · '+pane.pane_id.split(':')[1] : pane.pane_id].filter(Boolean).join(' · ')
                 };
             });
             for (const item of chats.filter(c=>!c.pane && !grouped.has(c.key))) {
-                sessions.push({chat:item.key,name:item.info.name||item.source,state:item.state,
-                    details:[item.source,chat.preference(item),item.state,item.info.id.slice(-8)].filter(Boolean).join(' · ')});
+                const reason = item.state==='waiting' ? (item.permission?'Permission':'Question') : '';
+                sessions.push({reason,chat:item.key,name:item.info.name||item.source,state:item.state,
+                    details:[reason,item.source,chat.preference(item),!reason && item.state,item.info.id.slice(-8)].filter(Boolean).join(' · ')});
             }
-            sessions.sort((a, b) => Number(b.state === 'waiting') - Number(a.state === 'waiting'));
+            const priority = {Permission:3,Question:2,Review:1};
+            sessions.sort((a,b)=>(priority[b.reason]||0)-(priority[a.reason]||0));
             return [{ id: '', name: 'Automatic', state: 'auto', details: 'Switches to sessions that need you' }, ...sessions];
         }
         function renderList(panes) {

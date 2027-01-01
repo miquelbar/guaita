@@ -298,5 +298,9 @@ function mountChat(choose,reportOperation){
         el('setup').ontoggle=()=>{if(el('setup').open)refresh()};
     }
     buttons();
-    return {select,chooseModel,syncModel,preference:item=>preference(item)||item.info.model};
+    function review(key) {
+        if (!online || current?.key !== key || !page) return null;
+        return {rows:page.rows, draft:!waiting && !isBusy() && current.info.features?.includes('send') ? draft : null};
+    }
+    return {select,chooseModel,syncModel,review,preference:item=>preference(item)||item.info.model};
 }

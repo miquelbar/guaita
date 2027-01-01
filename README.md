@@ -97,6 +97,16 @@ When a provider records only part of an asynchronous form, Guaita shows the rema
 
 For a linked conversation, use **Session settings → Chat model** or the selector above the composer. The choice applies to new turns in this tab while the link exists. An active turn keeps its model. Choose **Agent default** to clear the preference. In **Sessions**, choose a launch model from the local catalog, recent models or supported aliases when available. For a Codex terminal, open **Session settings → Change model** (or **Change terminal model** when linked), then choose the model and reasoning level. Wait for an idle, empty composer. Guaita uses the session-only shortcut when offered. Provider and account availability may differ.
 
+## Session tools
+
+Open **Session settings** in the toolbar. Tools prepare drafts for you to review. Only **Send** submits them.
+
+- **Compare** loads a pair of screenshots from your device or the selected session's project files. Use **Draft screenshot request** to ask an agent to capture the same viewport before and after a change. When you open Compare, it selects unique project files named `before.png` and `after.png` automatically. Drag the divider or highlight changed pixels. A pixel difference alone cannot tell you whether the change is correct. Both images must have identical dimensions. PNG, JPEG and WebP are supported up to 5 megapixels and 16 MiB each.
+- **Replay** opens a recording up to 250 MiB in your browser. Pause at a bug, choose **Extract frames**, and add the steps and expected behavior. Guaita prepares a request to reproduce the bug and write a regression test. Review the three frames for private details before sending. With an available attachment slot and an empty file selection, the draft includes a single image. For text-only drafts, use **Save frames** separately. The original recording and audio stay on your device.
+- **Handoff** starts with the latest request and replies in the visible transcript window, or a blank note when unavailable. Remove private details and add the next step. Choose **Keep in tab**, switch to another session and open **Session settings → Resume**. Check the destination and choose **Add to draft**. Existing draft text is preserved. The handoff stays in this tab until inserted, discarded or the page is left. It transfers text only. Check the text for secrets before using it with another provider.
+
+**Sessions** lists permission decisions first, followed by questions and terminal reviews. **Requests** prioritizes pending permissions reported by the provider. This ordering never grants permission or changes your selected session.
+
 ## Chat and sessions
 
 Open **Sessions** to start an installed agent such as OpenCode, Vibe, Codex, Claude Code, or Hermes, or close an existing Herdr pane. New sessions use the selected workspace and working directory when available. In Chat, press **Enter** to add a line and **Send** or **Ctrl/Cmd + Enter** to submit the draft. Multiline sending works with Herdr agents and recognized tmux agents that enable bracketed paste.

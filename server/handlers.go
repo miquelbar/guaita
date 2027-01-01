@@ -356,7 +356,7 @@ func (s *Server) isSameOriginRequest(r *http.Request) bool {
 
 func setCSPWithNonce(w http.ResponseWriter, nonce string) {
 	if nonce != "" {
-		w.Header().Set("Content-Security-Policy", fmt.Sprintf("default-src 'self'; script-src 'self' 'nonce-%s'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'", nonce))
+		w.Header().Set("Content-Security-Policy", fmt.Sprintf("default-src 'self'; script-src 'self' 'nonce-%s'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src blob:; connect-src 'self' ws: wss:; frame-ancestors 'none'", nonce))
 		return
 	}
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'")
@@ -1184,11 +1184,13 @@ func (s *Server) StartMonitor(stop <-chan struct{}) {
 	ticker := time.NewTicker(s.cfg.PollInterval)
 	defer ticker.Stop()
 	var turns completedTurns
+	var historyChecks map[string]string
 
 	for {
 		status, _, _, err := s.pollStatus()
 		if err == nil {
 			s.attachLive(ctx, status)
+			historyChecks = s.verifyLinkedPanes(status, historyChecks)
 			for _, paneID := range turns.observe(status.Panes) {
 				s.notifyTurnFinished(paneID)
 			}

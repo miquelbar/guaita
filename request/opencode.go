@@ -220,7 +220,7 @@ func (s openCodeSource) openPermission(ctx context.Context, cancel context.Cance
 		}
 	}
 	r := Request{
-		ID: ID(OpenCode, "permission", p.ID), Source: OpenCode, Session: p.SessionID,
+		Permission: true, ID: ID(OpenCode, "permission", p.ID), Source: OpenCode, Session: p.SessionID,
 		Questions: []Question{{
 			ID: "decision", Header: "Permission request",
 			Text:    strings.Join(details, "\n"),

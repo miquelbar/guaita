@@ -91,6 +91,7 @@ type chatOption struct {
 type sessionChat struct {
 	chatOption
 	Pane        string `json:"pane,omitempty"`
+	Permission  bool   `json:"permission,omitempty"`
 	HistoryPane string `json:"history_pane,omitempty"`
 	State       string `json:"state"`
 }
@@ -203,10 +204,11 @@ func (s *Server) sessionChats(status herdr.AgentStatus) ([]sessionChat, int) {
 			state = "working"
 		}
 		c.mu.Unlock()
+		permission := false
 		for _, r := range snapshot.Requests {
 			if r.Source == c.source && r.Session == info.ID && r.State == "pending" {
 				state = "waiting"
-				break
+				permission = permission || r.Permission
 			}
 		}
 		pane := matchingPane(c.source, info.ID, refs)
@@ -220,7 +222,7 @@ func (s *Server) sessionChats(status herdr.AgentStatus) ([]sessionChat, int) {
 				state = "waiting"
 			}
 		}
-		item := sessionChat{chatOption: chatOption{key, c.source, info}, Pane: pane, State: state}
+		item := sessionChat{Permission: permission, chatOption: chatOption{key, c.source, info}, Pane: pane, State: state}
 		if pane == "" && c.source == request.Codex && len(s.cfg.HistoryLinks) > 0 {
 			for _, p := range status.Panes {
 				if !strings.EqualFold(p.Agent, "codex") || p.TerminalID == "" || refs[p.PaneID].Value != "" {

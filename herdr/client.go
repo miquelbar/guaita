@@ -28,6 +28,7 @@ type PaneSummary struct {
 	Agent          string         `json:"agent,omitempty"`
 	AgentState     string         `json:"agent_state,omitempty"`
 	Waiting        bool           `json:"waiting"`
+	Decision       string         `json:"decision,omitempty"`
 	PromptType     string         `json:"prompt_type,omitempty"`
 	PromptText     string         `json:"prompt_text,omitempty"`
 	PromptOptions  []PromptOption `json:"prompt_options,omitempty"`

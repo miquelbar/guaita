@@ -55,6 +55,7 @@ const attachmentScript = `
             render();
             report('Keep open while sharing.');
             refresh();
+            return true;
         }
         attach.onclick = () => { picking = target; picker.click(); };
         picker.onchange = () => {
@@ -74,6 +75,7 @@ const attachmentScript = `
         });
         return {
             ready: () => files.length > 0,
+            add,
             clear() { files = []; render(); },
             update(session,enabled) {
                 if (target !== session) {

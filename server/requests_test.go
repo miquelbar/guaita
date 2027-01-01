@@ -160,3 +160,29 @@ func TestUnconfirmedReplyDoesNotBlockHistory(t *testing.T) {
 		t.Fatal("stale question resurfaced on disconnect")
 	}
 }
+
+func TestPermissionPriorityIsScopedAndClears(t *testing.T) {
+	s := New(Config{RequestSources: []string{request.Codex}})
+	s.requests.SetOnline(request.Codex, true)
+	c := &testConversation{done: make(chan struct{})}
+	defer c.Close()
+	s.chats = map[string]*linkedChat{"test": {source: request.Codex, thread: c, healthy: true}}
+	s.statusProvider = func() (herdr.AgentStatus, error) {
+		return herdr.AgentStatus{PaneID: "one", TerminalID: "t", NativeSession: herdr.NativeSession{Agent: "codex", Kind: "id", Value: "first"}, Panes: []herdr.PaneSummary{{PaneID: "one", TerminalID: "t"}}}, nil
+	}
+	s.requests.Open(request.Request{ID: "a", Source: request.Codex, Session: "first"}, nil)
+	s.requests.Open(request.Request{ID: "z", Source: request.Codex, Session: "first", Permission: true}, nil)
+	s.requests.Open(request.Request{ID: "y", Source: request.Codex, Session: "other", Permission: true}, nil)
+	snapshot, _ := s.requests.Watch()
+	if snapshot.Requests[2].ID != "a" {
+		t.Fatal("permission ranked below a question")
+	}
+	for i, want := range []string{"permission", "question", ""} {
+		st, _, _, _ := s.pollStatus()
+		chats, _ := s.sessionChats(st)
+		if len(chats) != 1 || chats[0].Permission != (i == 0) || st.Panes[0].Decision != want {
+			t.Fatal("stale or unrelated request", i)
+		}
+		s.requests.Resolve([]string{"z", "a", "y"}[i])
+	}
+}

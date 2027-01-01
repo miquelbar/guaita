@@ -445,7 +445,7 @@ func (c *acpChat) permission(m acpMessage) error {
 	}
 	c.accept(false)
 	c.pending[id] = string(m.ID)
-	c.store.Open(Request{ID: id, Source: c.source(), Session: c.SessionID, Questions: []Question{q}}, func(ctx context.Context, a Answers) error {
+	c.store.Open(Request{Permission: true, ID: id, Source: c.source(), Session: c.SessionID, Questions: []Question{q}}, func(ctx context.Context, a Answers) error {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if ctx.Err() != nil || c.phase != "live" || c.pending[id] == "" {

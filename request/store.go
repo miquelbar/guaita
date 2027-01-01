@@ -34,6 +34,7 @@ type Question struct {
 
 type Request struct {
 	inTranscript bool
+	Permission   bool       `json:"permission,omitempty"`
 	ID           string     `json:"id"`
 	Source       string     `json:"source"`
 	Session      string     `json:"session"`
@@ -259,6 +260,15 @@ func (s *Store) snapshotLocked() Snapshot {
 		}
 		snapshot.Requests = append(snapshot.Requests, r)
 	}
-	sort.Slice(snapshot.Requests, func(i, j int) bool { return snapshot.Requests[i].ID < snapshot.Requests[j].ID })
+	sort.Slice(snapshot.Requests, func(i, j int) bool {
+		a, b := snapshot.Requests[i], snapshot.Requests[j]
+		if (a.State == "pending") != (b.State == "pending") {
+			return a.State == "pending"
+		}
+		if a.Permission != b.Permission {
+			return a.Permission
+		}
+		return a.ID < b.ID
+	})
 	return snapshot
 }
