@@ -231,3 +231,28 @@ func TestPinnedAsyncQuestionNeedsIndependentReplies(t *testing.T) {
 		t.Fatal("plain text was interpreted as a structured response")
 	}
 }
+
+func TestHistoryRestartWithVisibleWebLinks(t *testing.T) {
+	const prompt = "Check it"
+	const answer = "Both files are ready.\n- [Report](https://example.org/report) checked.\n- [Notes](http://example.org/notes) saved.\nReview is still pending."
+	const screen = "› Check it\n• Both files are ready.\n  • Report (https://example.org/report) checked.\n  • Notes (http://example.org/notes) saved.\n  Review is still pending."
+	messages := []ActivityMessage{{Role: "user", Text: prompt}, {Role: "agent", Text: answer}}
+	if _, ok := historyBoundary(messages, screen); !ok {
+		t.Fatal("visible links prevented recovery")
+	}
+	for _, frame := range []string{
+		strings.Replace(screen, "/report", "/other", 1),
+		strings.Replace(screen, "Notes", "Results", 1),
+		strings.Replace(screen, " (https://example.org/report)", "", 1),
+		strings.Replace(screen, "still pending", "complete", 1),
+		strings.Replace(screen, prompt, "Other", 1),
+	} {
+		if _, ok := historyBoundary(messages, frame); ok {
+			t.Fatal("changed exchange accepted")
+		}
+	}
+	const literal = "[Report](https://example.org/report)"
+	if historyReply("```text\n"+literal+"\n```", "Report (https://example.org/report)") {
+		t.Fatal("rewrote a link inside code")
+	}
+}

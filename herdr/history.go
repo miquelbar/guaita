@@ -325,6 +325,7 @@ func tableContents(text string) string {
 
 var (
 	historyFence    = regexp.MustCompile(`^\x60{3,}[a-zA-Z0-9_+#.-]*$`)
+	historyWebLink  = regexp.MustCompile(`\[([^\]\n]+)\]\((https?://[^()\s]+)\)`)
 	historyFileLink = regexp.MustCompile(`\[([^\]\n]+)\]\([^():\s]+\)`)
 )
 
@@ -348,6 +349,9 @@ func terminalMarkdown(original string) string {
 			if strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ") {
 				line = "• " + line[2:]
 			}
+			// The terminal renders web links with a visible destination.
+			// Compare both the label and URL, preserving the original transcript.
+			line = historyWebLink.ReplaceAllString(line, "$1 ($2)")
 			line = historyFileLink.ReplaceAllString(line, "$1")
 		}
 		out.WriteString(line)
