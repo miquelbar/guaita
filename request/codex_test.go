@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -31,6 +32,12 @@ func TestCodexApprovalOnlyOffersExplicitSingleRequestChoices(t *testing.T) {
 }
 
 func TestCodexQuestionOnSecondInventoryPage(t *testing.T) {
+	for _, event := range []string{"serverRequest/resolved", "turn/completed"} {
+		t.Run(event, func(t *testing.T) { checkCompletion(t, event) })
+	}
+}
+
+func checkCompletion(t *testing.T, event string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
 	replies := make(chan string, 1)
@@ -63,7 +70,8 @@ func TestCodexQuestionOnSecondInventoryPage(t *testing.T) {
 				}
 			case "":
 				replies <- string(m.Result)
-				conn.WriteJSON(map[string]any{"method": "serverRequest/resolved", "params": map[string]any{"threadId": "thread-b", "requestId": 71}})
+				conn.WriteJSON(map[string]any{"id": 72, "method": "item/tool/requestUserInput", "params": map[string]any{"threadId": "thread-b", "turnId": "next", "itemId": "new", "questions": []any{map[string]string{"id": "size", "question": "Which size?"}}}})
+				conn.WriteJSON(map[string]any{"method": event, "params": map[string]any{"threadId": "thread-b", "requestId": 71, "turn": map[string]string{"id": "turn"}}})
 			}
 		}
 	}))
@@ -81,7 +89,7 @@ func TestCodexQuestionOnSecondInventoryPage(t *testing.T) {
 			}
 			submitted = true
 		}
-		if submitted && len(snapshot.Requests) == 0 {
+		if submitted && len(snapshot.Requests) == 1 && snapshot.Requests[0].turn == "next" {
 			select {
 			case answer := <-replies:
 				if answer != `{"answers":{"color":{"answers":["Blue"]}}}` {
@@ -98,4 +106,40 @@ func TestCodexQuestionOnSecondInventoryPage(t *testing.T) {
 			t.Fatal("question lifecycle incomplete")
 		}
 	}
+}
+
+func TestMissingResolutionAndLateReplay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := NewStore([]string{Codex}, nil)
+		store.SetOnline(Codex, true)
+		r := Request{Source: Codex, Session: "sample", turn: "first", ID: "one", Questions: []Question{{ID: "a", Custom: true}}}
+		replies := 0
+		send := func(context.Context, Answers) error { replies++; return nil }
+		store.Open(r, send)
+		answers := Answers{"a": {"example"}}
+		if err := store.Submit(t.Context(), r.ID, answers); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(14 * time.Second)
+		if !store.HasSession(Codex, r.Session) {
+			t.Fatal("released too early")
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		state, _ := store.Watch()
+		if store.HasSession(Codex, r.Session) || state.Requests[0].State != "unconfirmed" {
+			t.Fatal("lost confirmation blocked the session")
+		}
+		store.Resolve(r.ID)
+		store.Open(r, send)
+		if store.Submit(t.Context(), r.ID, answers) == nil || replies != 1 {
+			t.Fatal("replayed a resolved form")
+		}
+		r.ID = "two"
+		r.turn = "second"
+		store.Open(r, send)
+		if !store.HasSession(Codex, r.Session) {
+			t.Fatal("successor lost")
+		}
+	})
 }

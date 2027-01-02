@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -34,6 +35,7 @@ type Question struct {
 
 type Request struct {
 	inTranscript bool
+	turn         string
 	Permission   bool       `json:"permission,omitempty"`
 	ID           string     `json:"id"`
 	Source       string     `json:"source"`
@@ -60,6 +62,7 @@ type Snapshot struct {
 // Store projects native request events into a shared inbox and claims replies atomically.
 type Store struct {
 	delivery  deliveryLog
+	resolved  []string
 	logs      map[chatIdentity]*questionLog
 	mu        sync.Mutex
 	entries   map[string]*entry
@@ -133,6 +136,9 @@ func (s *Store) Open(r Request, respond Respond) {
 func (s *Store) openOwned(owner uint64, r Request, respond Respond) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if r.Source == Codex && r.turn != "" && slices.Contains(s.resolved, r.ID) {
+		return
+	}
 	r.State = "pending"
 	if old := s.entries[r.ID]; old != nil {
 		if old.owner == 0 || owner <= old.owner || old.request.Session != r.Session || old.request.Source != r.Source {
@@ -154,11 +160,26 @@ func (s *Store) Resolve(id string) {
 	s.resolveOwned(0, id)
 }
 
+// Disconnecting an idle link is not evidence that a pending form was answered.
+func (s *Store) dropOwned(owner uint64, id string) {
+	s.removeOwned(owner, id, false)
+}
+
 func (s *Store) resolveOwned(owner uint64, id string) {
+	s.removeOwned(owner, id, true)
+}
+
+func (s *Store) removeOwned(owner uint64, id string, resolved bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if current := s.entries[id]; current != nil && current.owner == owner {
-		s.archiveLocked(s.entries[id].request)
+		if current.request.Source == Codex && current.request.turn != "" && (resolved || current.request.State != "pending") {
+			s.resolved = append(s.resolved, id)
+			if len(s.resolved) > 1024 {
+				s.resolved = s.resolved[1:]
+			}
+		}
+		s.archiveLocked(current.request)
 		delete(s.entries, id)
 		s.signalLocked()
 	}
@@ -179,14 +200,22 @@ func (s *Store) Submit(ctx context.Context, id string, answers Answers) error {
 	s.signalLocked()
 	s.mu.Unlock()
 
-	if err := item.respond(ctx, answers); err != nil {
+	// Losing a resolution event must not keep the entire conversation blocked.
+	// A timeout never authorizes another answer, even after a late replay.
+	unconfirmed := func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.entries[id] == item {
+		if s.entries[id] == item && item.request.State == "submitting" {
 			item.request.State = "unconfirmed"
 			s.signalLocked()
 		}
+	}
+	if err := item.respond(ctx, answers); err != nil {
+		unconfirmed()
 		return err
+	}
+	if item.request.Source == Codex {
+		time.AfterFunc(15*time.Second, unconfirmed)
 	}
 	return nil
 }

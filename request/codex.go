@@ -15,6 +15,8 @@ import (
 
 const Codex = "Codex"
 
+type nativeRequest struct{ id, turn string }
+
 type rpcMessage struct {
 	ID     json.RawMessage `json:"id"`
 	Method string          `json:"method"`
@@ -103,17 +105,21 @@ func readCodex(ctx context.Context, endpoint *url.URL, token string, store *Stor
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	// Discovery also covers threads started by another client before we subscribed.
-	pending := make(map[int]string)
+	type discovery struct {
+		thread string
+		sent   time.Time
+	}
+	pending := make(map[int]discovery)
 	subscribed := make(map[string]bool)
 	type nativeKey struct{ thread, id string }
-	requests := make(map[nativeKey]string)
+	requests := make(map[nativeKey]nativeRequest)
 	var seq = 1
 	inventoryPending := false
 	cursors := make(map[string]bool)
 	ready := false
 	call := func(method string, params any, thread string) error {
 		seq++
-		pending[seq] = thread
+		pending[seq] = discovery{thread, time.Now()}
 		return c.write(map[string]any{"method": method, "id": seq, "params": params})
 	}
 	discover := func() error {
@@ -129,6 +135,13 @@ func readCodex(ctx context.Context, endpoint *url.URL, token string, store *Stor
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
+			// Pongs do not prove that the RPC loop is making progress.
+			cutoff := time.Now().Add(-15 * time.Second)
+			for _, rpc := range pending {
+				if rpc.sent.Before(cutoff) {
+					return ErrUnavailable
+				}
+			}
 			if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); err != nil {
 				return err
 			}
@@ -147,7 +160,8 @@ func readCodex(ctx context.Context, endpoint *url.URL, token string, store *Stor
 				if json.Unmarshal(msg.ID, &id) != nil {
 					continue
 				}
-				thread, exists := pending[id]
+				rpc, exists := pending[id]
+				thread := rpc.thread
 				if !exists {
 					continue
 				}
@@ -190,31 +204,35 @@ func readCodex(ctx context.Context, endpoint *url.URL, token string, store *Stor
 			case "item/tool/requestUserInput", "item/commandExecution/requestApproval":
 				if r, response := codexRequest(msg); response != nil {
 					key := nativeKey{r.Session, string(msg.ID)}
-					requests[key] = r.ID
+					requests[key] = nativeRequest{r.ID, r.turn}
 					id := msg.ID
 					store.Open(r, func(_ context.Context, answers Answers) error {
 						return c.write(map[string]any{"id": id, "result": response(answers)})
 					})
 				}
-			case "serverRequest/resolved", "thread/closed":
+			case "serverRequest/resolved", "thread/closed", "turn/completed":
 				var resolved struct {
+					Turn      struct{ ID string }
 					ThreadID  string
 					RequestID json.RawMessage
 				}
 				if json.Unmarshal(msg.Params, &resolved) != nil {
 					continue
 				}
-				if msg.Method == "thread/closed" {
-					delete(subscribed, resolved.ThreadID)
-					for key, id := range requests {
-						if key.thread == resolved.ThreadID {
-							store.Resolve(id)
+				if msg.Method != "serverRequest/resolved" {
+					closed := msg.Method == "thread/closed"
+					if closed {
+						delete(subscribed, resolved.ThreadID)
+					}
+					for key, req := range requests {
+						if key.thread == resolved.ThreadID && (closed || req.turn != "" && resolved.Turn.ID == req.turn) {
+							store.Resolve(req.id)
 							delete(requests, key)
 						}
 					}
 				} else {
 					key := nativeKey{resolved.ThreadID, string(resolved.RequestID)}
-					store.Resolve(requests[key])
+					store.Resolve(requests[key].id)
 					delete(requests, key)
 				}
 			}
@@ -288,7 +306,7 @@ func codexCommandApproval(msg rpcMessage) (Request, bool) {
 		}
 	}
 	id := ID(Codex, p.ThreadID, p.TurnID, p.ItemID, string(msg.ID))
-	return Request{Permission: true, ID: id, Source: Codex, Session: p.ThreadID, Questions: []Question{q}}, len(q.Options) > 0
+	return Request{turn: p.TurnID, Permission: true, ID: id, Source: Codex, Session: p.ThreadID, Questions: []Question{q}}, len(q.Options) > 0
 }
 
 func codexQuestion(msg rpcMessage) (Request, bool) {
@@ -311,7 +329,7 @@ func codexQuestion(msg rpcMessage) (Request, bool) {
 		json.Unmarshal(msg.Params, &params) != nil || params.ThreadID == "" || len(params.Questions) == 0 {
 		return Request{}, false
 	}
-	r := Request{ID: ID(Codex, params.ThreadID, params.TurnID, params.ItemID, string(msg.ID)), Source: Codex, Session: params.ThreadID}
+	r := Request{turn: params.TurnID, ID: ID(Codex, params.ThreadID, params.TurnID, params.ItemID, string(msg.ID)), Source: Codex, Session: params.ThreadID}
 	seen := make(map[string]bool, len(params.Questions))
 	for _, q := range params.Questions {
 		if q.ID == "" || q.Question == "" || seen[q.ID] {

@@ -62,7 +62,7 @@ type LocalThread struct {
 
 	active  map[string]bool
 	issued  map[string]bool
-	pending map[string]string
+	pending map[string]nativeRequest
 }
 
 func dialLocal(ctx context.Context, path, id string, store *Store) (*LocalThread, error) {
@@ -74,7 +74,7 @@ func dialLocal(ctx context.Context, path, id string, store *Store) (*LocalThread
 		return nil, ErrUnavailable
 	}
 	c.SetReadLimit(32 << 20)
-	t := &LocalThread{owner: localGeneration.Add(1), Info: ThreadInfo{ID: id}, store: store, rpc: &rpcConnection{conn: c}, responses: make(chan rpcMessage, 1), events: make(chan struct{}, 1), done: make(chan struct{}), issued: make(map[string]bool), pending: make(map[string]string)}
+	t := &LocalThread{owner: localGeneration.Add(1), Info: ThreadInfo{ID: id}, store: store, rpc: &rpcConnection{conn: c}, responses: make(chan rpcMessage, 1), events: make(chan struct{}, 1), done: make(chan struct{}), issued: make(map[string]bool), pending: make(map[string]nativeRequest)}
 	go t.read()
 	var init struct{ UserAgent string }
 	if t.call(ctx, "initialize", map[string]any{"clientInfo": map[string]string{"name": "guaita", "version": "1"}, "capabilities": map[string]bool{"experimentalApi": true}}, &init) != nil || t.rpc.write(map[string]string{"method": "initialized"}) != nil {
@@ -124,8 +124,8 @@ func (t *LocalThread) read() {
 	defer func() {
 		t.Close()
 		close(t.done)
-		for _, id := range t.pending {
-			t.store.resolveOwned(t.owner, id)
+		for _, req := range t.pending {
+			t.store.dropOwned(t.owner, req.id)
 		}
 		t.mu.Lock()
 		for id := range t.active {
@@ -149,6 +149,7 @@ func (t *LocalThread) read() {
 		var p struct {
 			ThreadID  string
 			RequestID json.RawMessage
+			Turn      struct{ ID string }
 		}
 		if json.Unmarshal(m.Params, &p) != nil || p.ThreadID == "" {
 			continue
@@ -165,17 +166,24 @@ func (t *LocalThread) read() {
 			if respond == nil || r.Session != t.Info.ID || t.store == nil {
 				continue
 			}
-			t.pending[string(m.ID)] = r.ID
+			t.pending[string(m.ID)] = nativeRequest{r.ID, r.turn}
 			t.store.openOwned(t.owner, r, func(_ context.Context, a Answers) error {
 				return t.rpc.write(map[string]any{"id": m.ID, "result": respond(a)})
 			})
 		case "serverRequest/resolved":
 			k := string(p.RequestID)
-			if id := t.pending[k]; id != "" {
+			if id := t.pending[k].id; id != "" {
 				t.store.resolveOwned(t.owner, id)
 				delete(t.pending, k)
 			}
-		case "item/completed", "turn/started", "turn/completed", "thread/status/changed":
+		case "turn/completed":
+			for k, req := range t.pending {
+				if req.turn != "" && req.turn == p.Turn.ID {
+					t.store.resolveOwned(t.owner, req.id)
+					delete(t.pending, k)
+				}
+			}
+		case "item/completed", "turn/started", "thread/status/changed":
 		default:
 			continue
 		}
