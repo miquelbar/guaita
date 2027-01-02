@@ -94,3 +94,16 @@ func (s *Store) markUnconfirmed(source, session, revision, nonce, text string) {
 		return
 	}
 }
+
+// ReserveTerminal records only a client attempt identifier, never terminal text.
+func (s *Store) ReserveTerminal(session, nonce string) error {
+	if len(nonce) != 32 {
+		return ErrInvalid
+	}
+	raw, err := hex.DecodeString(nonce)
+	if err != nil {
+		return ErrInvalid
+	}
+	key := hex.EncodeToString(raw)
+	return s.reserveDelivery("terminal", session, key, key, "")
+}

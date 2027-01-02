@@ -167,3 +167,23 @@ func TestCanceledMessageCannotDispatchAfterPoll(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAbandonedReadersDoNotStartNewInventories(t *testing.T) {
+	s := New(Config{})
+	calls := 0
+	s.statusProvider = func() (herdr.AgentStatus, error) { calls++; return herdr.AgentStatus{PaneID: "live"}, nil }
+	s.refreshMu.Lock()
+	done := make(chan struct{}, 100)
+	for range 100 {
+		ctx, cancel := context.WithCancel(t.Context())
+		go func() { s.dashboardStatusContext(ctx, "live"); done <- struct{}{} }()
+		cancel()
+	}
+	s.refreshMu.Unlock()
+	for range 100 {
+		<-done
+	}
+	if s.dashboardStatus("live").PaneID != "live" || calls != 1 {
+		t.Fatalf("expected one active refresh, got %d", calls)
+	}
+}

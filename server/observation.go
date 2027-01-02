@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -92,11 +93,19 @@ func (s *Server) cachedView(preferred string) (herdr.AgentStatus, bool) {
 }
 
 func (s *Server) dashboardStatus(preferred string) herdr.AgentStatus {
+	return s.dashboardStatusContext(context.Background(), preferred)
+}
+
+func (s *Server) dashboardStatusContext(ctx context.Context, preferred string) herdr.AgentStatus {
 	if status, ok := s.cachedView(preferred); ok {
 		return status
 	}
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
+	// A retired socket or cancelled fallback must not start another slow inventory.
+	if ctx.Err() != nil {
+		return herdr.AgentStatus{}
+	}
 	if status, ok := s.cachedView(preferred); ok {
 		return status
 	}
@@ -108,7 +117,7 @@ func (s *Server) dashboardStatus(preferred string) herdr.AgentStatus {
 	if view, ok := s.cachedView(preferred); ok {
 		return view
 	}
-	if preferred != "" && status.PaneID != preferred && err == nil {
+	if preferred != "" && status.PaneID != preferred && err == nil && ctx.Err() == nil {
 		status, _, _, _ = s.refresh(preferred)
 	}
 	return status
@@ -135,7 +144,7 @@ func (s *Server) withPrompt(status herdr.AgentStatus) herdr.AgentStatus {
 // another pane's prompt to switch the conversation under a reader.
 func (s *Server) dashboardFor(r *http.Request) (herdr.AgentStatus, string) {
 	preferred := s.preferredPane(r)
-	st := s.dashboardStatus(preferred)
+	st := s.dashboardStatusContext(r.Context(), preferred)
 	if preferred == "" && st.PaneID != "" && len(st.Panes) > 0 {
 		key := s.viewKey(r)
 		s.mu.Lock()

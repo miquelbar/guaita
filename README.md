@@ -71,6 +71,8 @@ Or with your own trusted certificate (e.g., generated via `mkcert`):
 * **On your Mac (Admin Dashboard):** Open the admin link printed at startup. The dashboard is at `https://localhost:8085/admin` (or `http://localhost:8085/admin` with `-tls=false`).
 * **On your iPhone (Mobile Gate):** Scan the QR code shown in the terminal or on the Admin web page. The one-time pairing token is immediately exchanged for a single-device `HttpOnly` session cookie and stripped from the URL.
 
+When the mobile page returns to the foreground or the device comes back online, Guaita reconnects and requests a fresh snapshot. Replies from retired connections cannot replace the current view.
+
 The paired device can reconnect after Guaita restarts using the same configuration file and address. The original session deadline still applies. Regenerating the pairing token revokes the existing pairing across restarts.
 
 ## Managed sessions
@@ -111,7 +113,11 @@ Open **Session settings** in the toolbar. Tools prepare drafts for you to review
 
 Open **Sessions** to start an installed agent such as OpenCode, Vibe, Codex, Claude Code, or Hermes, or close an existing Herdr pane. New sessions use the selected workspace and working directory when available. In Chat, press **Enter** to add a line and **Send** or **Ctrl/Cmd + Enter** to submit the draft. Multiline sending works with Herdr agents and recognized tmux agents that enable bracketed paste.
 
-A verified history link appears beside its terminal in the same row. Tap the chat icon to open the linked conversation. Drafts stay in memory while this page is open and follow the same provider and conversation across link changes. After an uncertain provider send, check history before retrying. Guaita keeps a local fingerprint of the message scoped to the provider, conversation and revision to block a duplicate while allowing different text.
+When session storage is available, the tab can restore up to 12 recent text drafts for one hour after the last save. Recovery requires the same terminal session or linked conversation. Files and answers in question forms are excluded. Avoid entering secrets. Clear site data to remove stored drafts. Restoring a draft never submits it. If delivery is uncertain, check history before choosing **Retry**.
+
+The web composer assigns a unique ID to each terminal text submission. With profile storage, Guaita remembers the last 4,096 delivery reservations across restarts, shared with linked conversations. Replaying a reserved ID cannot write again. An explicit retry creates a new attempt and can duplicate an earlier message. Older clients without an ID lack this protection.
+
+A verified history link appears beside its terminal in the same row. Tap the chat icon to open the linked conversation. Linked drafts follow the same provider and conversation across link changes. After an uncertain provider send, check history before retrying. Guaita keeps a local fingerprint of the message scoped to the provider, conversation and revision to block a duplicate while allowing different text.
 
 Choose **Permissions** under **Sessions** before starting an agent. The choice applies to that launch and resets to **Agent default** for the next one. Use **Session settings** in the toolbar for an open session. Finish any pending prompt first. Guaita uses the native controls and does not change global configuration or answer future prompts on your behalf. Account policies and installed versions can limit available modes.
 

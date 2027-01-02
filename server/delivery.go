@@ -77,10 +77,10 @@ func (s *Server) withTarget(ctx context.Context, id string, write func(herdr.Age
 }
 
 func (s *Server) sendConversationMessage(ctx context.Context, id, session, revision, message string) error {
-	return s.deliverMessage(ctx, id, session, revision, message, false)
+	return s.deliverMessage(ctx, id, session, revision, message, "", false)
 }
 
-func (s *Server) deliverMessage(ctx context.Context, id, session, revision, message string, files bool) error {
+func (s *Server) deliverMessage(ctx context.Context, id, session, revision, message, nonce string, files bool) error {
 	err := s.withTarget(ctx, id, func(st herdr.AgentStatus, _ observedPrompt) error {
 		if st.Waiting || herdr.ActivitySessionID(st) != session || !s.acceptsTerminalRevision(st, revision) {
 			return herdr.ErrAgentBlocked
@@ -97,6 +97,14 @@ func (s *Server) deliverMessage(ctx context.Context, id, session, revision, mess
 			}
 			if s.isNativeRequest(st.NativeSession) {
 				return herdr.ErrAgentBlocked
+			}
+			if nonce != "" {
+				if err := s.deliveries.ReserveTerminal(session, nonce); err != nil {
+					return herdr.ErrSubmissionUnconfirmed
+				}
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 			}
 			if p.Backend == "core" {
 				return s.cfg.Core.InputContext(ctx, st, message, false)

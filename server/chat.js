@@ -9,10 +9,11 @@ function mountChat(choose,reportOperation){
     const el=id=>root.getElementById(id)||document.getElementById(id);
     const available=el('available'),model=el('model'),draft=el('draft'),timeline=el('timeline');
     let choices=[],current=null,abort=null,page=null,version='',prior=[],online=false,waiting=false,managing=false;
-    // Only the in-memory composer follows a relink. Network requests still
-    // use the current grant and never derive a destination from draft text.
+    // Drafts follow the same provider and conversation across relinks.
+    // Only the current grant can authorize a network request.
     const scope=c=>c?.source&&c.info.id?JSON.stringify([c.source,c.info.id]):c?.key;
-    const sending=new Set();
+    const sending=new Set(), uncertain=new Map();
+    const storageKey=c=>c?.source&&c.info.id?'chat:'+scope(c):'';
     const isBusy=()=>managing||sending.has(scope(current));
     let questionOnly=false,extraQuestions=[],liveRequests=[];
     let forms=[];
@@ -66,6 +67,11 @@ function mountChat(choose,reportOperation){
         const connected=online&&!!page&&features.includes('send')&&(!page.turn||features.includes('steer'));
         draft.disabled=!current||busy;
         el('send').disabled=!connected||busy||waiting||!draft.value.trim();
+        const label=uncertain.get(scope(current))===draft.value?'Retry':'Send';
+        el('send').title=label;
+        el('send').setAttribute('aria-label',label);
+        el('send').querySelector?.('svg')?.toggleAttribute('hidden',label==='Retry');
+        el('send').querySelector?.('span')?.toggleAttribute('hidden',label!=='Retry');
         model.disabled=model.options.length<2||busy;
         el('modelName').textContent=model.value||current?.info.model||'Default';
         model.title=(page?.turn?'Next turn':'Chat model')+' · '+el('modelName').textContent;
@@ -106,6 +112,16 @@ function mountChat(choose,reportOperation){
         el('empty').hidden=!!current;
 
         el('state').textContent='';
+        if(current&&!drafts.has(scope(current))){
+            const saved=tabDraft(storageKey(current));
+            if(saved){
+                drafts.set(scope(current),saved.text);
+                if(saved.review){
+                    uncertain.set(scope(current),saved.text);
+                    reports.set(scope(current),'Delivery unconfirmed. Check history before retrying.');
+                }
+            }
+        }
         el('receipt').textContent=reports.get(scope(current))||'';
         draft.placeholder='Message';
         draft.value=drafts.get(scope(current))||'';
@@ -266,12 +282,19 @@ function mountChat(choose,reportOperation){
         }catch{if(!signal.aborted)el('receipt').textContent='Earlier history unavailable.'}
         finally{button.disabled=false}
     };
-    draft.oninput=()=>{drafts.set(scope(current),draft.value);buttons()};
+    draft.oninput=()=>{
+        drafts.set(scope(current),draft.value);
+        tabDraft(storageKey(current),{text:draft.value,review:uncertain.get(scope(current))===draft.value});
+        buttons();
+    };
     draft.onkeydown=e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();draft.form.requestSubmit()}};
     draft.form.onsubmit=async e=>{
         e.preventDefault();if(el('send').disabled)return;
         const chat=current,key=scope(chat);
         let result='Delivery unconfirmed. Check history before retrying.';
+        if(uncertain.get(key)===draft.value&&e.submitter!==el('send'))return;
+        uncertain.set(key,draft.value);
+        tabDraft(storageKey(chat),{text:draft.value,review:true});
         sending.add(key);
         try{
             buttons();
@@ -281,7 +304,7 @@ function mountChat(choose,reportOperation){
             if(res.ok){
                 const ack=await res.json();
                 result=ack.receipt?'Provider accepted · '+ack.receipt.slice(-8):'Submitted · awaiting confirmation in history';
-                drafts.delete(key);if(scope(current)===key){draft.value=''}
+                uncertain.delete(key);tabDraft(storageKey(chat),null);drafts.delete(key);if(scope(current)===key){draft.value=''}
             }else if(res.status===409)result='Conversation changed. Check the latest messages before sending.';
         }catch{}finally{
             sending.delete(key);

@@ -28,7 +28,7 @@ type attachmentOffer struct {
 var safeExtension = regexp.MustCompile("^[a-z0-9]{1,12}$")
 
 func (s *Server) offerAttachments(ctx context.Context, offer attachmentOffer, prompt string) int {
-	err := s.deliverMessage(ctx, offer.Pane, offer.Session, "", prompt, true)
+	err := s.deliverMessage(ctx, offer.Pane, offer.Session, "", prompt, "", true)
 	switch {
 	case err == nil:
 		return 200

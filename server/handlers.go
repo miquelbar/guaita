@@ -200,6 +200,7 @@ type Server struct {
 	prompts               map[string]observedPrompt
 	telegramActionMu      sync.RWMutex
 	requests              *request.Store
+	deliveries            *request.Store
 	nextAttach            map[[2]string]time.Time
 	attached              map[[2]string]bool
 	linking               map[[2]string]bool
@@ -245,10 +246,13 @@ func New(cfg Config) *Server {
 	}
 	if len(cfg.RequestSources) > 0 || len(cfg.ChatProviders) > 0 {
 		s.requests = request.NewStore(cfg.RequestSources, s.updateRequestNotifications)
-		if cfg.SessionStore != nil {
-			if err := s.requests.RestoreDeliveries(cfg.SessionStore); err != nil {
-				log.Print("Send history unavailable. Linked chat sending is disabled.")
-			}
+		s.deliveries = s.requests
+	} else {
+		s.deliveries = request.NewStore(nil, nil)
+	}
+	if cfg.SessionStore != nil {
+		if err := s.deliveries.RestoreDeliveries(cfg.SessionStore); err != nil {
+			log.Print("Send history unavailable. Sends requiring a reservation are disabled.")
 		}
 	}
 	session, err := cfg.SessionStore.LoadSession()
@@ -1412,9 +1416,11 @@ func (s *Server) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	// Start reader pump to consume client control frames (ping/pong/close)
-	stopReader := make(chan struct{})
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	r = r.WithContext(ctx)
 	go func() {
-		defer close(stopReader)
+		defer cancel()
 		for {
 			if _, _, err := conn.NextReader(); err != nil {
 				return
@@ -1425,6 +1431,9 @@ func (s *Server) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	var lastPairingURL string
 	writeStatus := func() error {
 		status, preferred := s.dashboardFor(r)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		payload := s.sessionSnapshot(status, preferred)
 		if isLocal {
 			payload.Clients = s.hub.ListClients()
@@ -1464,7 +1473,7 @@ func (s *Server) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	for {
 		select {
-		case <-stopReader:
+		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			if err := writeStatus(); err != nil {
@@ -1637,7 +1646,7 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 		var err error
 		switch {
 		case composer:
-			err = s.sendConversationMessage(r.Context(), paneID, r.PostForm.Get("session_id"), r.PostForm.Get("terminal_revision"), clean)
+			err = s.deliverMessage(r.Context(), paneID, r.PostForm.Get("session_id"), r.PostForm.Get("terminal_revision"), clean, r.PostForm.Get("nonce"), false)
 		default:
 			err = s.sendCoordinatedAction(r.Context(), paneID, clean)
 		}

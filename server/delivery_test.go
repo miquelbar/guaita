@@ -3,11 +3,16 @@ package server
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"guaita/config"
 	"guaita/herdr"
 	"guaita/notify"
 )
@@ -136,5 +141,42 @@ func TestRestartRejectsOldControlsAndReusedDestination(t *testing.T) {
 	state.Waiting = false
 	if err := restarted.sendConversationMessage(t.Context(), "one", herdr.ActivitySessionID(original), "", "draft"); !errors.Is(err, herdr.ErrAgentBlocked) {
 		t.Fatal(err)
+	}
+}
+
+func TestTerminalAttemptSurvivesProcessRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "example.json")
+	state := herdr.AgentStatus{PaneID: "one", TerminalID: "sample", Panes: []herdr.PaneSummary{{PaneID: "one", Backend: "herdr"}}}
+	calls := 0
+	const nonce = "0123456789abcdef0123456789abcdef"
+	for round := range 3 {
+		profile, err := config.OpenProfileStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := Config{SessionStore: profile}
+		if round == 1 {
+			cfg.RequestSources = []string{"sample"}
+		}
+		s := New(cfg)
+		s.statusProvider = func() (herdr.AgentStatus, error) { return state, nil }
+		s.messageSender = func(context.Context, herdr.AgentStatus, string) error { calls++; return herdr.ErrSubmissionUnconfirmed }
+		form := url.Values{"action": {"sample"}, "message": {"1"}, "pane_id": {"one"}, "session_id": {herdr.ActivitySessionID(state)}, "nonce": {nonce}}
+		for range 20 {
+			r := httptest.NewRequest(http.MethodPost, "/action", strings.NewReader(form.Encode()))
+			r.RemoteAddr = "127.0.0.1:12345"
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			w := httptest.NewRecorder()
+			s.HandleAction(w, r)
+			if w.Code != http.StatusGatewayTimeout {
+				t.Fatalf("expected unconfirmed response, got %d", w.Code)
+			}
+		}
+		if calls != 1 {
+			t.Fatalf("round %d: %d writes", round, calls)
+		}
+		if err := profile.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

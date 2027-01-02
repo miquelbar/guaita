@@ -263,7 +263,7 @@ func TestLinkedSendAndReconnectAreScopedToActiveChat(t *testing.T) {
 	if err != nil {
 		t.Skip("node unavailable")
 	}
-	script := chatJS + `
+	script := draftScript + chatJS + `
 const assert=require("node:assert/strict");
 const pending=[],elements=new Map();
 const fetch=(url,options)=>new Promise(resolve=>pending.push({url,resolve}));
@@ -343,12 +343,12 @@ func TestHistoryComposerKeepsDraftOnConflict(t *testing.T) {
 	}
 	start := strings.Index(workspaceScript, "const inFlight = new Map();")
 	end := strings.Index(workspaceScript[start:], "clearButton.addEventListener(")
-	script := workspaceScript[start:start+end] + `
+	script := draftScript + workspaceScript[start:start+end] + `
 const assert=require('node:assert/strict');
 const crypto=require('node:crypto').webcrypto;
-const active='pane',draftKey='draft',sessionID='live';
+const active='pane',draftKey='["pane","live",""]',sessionID='live';
 let terminalRevision='revision',transcriptID='history',deferred=null,delivery=null;
-const drafts=new Map([[draftKey,{text:'Example',questionID:''}]]),attachments={ready:()=>false};
+const draftsToReview=new Map(),drafts=new Map([[draftKey,{text:'Example',questionID:''}]]),attachments={ready:()=>false};
 const dictation={active:()=>false},draftContextChanged=()=>false,needsReview=()=>false;
 const activeQuestion='',connected=true,pendingSelection=null,changingSessions=false,confirmsSubmission=false;
 let terminal=false;
@@ -413,7 +413,7 @@ func TestComposerRecoversFromStalledSendWithoutAutomaticReplay(t *testing.T) {
 		start := strings.Index(workspaceScript, from)
 		return workspaceScript[start : start+strings.Index(workspaceScript[start:], to)]
 	}
-	script := `
+	script := draftScript + `
 let submit;
 const form={addEventListener:(_,fn)=>submit=fn};
 ` + part("function needsReview(", "function confirmReviewedDraft(") +
@@ -421,7 +421,7 @@ const form={addEventListener:(_,fn)=>submit=fn};
 		part("const inFlight = new Map();", "clearButton.addEventListener(") +
 		part("form.addEventListener('submit', event => {\n            event.preventDefault();\n            if (deferred)", "input.addEventListener('keydown',") + `
 const assert=require('node:assert/strict');
-let active='pane',draftKey='draft',sessionID='live',fileSession='',transcriptID='history';
+let active='pane',draftKey='["pane","live",""]',sessionID='live',fileSession='',transcriptID='history';
 const drafts=new Map([[draftKey,{text:'Example',questionID:''}]]),draftsToReview=new Map();
 const input={value:'Example'},sendButton={},clearButton={},restoreButton={},settingsButton={};
 const list={querySelectorAll:()=>[]},launchModel={},launchMode={},agent={},createButton={},herdrAvailable=false;
@@ -436,6 +436,7 @@ const AbortSignal={timeout(ms){assert.equal(ms,20000);return globalThis.AbortSig
 let release;
 const fetch=async (url,{signal,body})=>{
  calls++;
+ assert.match(body.get('nonce'),/^[0-9a-f]{32}$/);
  if(calls===4)return new Promise(resolve=>release=()=>resolve({status:200,ok:true}));
  if(calls===5)assert.equal(body.get('pane_id'),'second');
  if(calls===1)return new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(signal.reason)));
@@ -480,7 +481,7 @@ const guard=setTimeout(()=>process.exit(1),2000);
  updateSendButton();
  const pending=click();
  assert.equal(input.readOnly,true);
- active='second'; draftKey='second-draft';
+ active='second'; draftKey='["second","live",""]';
  drafts.set(draftKey,{text:'Second',questionID:''});
  input.value='Second';
  updateSendButton();
@@ -488,7 +489,7 @@ const guard=setTimeout(()=>process.exit(1),2000);
  assert.equal(input.readOnly,false);
  await click();
  assert.equal(drafts.has(draftKey),false);
- active='pane';draftKey='draft';
+ active='pane';draftKey='["pane","live",""]';
  updateSendButton();
  assert.equal(sendButton.disabled,true);
  assert.equal(drafts.get(draftKey).text,'Example');

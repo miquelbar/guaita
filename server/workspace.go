@@ -945,7 +945,26 @@ const workspaceCSS = `
         }
 `
 
-const workspaceScript = attachmentScript + `
+const draftScript = `// Only text tied to an identified conversation can survive a reload.
+// Keep a bounded, per-tab history. Storage may be disabled or full.
+function tabDraft(key, value) {
+    if (!key) return;
+    try {
+        const name = 'guaita.drafts.v1';
+        const now = Date.now();
+        const rows = JSON.parse(sessionStorage.getItem(name) || '[]').filter(row =>
+            typeof row.text === 'string' && row.expires > now);
+        const saved = rows.find(row => row.key === key);
+        const next = rows.filter(row => row.key !== key);
+        if (value?.text) next.unshift({key, ...value, expires:now+3600000});
+        if (value !== undefined || !saved) sessionStorage.setItem(name,JSON.stringify(next.slice(0,12)));
+        return saved;
+    } catch {}
+}
+
+`
+
+const workspaceScript = attachmentScript + draftScript + `
     /* session-chat.js */
     // One selection per browser document, shared by polling and WebSocket.
     const workspaceView = typeof window === 'undefined' ? '' :
@@ -2611,6 +2630,7 @@ const workspaceScript = attachmentScript + `
                 drafts.delete(draftKey);
                 showDraft();
             }
+            saveDraft(draftKey);
             if (!draft || draft === review.draft) report('Accepted by Codex');
         }
 
@@ -2968,7 +2988,7 @@ const workspaceScript = attachmentScript + `
                     }
                 } else {
                     for (const map of [drafts, draftsToReview]) {
-                        for (const key of map.keys()) if (JSON.parse(key)[0] === params.pane_id) map.delete(key);
+                        for (const key of map.keys()) if (JSON.parse(key)[0] === params.pane_id) { map.delete(key); tabDraft('pane:'+key,null); }
                     }
                     if (sourcePane === params.pane_id) sourcePane = '';
                     reportOperation('Session closed');
@@ -3049,6 +3069,27 @@ const workspaceScript = attachmentScript + `
         window.addEventListener('pagehide', cancelDeferred);
 
         const inFlight = new Map();
+
+        function saveDraft(key, sendingAt) {
+            if (!key) return;
+            const [pane, session, reply] = JSON.parse(key);
+            if (!pane || !session || reply) return;
+            const review = draftsToReview.get(key);
+            const draft = drafts.get(key) || review?.draft;
+            const at = sendingAt || (draft && draft.text === review?.draft.text ? review.at : null);
+            tabDraft('pane:'+key, {text:draft?.text, review:at?.getTime(), pending:!sendingAt && !drafts.has(key) && review?.pending});
+        }
+
+        function restoreDraft(key) {
+            const [pane, session, reply] = JSON.parse(key);
+            if (!pane || !session || reply || drafts.has(key) || draftsToReview.has(key)) return;
+            const saved = tabDraft('pane:'+key);
+            if (!saved) return;
+            const draft = {text:saved.text, questionID:''};
+            if (saved.review) draftsToReview.set(key,{draft,at:new Date(saved.review),pending:saved.pending});
+            if (!saved.pending) drafts.set(key,draft);
+        }
+
         let captureMissing = false;
 
         function cancelDeferred() {
@@ -3160,8 +3201,10 @@ const workspaceScript = attachmentScript + `
                     if (onSuccess) onSuccess();
                     return;
                 }
+                if (composer && !questionID) saveDraft(sentKey,at);
+                const nonce = composer && !questionID ? Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('') : '';
+                if (nonce) params.set('nonce', nonce);
                 if (direct) {
-                    const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
                     let response;
                     try {
                         response = await fetch('/api/chats/'+direct.key, {
@@ -3232,6 +3275,7 @@ const workspaceScript = attachmentScript + `
                 if (active === target && pendingSelection === null) report(error.message || 'Could not send.', true);
             } finally {
                 inFlight.delete(target);
+                if (composer) saveDraft(sentKey);
                 if (composer && active === target) showDraft();
                 const next = job.queuedChoice;
                 updateSendButton();
@@ -3244,7 +3288,9 @@ const workspaceScript = attachmentScript + `
         clearButton.addEventListener('click', () => {
             cancelDeferred();
             if (!activeQuestion) attachments.clear();
+            if (needsReview(drafts.get(draftKey))) draftsToReview.delete(draftKey);
             drafts.delete(draftKey);
+            saveDraft(draftKey);
             showDraft();
             report('');
             updateSendButton();
@@ -3274,6 +3320,7 @@ const workspaceScript = attachmentScript + `
                 drafts.delete(draftKey);
                 if (status.textContent === staleDraft) report('');
             }
+            saveDraft(draftKey);
             updateSendButton();
         });
         form.addEventListener('submit', event => {
@@ -3323,6 +3370,7 @@ const workspaceScript = attachmentScript + `
                 const key = composerKey(next, sessionID, replyTarget());
                 if (key !== draftKey) {
                     draftKey = key;
+                    restoreDraft(key);
                     showDraft();
                 }
                 terminalRevision = data.terminal_revision || '';

@@ -454,7 +454,7 @@ const mobileTemplate = `<!DOCTYPE html>
     const userInputEl = document.getElementById('userInput');
     const btnJumpTermMobile = document.getElementById('btnJumpTermMobile');
     const btnJumpRawMobile = document.getElementById('btnJumpRawMobile');
-    let wasWaiting = false;
+    const alertedPrompts = new Set();
 
     const chatTracker = createScrollTracker(chatContainer, btnJumpTermMobile, true);
     const rawTracker = createScrollTracker(rawTerminal, btnJumpRawMobile);
@@ -652,8 +652,13 @@ const mobileTemplate = `<!DOCTYPE html>
     function renderSnapshot(data, usingFallback) {
         workspace.update(data);
         terminal.receive(data.pane_id, data.output, data.attachment_session, data.activity);
-        const newPrompt = data.waiting && !wasWaiting;
-        wasWaiting = Boolean(data.waiting);
+        const id = data.interaction?.id || data.question_id || data.native_request_ids?.join(',');
+        const key = JSON.stringify([data.pane_id, data.attachment_session, id || data.prompt_text]);
+        const newPrompt = data.waiting && (!data.interaction?.state || data.interaction.state === 'pending') && !alertedPrompts.has(key);
+        if (newPrompt) {
+            alertedPrompts.add(key);
+            if (alertedPrompts.size > 128) alertedPrompts.delete(alertedPrompts.values().next().value);
+        }
         updateMobileStateUI(data, usingFallback);
         activity.updateQuestion(data);
         chatTracker.update(() => activity.receive(data));
@@ -664,10 +669,13 @@ const mobileTemplate = `<!DOCTYPE html>
     let snapshotTimer;
     let lastFrame = 0;
     let lastSnapshot = 0;
-    let polling = false;
+    let polling = null;
+    let generation = 0;
     let sessionExpired = false;
     const snapshotInterval = 2000;
     const staleAfter = 4500;
+    // Allow two six-second inventory reads when a concurrent write invalidates the first.
+    const transportDeadline = 15000;
 
     function markReconnecting() {
         setSessionState(connStatus, 'Reconnecting…', 'var(--text-dim)');
@@ -676,14 +684,13 @@ const mobileTemplate = `<!DOCTYPE html>
     }
 
     async function refreshSnapshot() {
-        if (sessionExpired || polling || Date.now() - lastFrame < staleAfter) return;
-        const frameAtStart = lastFrame;
-        polling = true;
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), staleAfter);
+        if (sessionExpired || navigator.onLine === false || polling || (lastFrame && Date.now() - lastFrame < staleAfter)) return;
+        const frameAtStart = generation;
+        const controller = polling = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), transportDeadline);
         try {
             const response = await fetch(viewURL('/api/status'), { signal: controller.signal, cache: 'no-store' });
-            if (lastFrame !== frameAtStart) return;
+            if (generation !== frameAtStart || controller.signal.aborted) return;
             if (response.status === 401) {
                 sessionExpired = true;
                 clearTimeout(reconnectTimer);
@@ -696,19 +703,19 @@ const mobileTemplate = `<!DOCTYPE html>
             }
             if (!response.ok) throw new Error('Status refresh failed');
             const data = await response.json();
-            if (lastFrame !== frameAtStart) return;
+            if (generation !== frameAtStart || controller.signal.aborted) return;
             renderSnapshot(data, true);
             lastSnapshot = Date.now();
         } catch {
-            if (Date.now() - Math.max(lastFrame, lastSnapshot) >= staleAfter) markReconnecting();
+            if (generation === frameAtStart && Date.now() - Math.max(lastFrame, lastSnapshot) >= staleAfter) markReconnecting();
         } finally {
             clearTimeout(timeout);
-            polling = false;
+            if (polling === controller) polling = null;
         }
     }
 
     function scheduleReconnect() {
-        if (sessionExpired || reconnectTimer) return;
+        if (sessionExpired || navigator.onLine === false || reconnectTimer) return;
         reconnectTimer = setTimeout(() => {
             reconnectTimer = null;
             connect();
@@ -717,39 +724,69 @@ const mobileTemplate = `<!DOCTYPE html>
     }
 
     function connect() {
-        if (sessionExpired || (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN))) {
+        if (sessionExpired || navigator.onLine === false || (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN))) {
             return;
         }
         const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
         const socket = new WebSocket(` + "`" + `${protocol}//${location.host}${viewURL('/ws')}` + "`" + `);
         ws = socket;
-        let deadline = setTimeout(() => socket.close(), staleAfter);
-        socket.onmessage = event => {
-            try {
-                renderSnapshot(JSON.parse(event.data), false);
-                lastFrame = Date.now();
-                reconnectInterval = 1000;
-                clearTimeout(deadline);
-                deadline = setTimeout(() => socket.close(), staleAfter);
-            } catch (error) {
-                console.error('Could not render session status:', error);
-            }
-        };
-        socket.onclose = () => {
+        function retire() {
             clearTimeout(deadline);
-            if (sessionExpired) return;
+            if (sessionExpired || socket !== ws) return;
+            ws = null;
+            socket.close();
             if (!lastSnapshot || Date.now() - lastSnapshot >= staleAfter) markReconnecting();
             lastFrame = 0;
             refreshSnapshot();
             scheduleReconnect();
+        }
+        let deadline = setTimeout(retire, transportDeadline);
+        socket.onmessage = event => {
+            if (sessionExpired || socket !== ws) return;
+            try {
+                renderSnapshot(JSON.parse(event.data), false);
+                generation++;
+                polling?.abort();
+                polling = null;
+                lastFrame = Date.now();
+                reconnectInterval = 1000;
+                clearTimeout(deadline);
+                deadline = setTimeout(retire, transportDeadline);
+            } catch (error) {
+                console.error('Could not render session status:', error);
+            }
         };
+        socket.onclose = retire;
     }
 
+    function resumeTransport() {
+        if (sessionExpired) return;
+        generation++;
+        polling?.abort();
+        polling = null;
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+        const previous = ws;
+        ws = null;
+        previous?.close();
+        lastFrame = lastSnapshot = 0;
+        reconnectInterval = 1000;
+        markReconnecting();
+        connect();
+        refreshSnapshot();
+    }
+    window.addEventListener('online', resumeTransport);
+    window.addEventListener('offline', resumeTransport);
+    window.addEventListener('pageshow', event => { if (event.persisted) resumeTransport(); });
+    // Bandwidth estimates fluctuate even on a healthy socket.
+    let networkType = navigator.connection?.type;
+    navigator.connection?.addEventListener?.('change', () => {
+        if (networkType === navigator.connection.type && lastFrame && Date.now() - lastFrame < staleAfter) return;
+        networkType = navigator.connection.type;
+        resumeTransport();
+    });
     document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') {
-            refreshSnapshot();
-            connect();
-        }
+        if (document.visibilityState === 'visible') resumeTransport();
     });
 
     document.addEventListener('click', (e) => {
