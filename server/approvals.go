@@ -1,14 +1,12 @@
 package server
 
 import (
-	"context"
-	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"guaita/herdr"
-	"guaita/notify"
 	"guaita/request"
 )
 
@@ -55,22 +53,11 @@ func snapshotInteraction(status herdr.AgentStatus) *interactionSnapshot {
 	return &interactionSnapshot{ID: status.PromptID, Input: input, State: state}
 }
 
-func (s *Server) pollStatus() (herdr.AgentStatus, []herdr.AgentStatus, string, error) {
-	return s.pollPane("")
-}
-
-func (s *Server) pollPane(preferred string) (herdr.AgentStatus, []herdr.AgentStatus, string, error) {
-	s.promptMu.Lock()
-	defer s.promptMu.Unlock()
-	return s.pollStatusLocked(preferred)
-}
-
-func (s *Server) pollStatusLocked(preferred string) (herdr.AgentStatus, []herdr.AgentStatus, string, error) {
-	s.dashboard = dashboardObservation{}
-	status, waiting, preferred, err := s.readStatus(preferred)
-	if err != nil {
-		return status, waiting, preferred, err
-	}
+// publishLocked reconciles a complete observation. Partial destination
+// reads must never retire prompts or notifications on other terminals.
+func (s *Server) publishLocked(status herdr.AgentStatus, waiting []herdr.AgentStatus) (herdr.AgentStatus, []herdr.AgentStatus) {
+	status.Panes = slices.Clone(status.Panes)
+	waiting = slices.Clone(waiting)
 	now := time.Now()
 	completion := make(map[string]uint64, len(status.Panes))
 	next := make(map[string]observedPrompt, len(waiting))
@@ -148,22 +135,7 @@ func (s *Server) pollStatusLocked(preferred string) (herdr.AgentStatus, []herdr.
 		if old := next[pane.PaneID]; old.unavailable && !pane.NativeRequest {
 			continue
 		}
-		fingerprint := promptFingerprint{
-			session: pane.NativeSession, terminal: pane.TerminalID, completion: completion[pane.PaneID],
-			stateChange: pane.StateSeq, content: promptContent(pane), input: pane.Interaction(),
-		}
-		prompt := s.prompts[pane.PaneID]
-		// The first blocked observation can populate a previously unknown
-		// sequence. Revalidate all other fields and dispatch with the new version.
-		if prompt.id != "" && !prompt.unavailable && prompt.outcome == "" &&
-			prompt.fingerprint.stateChange == 0 && pane.StateSeq == 1 && pane.TerminalID != "" &&
-			(prompt.status.AgentState == "" || prompt.status.AgentState == "unknown") &&
-			pane.AgentState == "blocked" && herdr.IsCodexQuestion(pane.PromptType) {
-			prompt.fingerprint.stateChange = pane.StateSeq
-		}
-		if prompt.fingerprint != fingerprint || prompt.id == "" {
-			prompt = observedPrompt{id: generateRandomHex(16), fingerprint: fingerprint}
-		}
+		prompt := s.prompts[pane.PaneID].observe(pane, completion[pane.PaneID])
 		pane.PromptID = prompt.id
 		pane.PromptOutcome = prompt.outcome
 		waiting[i] = pane
@@ -176,7 +148,7 @@ func (s *Server) pollStatusLocked(preferred string) (herdr.AgentStatus, []herdr.
 	s.prompts = next
 	status = s.withPrompt(status)
 	s.dispatchWaitingStatuses(notifications)
-	return status, waiting, preferred, nil
+	return status, waiting
 }
 
 func setNativeRequest(pane *herdr.AgentStatus, items []request.Request) {
@@ -228,139 +200,6 @@ func promptContent(status herdr.AgentStatus) string {
 	return content.String()
 }
 
-func (s *Server) sendObservedQuestion(ctx context.Context, paneID, requestID, action string, reply bool) error {
-	s.promptMu.Lock()
-	defer s.promptMu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if s.paneSending[paneID] {
-		return herdr.ErrSubmissionInProgress
-	}
-	if _, _, _, err := s.pollStatusLocked(paneID); err != nil {
-		return herdr.ErrQuestionChanged
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return s.resolveInteractionLocked(paneID, requestID, action, reply)
-}
-
-func (s *Server) sendTerminalKey(ctx context.Context, paneID, requestID, key string) error {
-	s.promptMu.Lock()
-	defer s.promptMu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if s.paneSending[paneID] {
-		return herdr.ErrSubmissionInProgress
-	}
-	status, _, _, err := s.pollStatusLocked(paneID)
-	if ctx.Err() != nil || err != nil || paneID == "" {
-		return herdr.ErrQuestionChanged
-	}
-	prompt := s.prompts[paneID]
-	if prompt.unavailable || prompt.status.NativeRequest {
-		return herdr.ErrQuestionChanged
-	}
-	if interaction := snapshotInteraction(prompt.status); interaction != nil {
-		if interaction.Input != herdr.InteractionReview || interaction.ID != requestID || (!strings.HasPrefix(paneID, "core:") && !herdr.MatchesPromptVersion(prompt.status)) {
-			return herdr.ErrQuestionChanged
-		}
-	} else if requestID != "" {
-		return herdr.ErrQuestionChanged
-	}
-	for _, pane := range status.Panes {
-		if pane.PaneID == paneID && !pane.CaptureMissing {
-			if pane.Backend == "core" {
-				if status.PaneID != paneID {
-					return herdr.ErrQuestionChanged
-				}
-				return s.withPaneWriteLocked(paneID, func() error { return s.cfg.Core.Input(status, key, true) })
-			}
-			return herdr.SendTerminalKey(paneID, key)
-		}
-	}
-	return herdr.ErrQuestionChanged
-}
-
-func (s *Server) sendConversationMessage(ctx context.Context, paneID, session, revision, message string) error {
-	s.promptMu.Lock()
-	defer s.promptMu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if s.paneSending[paneID] {
-		return herdr.ErrSubmissionInProgress
-	}
-	status, _, _, err := s.pollStatusLocked(paneID)
-	if err != nil {
-		return err
-	}
-	if status.PaneID != paneID || herdr.ActivitySessionID(status) != session || status.Waiting || status.NativeRequest {
-		return herdr.ErrAgentBlocked
-	}
-	if s.isNativeRequest(status.NativeSession) || !s.acceptsTerminalRevision(status, revision) {
-		return herdr.ErrAgentBlocked
-	}
-	for _, pane := range status.Panes {
-		if pane.PaneID != paneID {
-			continue
-		}
-		if pane.Waiting || pane.CaptureMissing {
-			return herdr.ErrAgentBlocked
-		}
-		if pane.Backend == "core" {
-			return s.withPaneWriteLocked(paneID, func() error {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				return s.cfg.Core.Input(status, message, false)
-			})
-		}
-		return s.sendMessageLocked(ctx, status, message)
-	}
-	return herdr.ErrAgentBlocked
-}
-
-func (s *Server) resolveInteractionLocked(paneID, requestID, action string, reply bool) error {
-	prompt := s.prompts[paneID]
-	if s.isNativeRequest(prompt.status.NativeSession) || prompt.id != requestID || requestID == "" || prompt.unavailable || prompt.outcome != "" || !acceptsInteractionAction(prompt.status, action, reply) {
-		return herdr.ErrQuestionChanged
-	}
-	dispatcher := s.cfg.Dispatcher
-	var claim notify.Claim
-	if dispatcher != nil {
-		claim = dispatcher.ClaimPrompt(paneID, requestID)
-	}
-	if claim.Result == notify.ClaimConsumed {
-		return herdr.ErrQuestionChanged
-	}
-	send := s.interactionSender
-	if send == nil {
-		send = herdr.SendObservedQuestion
-	}
-	err := send(paneID, prompt.fingerprint.content, action, reply, prompt.status)
-	if !errors.Is(err, herdr.ErrQuestionChanged) {
-		prompt.outcome = "advanced"
-		if err != nil {
-			prompt.outcome = "unconfirmed"
-		}
-		s.prompts[paneID] = prompt
-	}
-	if dispatcher != nil {
-		result := action
-		if reply {
-			result = "answered"
-		}
-		if err != nil {
-			result = "unconfirmed"
-		}
-		dispatcher.FinishWaiting(claim, result, prompt.outcome != "")
-	}
-	return err
-}
-
 func acceptsInteractionAction(status herdr.AgentStatus, action string, reply bool) bool {
 	switch status.Interaction() {
 	case herdr.InteractionReply:
@@ -395,26 +234,23 @@ func hasInteractionOption(options []herdr.PromptOption, key string, allowManual 
 	return false
 }
 
-func (s *Server) sendMessageLocked(ctx context.Context, status herdr.AgentStatus, message string) error {
-	return s.withPaneWriteLocked(status.PaneID, func() error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return s.messageSender(ctx, status, message)
-	})
-}
+// An identical form in a later turn is a distinct interaction.
+func (prompt observedPrompt) observe(pane herdr.AgentStatus, completed uint64) observedPrompt {
+	fingerprint := promptFingerprint{
+		session: pane.NativeSession, terminal: pane.TerminalID, completion: completed,
+		stateChange: pane.StateSeq, content: promptContent(pane), input: pane.Interaction(),
+	}
+	// The first blocked observation can populate a previously unknown
+	// sequence. Revalidate all other fields and dispatch with the new version.
+	if prompt.id != "" && !prompt.unavailable && prompt.outcome == "" &&
+		prompt.fingerprint.stateChange == 0 && pane.StateSeq == 1 && pane.TerminalID != "" &&
+		(prompt.status.AgentState == "" || prompt.status.AgentState == "unknown") &&
+		pane.AgentState == "blocked" && herdr.IsCodexQuestion(pane.PromptType) {
+		prompt.fingerprint.stateChange = pane.StateSeq
+	}
+	if prompt.fingerprint != fingerprint || prompt.id == "" {
+		prompt = observedPrompt{id: generateRandomHex(16), fingerprint: fingerprint}
+	}
 
-// Reserve this destination before releasing the inventory lock. Confirmation
-// can take several seconds and must not starve other sessions or the monitor.
-func (s *Server) withPaneWriteLocked(id string, write func() error) error {
-	if s.paneSending[id] {
-		return herdr.ErrSubmissionInProgress
-	}
-	if s.paneSending == nil {
-		s.paneSending = map[string]bool{}
-	}
-	s.paneSending[id] = true
-	s.promptMu.Unlock()
-	defer func() { s.promptMu.Lock(); delete(s.paneSending, id); s.dashboard = dashboardObservation{} }()
-	return write()
+	return prompt
 }

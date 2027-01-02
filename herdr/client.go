@@ -39,7 +39,8 @@ type PaneSummary struct {
 	CompletionSeq  uint64         `json:"-"`
 	StateSeq       uint64         `json:"-"`
 	TmuxSession    NativeSession  `json:"-"`
-	CaptureMissing bool           `json:"-"`
+	CaptureMissing bool           `json:"capture_missing,omitempty"`
+	CloseVersion   string         `json:"close_version,omitempty"`
 	// Keep every pane in the same observation without publishing its contents.
 	observation *paneObservation
 }
@@ -885,6 +886,12 @@ func readInventory(parent context.Context, preferredPane string, targetOnly bool
 			pOut = "Terminal active (waiting for agent activity in pane " + panes[i].PaneID + ")"
 		}
 		isWait, pType, pText, pOpts := observeTerminalPrompt(pOut, panes[i].Agent, panes[i].AgentState, "herdr", panes[i].StateSeq, panes[i].Waiting)
+		if panes[i].CaptureMissing {
+			isWait, pType, pText, pOpts = false, "", "", nil
+		}
+		if panes[i].TerminalID != "" {
+			panes[i].CloseVersion = terminalDigest(panes[i].TerminalID)
+		}
 		panes[i].Waiting = isWait
 		meta := metaMap[panes[i].PaneID]
 		meta.blocked = isWait

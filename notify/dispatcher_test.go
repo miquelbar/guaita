@@ -760,3 +760,20 @@ func TestLateCompletionCannotConsumeReplacementClaim(t *testing.T) {
 	d.FinishWaiting(retry, "no", false)
 	acquire()
 }
+
+func TestNewPromptWhilePreviousDeliveryIsResolving(t *testing.T) {
+	d := NewDispatcher()
+	claim := func(id string) Claim {
+		d.SyncWaitingPanes([]NotificationEvent{{PaneID: "one", PromptKey: id}})
+		c := d.ClaimPrompt("one", id)
+		if c.Result != ClaimAcquired {
+			t.Fatal("unable to claim", id)
+		}
+		return c
+	}
+	old := claim("first")
+	current := claim("second")
+	d.FinishWaiting(old, "answered", true)
+	d.FinishWaiting(current, "retry", false)
+	claim("second")
+}

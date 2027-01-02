@@ -110,3 +110,24 @@ func TestWorkspaceLauncherKeepsDestinationAndValidatedArgs(t *testing.T) {
 		t.Fatal("incorrect workspace arguments")
 	}
 }
+
+func TestCloseRequiresObservedTerminal(t *testing.T) {
+	original := execCommand
+	t.Cleanup(func() { execCommand = original })
+	writes := 0
+	execCommand = func(_ string, args ...string) *exec.Cmd {
+		if args[1] == "list" {
+			return exec.Command("printf", "%s", `{"result":{"panes":[{"pane_id":"w1:p1","terminal_id":"replacement"}]}}`)
+		}
+		writes++
+		return exec.Command("true")
+	}
+	for _, v := range []string{"", terminalDigest("old")} {
+		if err := CloseObservedSession(t.Context(), "w1:p1", v); !errors.Is(err, ErrUnknownSession) || writes != 0 {
+			t.Fatal("closed a replacement", err)
+		}
+	}
+	if err := CloseObservedSession(t.Context(), "w1:p1", terminalDigest("replacement")); err != nil || writes != 1 {
+		t.Fatal("current destination rejected", err)
+	}
+}

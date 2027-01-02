@@ -2623,7 +2623,7 @@ const workspaceScript = attachmentScript + `
             launchModel.disabled = launchMode.disabled = agent.disabled = createButton.disabled = !connected || !herdrAvailable || !agent.value ||
                 loadingAgents || changingSessions || pendingSelection !== null;
             for (const close of list.querySelectorAll('.session-close')) {
-                close.disabled = !connected || changingSessions || pendingSelection !== null;
+                close.disabled = inFlight.has(close.dataset.closePane) || !connected || changingSessions || pendingSelection !== null;
             }
         }
 
@@ -2800,7 +2800,7 @@ const workspaceScript = attachmentScript + `
                     state: waiting ? 'waiting' : match?.state || state,
                     chat: match?.key || history?.key,
                     history: history?.key,
-                    closeable: pane.backend === 'herdr',
+                    closeVersion: pane.backend === 'herdr' && pane.close_version,
                     details: [reason,match?.source || pane.agent,match && chat.preference(match),!reason && (match?.state || label),pane.backend === 'core' ? 'Core · '+pane.pane_id.split(':')[1] : pane.pane_id].filter(Boolean).join(' · ')
                 };
             });
@@ -2851,11 +2851,12 @@ const workspaceScript = attachmentScript + `
                     open.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 3V6a2 2 0 0 1 2-2Z"/><path d="M7 9h10M7 13h6"/></svg>';
                     line.appendChild(open);
                 }
-                if (row.closeable) {
+                if (row.closeVersion) {
                     const close = document.createElement('button');
                     close.type = 'button';
                     close.className = 'session-icon-button session-close';
                     close.dataset.closePane = row.id;
+                    close.dataset.version = row.closeVersion;
                     close.title = 'Close session';
                     close.setAttribute('aria-label', 'Close ' + row.name);
                     close.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>';
@@ -2983,7 +2984,7 @@ const workspaceScript = attachmentScript + `
             if (close) {
                 const name = close.parentElement.querySelector('.session-name').textContent;
                 if (window.confirm('Close ' + name + '? This ends the terminal session.')) {
-                    changeSessions('close', { pane_id: close.dataset.closePane });
+                    changeSessions('close', { pane_id: close.dataset.closePane, version: close.dataset.version });
                 }
                 return;
             }
@@ -3099,7 +3100,7 @@ const workspaceScript = attachmentScript + `
             if (questionID) params.set('question_id', questionID);
             if (terminalKey) params.set('terminal_key', '1');
             if (composer) params.set('message', '1');
-            if (composer && !questionID && sessionID) params.set('session_id', sessionID);
+            if ((terminalKey || composer && !questionID) && sessionID) params.set('session_id', sessionID);
             const direct = composer && !questionID && !sharing && !shell.classList.contains('terminal-mode') ? delivery : null;
             if (composer && !questionID && terminalRevision && !direct) {
                 if (sharing) {

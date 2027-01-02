@@ -1,6 +1,7 @@
 package herdr
 
 import (
+	"context"
 	"regexp"
 	"strconv"
 	"strings"
@@ -304,10 +305,14 @@ func parseMultipleChoice(output, agent string) (multipleChoice, bool) {
 }
 
 func sendQuestionKeys(bin, pane string, keys []string) error {
+	return sendQuestionKeysContext(context.Background(), bin, pane, keys)
+}
+
+func sendQuestionKeysContext(ctx context.Context, bin, pane string, keys []string) error {
 	if len(keys) == 0 {
 		return nil
 	}
-	return terminalExec(bin, append([]string{"pane", "send-keys", pane}, keys...)...).Run()
+	return terminalExecContext(ctx, bin, append([]string{"pane", "send-keys", pane}, keys...)...).Run()
 }
 
 func cursorKeys(keys []string, from, to int) []string {
@@ -320,7 +325,7 @@ func cursorKeys(keys []string, from, to int) []string {
 	return keys
 }
 
-func sendMultipleChoice(bin, pane, agent, output, selection string) error {
+func sendMultipleChoice(ctx context.Context, bin, pane, agent, output, selection string) error {
 	menu, ok := parseMultipleChoice(output, agent)
 	if !ok {
 		return ErrQuestionChanged
@@ -358,14 +363,14 @@ func sendMultipleChoice(bin, pane, agent, output, selection string) error {
 			keys = append(keys, option.Key)
 		}
 	}
-	if err := sendQuestionKeys(bin, pane, keys); err != nil {
+	if err := sendQuestionKeysContext(ctx, bin, pane, keys); err != nil {
 		return err
 	}
 
 	// Verify the exact visible selection again before pressing a submit key.
 	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		current, ok := parseMultipleChoice(readPane(bin, pane), agent)
+	for ctx.Err() == nil && time.Now().Before(deadline) {
+		current, ok := parseMultipleChoice(readPaneContext(ctx, bin, pane), agent)
 		if !ok || current.prompt != menu.prompt || len(current.options) != len(menu.options) {
 			return ErrQuestionUnchanged
 		}
@@ -379,15 +384,15 @@ func sendMultipleChoice(bin, pane, agent, output, selection string) error {
 		if matched {
 			switch menu.mode {
 			case "vibe":
-				return sendQuestionKeys(bin, pane, append(cursorKeys(nil, current.focus, len(menu.options)), "enter"))
+				return sendQuestionKeysContext(ctx, bin, pane, append(cursorKeys(nil, current.focus, len(menu.options)), "enter"))
 			case "review":
 				// OpenCode shows a separate review, or advances to the next field.
 				// Let the user explicitly confirm the summary in its own frame.
-				return sendQuestionKeys(bin, pane, []string{"tab"})
+				return sendQuestionKeysContext(ctx, bin, pane, []string{"tab"})
 			case "claude":
-				return sendQuestionKeys(bin, pane, []string{"right"})
+				return sendQuestionKeysContext(ctx, bin, pane, []string{"right"})
 			default:
-				return sendQuestionKeys(bin, pane, []string{"enter"})
+				return sendQuestionKeysContext(ctx, bin, pane, []string{"enter"})
 			}
 		}
 		time.Sleep(80 * time.Millisecond)

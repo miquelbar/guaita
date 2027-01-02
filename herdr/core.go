@@ -180,9 +180,13 @@ func (c *Core) History(ctx context.Context, id string) (string, error) {
 }
 
 func (c *Core) Input(s AgentStatus, value string, key bool) error {
+	return c.InputContext(context.Background(), s, value, key)
+}
+
+func (c *Core) InputContext(parent context.Context, s AgentStatus, value string, key bool) error {
 	// An idle program can receive the paste and never report working.
 	// Leave room for hc to finish its own startup observation.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	t, err := c.verify(ctx, s.PaneID)
 	if err != nil || t.Changed != s.StateSeq || t.Status.State != s.AgentState {

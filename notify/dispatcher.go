@@ -235,8 +235,10 @@ func (d *Dispatcher) SyncWaitingPanes(events []NotificationEvent) {
 			d.resetPaneDeliveryLocked(key, ev.PromptKey)
 			d.beginPending(ev)
 			d.deliverMissingLocked(key, ev)
-		} else if d.waitingByPane[key] != waitingResolving {
+		} else {
 			if ev.PromptKey != "" && ev.PromptKey != d.promptKeyByPane[key] {
+				// A successor can appear while the previous write awaits confirmation.
+				delete(d.claims, key)
 				d.waitingByPane[key] = waitingPending
 				d.resetPaneDeliveryLocked(key, ev.PromptKey)
 				d.beginPending(ev)

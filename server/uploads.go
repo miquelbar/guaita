@@ -28,32 +28,17 @@ type attachmentOffer struct {
 var safeExtension = regexp.MustCompile("^[a-z0-9]{1,12}$")
 
 func (s *Server) offerAttachments(ctx context.Context, offer attachmentOffer, prompt string) int {
-	s.promptMu.Lock()
-	defer s.promptMu.Unlock()
-	status, _, _, err := s.pollStatusLocked(offer.Pane)
-	if err != nil || status.PaneID != offer.Pane || status.Waiting || status.NativeRequest {
+	err := s.deliverMessage(ctx, offer.Pane, offer.Session, "", prompt, true)
+	switch {
+	case err == nil:
+		return 200
+	case errors.Is(err, herdr.ErrSubmissionPending), errors.Is(err, herdr.ErrSubmissionUnconfirmed):
+		return 202
+	case errors.Is(err, herdr.ErrAgentBlocked), errors.Is(err, herdr.ErrSubmissionInProgress):
 		return 409
+	default:
+		return 502
 	}
-	if herdr.ActivitySessionID(status) != offer.Session || !s.acceptsTerminalRevision(status, "") {
-		return 409
-	}
-	for _, pane := range status.Panes {
-		if pane.PaneID != offer.Pane || pane.Backend == "core" || pane.Agent == "" || pane.Waiting || pane.CaptureMissing {
-			continue
-		}
-		err = s.sendMessageLocked(ctx, status, prompt)
-		switch {
-		case err == nil:
-			return 200
-		case errors.Is(err, herdr.ErrSubmissionPending), errors.Is(err, herdr.ErrSubmissionUnconfirmed):
-			return 202
-		case errors.Is(err, herdr.ErrAgentBlocked):
-			return 409
-		default:
-			return 502
-		}
-	}
-	return 409
 }
 
 // Only the authenticated browser holds the files. Each local GET pulls one

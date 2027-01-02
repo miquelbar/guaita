@@ -1,6 +1,7 @@
 package herdr
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -252,6 +253,18 @@ func CreateWorkspaceSession(kind, sourcePane, mode string, confirmed bool, model
 
 // CloseSession closes a specific, currently registered Herdr pane.
 func CloseSession(id string) error {
+	return closeSession(context.Background(), id, "")
+}
+
+// CloseObservedSession binds a browser close request to the listed terminal.
+func CloseObservedSession(ctx context.Context, id, version string) error {
+	if version == "" {
+		return ErrUnknownSession
+	}
+	return closeSession(ctx, id, version)
+}
+
+func closeSession(ctx context.Context, id, version string) error {
 	if !herdrPaneID.MatchString(id) {
 		return ErrUnknownSession
 	}
@@ -262,7 +275,10 @@ func CloseSession(id string) error {
 	}
 	for _, pane := range panes.Result.Panes {
 		if pane.PaneID == id {
-			return terminalExec(bin, "pane", "close", id).Run()
+			if version != "" && (pane.TerminalID == "" || terminalDigest(pane.TerminalID) != version) {
+				return ErrUnknownSession
+			}
+			return terminalExecContext(ctx, bin, "pane", "close", id).Run()
 		}
 	}
 	return ErrUnknownSession

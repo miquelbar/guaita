@@ -169,7 +169,9 @@ type Server struct {
 	voiceBusy             atomic.Bool
 	attachmentBusy        atomic.Bool
 	messageSender         func(context.Context, herdr.AgentStatus, string) error
-	paneSending           map[string]bool
+	writers               sync.Map
+	refreshMu             sync.Mutex
+	revision              uint64
 	voiceStreaming        atomic.Bool
 	mu                    sync.RWMutex
 	cfg                   Config
@@ -196,7 +198,7 @@ type Server struct {
 	promptMu              sync.Mutex
 	dashboard             dashboardObservation
 	prompts               map[string]observedPrompt
-	telegramActionMu      sync.Mutex
+	telegramActionMu      sync.RWMutex
 	requests              *request.Store
 	nextAttach            map[[2]string]time.Time
 	attached              map[[2]string]bool
@@ -1060,90 +1062,6 @@ func (s *Server) sendPaneAction(paneID, action string) error {
 	return herdr.SendActionToPane(paneID, action)
 }
 
-func (s *Server) sendCoordinatedAction(ctx context.Context, paneID, action string) error {
-	s.promptMu.Lock()
-	defer s.promptMu.Unlock()
-	if (s.actionPaneSender == nil && s.actionSender == nil) || s.statusProvider != nil {
-		status, _, _, err := s.pollStatusLocked(paneID)
-		if err != nil {
-			return err
-		}
-		if paneID == "" {
-			paneID = status.PaneID
-		}
-		if prompt := s.prompts[paneID]; prompt.status.Interaction() != "" {
-			return errApprovalConsumed
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if s.paneSending[paneID] {
-		return herdr.ErrSubmissionInProgress
-	}
-	s.mu.RLock()
-	dispatcher := s.cfg.Dispatcher
-	s.mu.RUnlock()
-
-	var claim notify.Claim
-	if dispatcher != nil {
-		claim = dispatcher.ClaimWaiting(paneID)
-	}
-	if claim.Result == notify.ClaimConsumed {
-		return errApprovalConsumed
-	}
-	err := s.sendPaneAction(paneID, action)
-	if claim.Result == notify.ClaimAcquired {
-		dispatcher.FinishWaiting(claim, action, err == nil)
-	}
-	return err
-}
-
-// HandleTelegramAction routes a Telegram callback through the shared approval state.
-func (s *Server) HandleTelegramAction(source *notify.TelegramNotifier, action notify.TelegramAction) error {
-	s.telegramActionMu.Lock()
-	defer s.telegramActionMu.Unlock()
-	s.mu.RLock()
-	active := source != nil && s.telegramNotifier == source
-	dispatcher := s.cfg.Dispatcher
-	s.mu.RUnlock()
-	if !active || dispatcher == nil {
-		return errApprovalConsumed
-	}
-	s.promptMu.Lock()
-	defer s.promptMu.Unlock()
-	if _, _, _, err := s.pollStatusLocked(action.PaneID); err != nil {
-		return errApprovalConsumed
-	}
-	if s.paneSending[action.PaneID] {
-		return herdr.ErrSubmissionInProgress
-	}
-	prompt := s.prompts[action.PaneID]
-	if prompt.status.PromptType == herdr.PromptTerminalContinue {
-		return s.resolveInteractionLocked(action.PaneID, action.PromptKey, action.Action, false)
-	}
-	if prompt.id != action.PromptKey || action.PromptKey == "" || prompt.unavailable || prompt.outcome != "" || reviewOnlyPrompt(prompt.status) ||
-		!herdr.MatchesPromptVersion(prompt.status) {
-		return errApprovalConsumed
-	}
-	claim := dispatcher.ClaimPrompt(action.PaneID, action.PromptKey)
-	if claim.Result != notify.ClaimAcquired {
-		return errApprovalConsumed
-	}
-	// Consume the request even if delivery fails after writing part of the input.
-	err := s.sendPaneAction(action.PaneID, action.Action)
-	if err != nil {
-		prompt.outcome = "unconfirmed"
-		s.prompts[action.PaneID] = prompt
-		dispatcher.FinishWaiting(claim, "unconfirmed", true)
-		return errors.New("Could not confirm delivery. Review the current request in Guaita")
-	}
-	prompt.outcome = "advanced"
-	s.prompts[action.PaneID] = prompt
-	dispatcher.FinishWaiting(claim, action.Action, true)
-	return nil
-}
-
 func (s *Server) maskConsumedWaiting(status *herdr.AgentStatus) {
 	s.mu.RLock()
 	dispatcher := s.cfg.Dispatcher
@@ -1639,7 +1557,7 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 	}
 	paneID := strings.TrimSpace(r.FormValue("pane_id"))
 	if r.PostForm.Get("terminal_key") == "1" {
-		err := s.sendTerminalKey(r.Context(), paneID, r.PostForm.Get("question_id"), action)
+		err := s.sendTerminalKey(r.Context(), paneID, r.PostForm.Get("session_id"), r.PostForm.Get("question_id"), action)
 		if errors.Is(err, herdr.ErrQuestionChanged) {
 			http.Error(w, "Conflict: terminal changed", http.StatusConflict)
 			return
@@ -1815,19 +1733,22 @@ func (s *Server) handlePermissions(w http.ResponseWriter, r *http.Request) {
 	if !s.readSessionForm(w, r) {
 		return
 	}
-	s.promptMu.Lock()
-	defer s.promptMu.Unlock()
-	status, _, _, err := s.pollStatusLocked(s.preferredPane(r))
-	if err != nil || status.PaneID == "" || status.PaneID != r.PostForm.Get("pane_id") || s.paneSending[status.PaneID] || s.prompts[status.PaneID].unavailable || s.isNativeRequest(status.NativeSession) {
+	id, action := r.PostForm.Get("pane_id"), r.PostForm.Get("action")
+	if selected := s.preferredPane(r); selected != "" && selected != id {
 		http.Error(w, "Session changed", 409)
 		return
 	}
-	action := r.PostForm.Get("action")
-	if err := herdr.ChangePermissions(status, r.PostForm.Get("version"), action); err != nil {
+	err := s.withTarget(r.Context(), id, func(status herdr.AgentStatus, prompt observedPrompt) error {
+		if prompt.unavailable {
+			return herdr.ErrQuestionChanged
+		}
+		return herdr.ChangePermissions(status, r.PostForm.Get("version"), action)
+	})
+	if err != nil {
 		http.Error(w, "Check the current agent screen before trying again.", 409)
 		return
 	}
-	s.RecordAudit(s.effectiveRemoteIP(r), "SESSION_PERMISSIONS", status.PaneID+" "+action)
+	s.RecordAudit(s.effectiveRemoteIP(r), "SESSION_PERMISSIONS", id+" "+action)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1887,7 +1808,13 @@ func (s *Server) HandleClosePane(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	paneID := r.PostForm.Get("pane_id")
-	if err := herdr.CloseSession(paneID); err != nil {
+	release, err := s.reservePane(paneID)
+	if err != nil {
+		http.Error(w, "Session busy", 409)
+		return
+	}
+	defer release()
+	if err := herdr.CloseObservedSession(r.Context(), paneID, r.PostForm.Get("version")); err != nil {
 		if errors.Is(err, herdr.ErrUnknownSession) {
 			http.Error(w, "Session is no longer available", http.StatusNotFound)
 		} else {

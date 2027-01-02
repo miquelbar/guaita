@@ -161,14 +161,14 @@ func (s *Server) waitForWorkspace(ctx context.Context, id string) bool {
 	}
 }
 
-func (s *Server) workspaceWritable(thread request.Conversation) bool {
+func (s *Server) workspaceWritable(ctx context.Context, thread request.Conversation) bool {
 	id, terminal, agent := workspaceOwner(thread)
 	if id == "" {
 		return true
 	}
-	status, _, _, err := s.pollPane(id)
+	status, err := s.readTarget(ctx, id)
 	pane, matched := workspaceMatch(status, id, terminal, agent)
-	return err == nil && matched && status.PaneID == id && status.TerminalID == terminal && !pane.CaptureMissing && !pane.Waiting && !status.Waiting && !status.NativeRequest
+	return err == nil && matched && status.PaneID == id && status.TerminalID == terminal && !pane.CaptureMissing && !pane.Waiting && !status.Waiting && !status.NativeRequest && !s.isNativeRequest(status.NativeSession)
 }
 
 func (s *Server) sessionChats(status herdr.AgentStatus) ([]sessionChat, int) {
@@ -466,10 +466,6 @@ func (s *Server) chatAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method == "POST" {
-		if !s.workspaceWritable(c.thread) || s.requests.HasSession(c.source, c.thread.Metadata().ID) {
-			http.Error(w, "Question pending", 409)
-			return
-		}
 		var body struct{ Revision, Nonce, Text, Model string }
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&body) != nil {
 			http.Error(w, "Bad request", 400)
@@ -477,6 +473,18 @@ func (s *Server) chatAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.Model != "" && !slices.Contains(c.thread.Metadata().Models, body.Model) {
 			http.Error(w, "Model unavailable", 400)
+			return
+		}
+		if id, _, _ := workspaceOwner(c.thread); id != "" {
+			release, err := s.reservePane(id)
+			if err != nil {
+				http.Error(w, "Session busy", 409)
+				return
+			}
+			defer release()
+		}
+		if !s.workspaceWritable(r.Context(), c.thread) || s.requests.HasSession(c.source, c.thread.Metadata().ID) || r.Context().Err() != nil {
+			http.Error(w, "Session changed or question pending", 409)
 			return
 		}
 		receipt, err := c.thread.Send(r.Context(), body.Revision, body.Nonce, body.Text, body.Model)

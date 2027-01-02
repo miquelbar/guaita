@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"time"
 
@@ -8,7 +9,7 @@ import (
 )
 
 // Only the dashboard can reuse an observation. File access, actions and
-// notification triggers always acquire a fresh inventory under promptMu.
+// notification triggers require fresh evidence.
 type dashboardObservation struct {
 	status  herdr.AgentStatus
 	until   time.Time
@@ -38,33 +39,77 @@ func (o dashboardObservation) view(preferred string) (herdr.AgentStatus, bool) {
 	return o.status, true
 }
 
-func (s *Server) dashboardStatus(preferred string) herdr.AgentStatus {
-	s.promptMu.Lock()
-	defer s.promptMu.Unlock()
-	if status, ok := s.dashboard.view(preferred); ok {
-		return s.withPrompt(status)
-	}
-	// Acquire without a preference so the implicit view always follows the
-	// backend's waiting/focused policy, regardless of which client arrived first.
-	if s.cfg.Backend == "tmux" || s.statusProvider != nil {
-		status, _, _, _ := s.pollStatusLocked(preferred)
-		return status
-	}
-	var changed <-chan struct{}
-	if s.requests != nil {
-		_, changed = s.requests.Watch()
-	}
-	status, _, _, err := s.pollStatusLocked("")
-	if err == nil && len(status.Panes) > 0 {
-		if _, ok := status.Panes[0].ObservedStatus(); ok {
-			s.dashboard = dashboardObservation{status, time.Now().Add(min(500*time.Millisecond, s.cfg.PollInterval/2)), changed}
-			if view, ok := s.dashboard.view(preferred); ok {
-				return s.withPrompt(view)
+func (s *Server) pollStatus() (herdr.AgentStatus, []herdr.AgentStatus, string, error) {
+	return s.pollPane("")
+}
+
+func (s *Server) pollPane(preferred string) (herdr.AgentStatus, []herdr.AgentStatus, string, error) {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+	return s.refresh(preferred)
+}
+
+// Only full inventory readers share this acquisition. The state lock protects
+// publication, never a subprocess, history lookup or delivery.
+func (s *Server) refresh(preferred string) (herdr.AgentStatus, []herdr.AgentStatus, string, error) {
+	for range 2 {
+		s.promptMu.Lock()
+		version := s.revision
+		s.promptMu.Unlock()
+		var changed <-chan struct{}
+		if s.requests != nil {
+			_, changed = s.requests.Watch()
+		}
+		status, waiting, _, err := s.readStatus(preferred)
+		s.promptMu.Lock()
+		if version != s.revision {
+			s.promptMu.Unlock()
+			continue
+		}
+		s.dashboard = dashboardObservation{}
+		if err == nil {
+			status, waiting = s.publishLocked(status, waiting)
+			if preferred == "" && s.statusProvider == nil && len(status.Panes) > 0 {
+				if _, ok := status.Panes[0].ObservedStatus(); ok {
+					s.dashboard = dashboardObservation{status, time.Now().Add(min(500*time.Millisecond, s.cfg.PollInterval/2)), changed}
+				}
 			}
 		}
+		s.promptMu.Unlock()
+		return status, waiting, preferred, err
+	}
+	return herdr.AgentStatus{}, nil, preferred, errors.New("inventory changed during refresh")
+}
+
+func (s *Server) cachedView(preferred string) (herdr.AgentStatus, bool) {
+	s.promptMu.Lock()
+	defer s.promptMu.Unlock()
+	st, ok := s.dashboard.view(preferred)
+	if !ok {
+		return herdr.AgentStatus{}, false
+	}
+	return s.withPrompt(st), true
+}
+
+func (s *Server) dashboardStatus(preferred string) herdr.AgentStatus {
+	if status, ok := s.cachedView(preferred); ok {
+		return status
+	}
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+	if status, ok := s.cachedView(preferred); ok {
+		return status
+	}
+	if s.cfg.Backend == "tmux" || s.statusProvider != nil {
+		status, _, _, _ := s.refresh(preferred)
+		return status
+	}
+	status, _, _, err := s.refresh("")
+	if view, ok := s.cachedView(preferred); ok {
+		return view
 	}
 	if preferred != "" && status.PaneID != preferred && err == nil {
-		status, _, _, _ = s.pollStatusLocked(preferred)
+		status, _, _, _ = s.refresh(preferred)
 	}
 	return status
 }

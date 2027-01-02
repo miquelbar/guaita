@@ -385,6 +385,10 @@ func readPromptVersion(binary, paneID string) (AgentStatus, bool) {
 
 // SendObservedQuestion validates the form and its backend lifecycle before writing input.
 func SendObservedQuestion(paneID, expectedID, choice string, reply bool, observed AgentStatus) error {
+	return SendObservedQuestionContext(context.Background(), paneID, expectedID, choice, reply, observed)
+}
+
+func SendObservedQuestionContext(ctx context.Context, paneID, expectedID, choice string, reply bool, observed AgentStatus) error {
 	activePaneMu.RLock()
 	meta := knownPanes[paneID]
 	activePaneMu.RUnlock()
@@ -397,7 +401,7 @@ func SendObservedQuestion(paneID, expectedID, choice string, reply bool, observe
 	}
 	defer questionActions.Delete(paneID)
 	bin := FindHerdrBinary()
-	output := readPane(bin, paneID)
+	output := readPaneContext(ctx, bin, paneID)
 	_, kind, prompt, options := analyzePanePrompt(output, meta.agent, "", false)
 	if observed.PromptType == PromptTerminalContinue {
 		_, kind, prompt, options = observeTerminalPrompt(output, meta.agent, observed.AgentState, "herdr", observed.StateSeq, true)
@@ -464,25 +468,25 @@ func SendObservedQuestion(paneID, expectedID, choice string, reply bool, observe
 	if len(keys) == 0 && !reply {
 		return ErrQuestionChanged
 	}
-	if !MatchesPromptVersion(observed) {
+	if !MatchesPromptVersion(observed) || ctx.Err() != nil {
 		return ErrQuestionChanged
 	}
 
 	if reply {
 		// Herdr delivers a bracketed paste followed by Enter to this editor in one operation.
-		if err := terminalExec(bin, "pane", "run", paneID, choice).Run(); err != nil {
+		if err := terminalExecContext(ctx, bin, "pane", "run", paneID, choice).Run(); err != nil {
 			return err
 		}
 	} else if kind == PromptMultipleChoice {
-		if err := sendMultipleChoice(bin, paneID, meta.agent, output, choice); err != nil {
+		if err := sendMultipleChoice(ctx, bin, paneID, meta.agent, output, choice); err != nil {
 			return err
 		}
-	} else if err := sendQuestionKeys(bin, paneID, keys); err != nil {
+	} else if err := sendQuestionKeysContext(ctx, bin, paneID, keys); err != nil {
 		return err
 	}
 	deadline := time.Now().Add(1500 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		output := readPane(bin, paneID)
+	for ctx.Err() == nil && time.Now().Before(deadline) {
+		output := readPaneContext(ctx, bin, paneID)
 		if output != "" {
 			if kind == PromptCodexChoice && !openingEditor && strings.Contains(output, asyncQuestionReadHint) {
 				return ErrQuestionOptionClipped
