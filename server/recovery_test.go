@@ -123,3 +123,50 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
 })().catch(err=>{console.error(err);process.exitCode=1});
 `)
 }
+
+func TestChatShowsLiveScreenWithoutCreatingTranscriptRows(t *testing.T) {
+	for _, page := range []string{RenderMobileHTML(7), RenderAdminHTML(AdminPageData{})} {
+		if strings.Count(page, `class="terminal-preview"`) != 1 || strings.Contains(page, "No verified transcript.") {
+			t.Fatal("missing terminal preview")
+		}
+	}
+	part := func(from, to string) string {
+		start := strings.Index(workspaceScript, from)
+		return workspaceScript[start : start+strings.Index(workspaceScript[start:], to)]
+	}
+	runRecoveryScript(t, part("function captureUnavailable(", "function reviewLabel(")+part("function createConversation(", "function terminalLines(")+`
+const node=()=>({dataset:{},append(){},before(){},after(){},remove(){},querySelector:()=>node()});
+const document={createElement:node},createConversationMeta=node,createConversationFooter=node;
+const preview=node(),screen=node(),title=node(),empty=node(),container=node();
+preview.querySelector=k=>k==='pre'?screen:title;
+container.querySelector=k=>({'.terminal-preview':preview,'.conversation-empty':empty}[k]||null);
+container.querySelectorAll=()=>[];
+let inserted=0;
+container.insertBefore=()=>inserted++;
+const setConversationTime=()=>{},renderConversationText=()=>{},renderActivityImages=()=>{},renderObservedReply=()=>{};
+const app=createConversation(container,node(),node());
+const frame={pane_id:'p',herdr_online:true,activity:{session:'a',terminal:'one'},title:'Example task',output:'<b>literal</b>\nDone.\n'};
+app.receive(frame);
+assert.equal(preview.hidden,false);
+assert.equal(empty.hidden,true);
+assert.equal(title.textContent,frame.title);
+assert.equal(screen.textContent,'<b>literal</b>\nDone.');
+app.receive({...frame,output:'New screen',activity:{messages:[]}});
+assert.equal(screen.textContent,'New screen');
+assert.equal(inserted,0);
+for(const patch of [{pane_id:''},{herdr_online:false},{panes:[{pane_id:'p',capture_missing:true}]},{output:'  '},{archive:{session:'a',page:{rows:[]}}}]){
+ app.receive({...frame,...patch});
+ assert.equal(preview.hidden,true);
+ assert.equal(screen.textContent,'');
+ assert.equal(title.textContent,'');
+}
+app.receive({...frame,activity:{session:'a',messages:[{role:'agent',id:'1',text:'Verified'}]}});
+assert.equal(inserted,1);
+assert.equal(preview.hidden,true);
+app.receive({...frame,pane_id:'q',output:'Another task'});
+assert.equal(screen.textContent,'Another task');
+app.disconnect();
+assert.equal(screen.textContent,'');
+assert.equal(empty.hidden,false);
+`)
+}

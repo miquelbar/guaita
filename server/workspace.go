@@ -21,7 +21,11 @@ const conversationStatusHTML = `<div class="conversation-empty" data-state="conn
     </svg>
     <strong class="conversation-status">Connecting to the terminal…</strong>
     <span class="conversation-hint"></span>
-</div>`
+</div>
+<section class="terminal-preview" aria-label="Live terminal" hidden>
+    <div class="preview-title">Live terminal <span></span></div>
+    <pre></pre>
+</section>`
 
 const sessionsIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 4v16M13 9h4m-4 6h4"/></svg>`
 const activityIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l1.2-3.2a7.5 7.5 0 1 1 13.8-4.3Z"/><path d="M9 10h7m-7 4h4"/></svg>`
@@ -470,6 +474,33 @@ const workspaceCSS = `
             background: transparent;
             box-shadow: none;
             animation: none;
+        }
+        .terminal-preview { flex: none; min-width: 0; color: var(--text); }
+        .terminal-preview .preview-title {
+            position: sticky;
+            top: 0;
+            display: flex;
+            align-items: baseline;
+            gap: 10px;
+            padding: 8px 0;
+            background: var(--surface);
+            color: var(--accent);
+            font-size: 0.8125rem;
+            font-weight: 600;
+            white-space: nowrap;
+        }
+        .terminal-preview .preview-title span {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            color: var(--text-dim);
+            font-weight: 400;
+        }
+        .terminal-preview pre {
+            margin: 6px 0 0;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+            font: 0.8125rem/1.55 ui-monospace, monospace;
+            tab-size: 4;
         }
         .conversation-empty {
             display: grid;
@@ -1582,6 +1613,9 @@ const workspaceScript = attachmentScript + draftScript + `
         const pendingByPane = new Map();
         const observedByPane = new Map();
         const activityByPane = new Map();
+        const preview = container.querySelector('.terminal-preview');
+        const screen = preview.querySelector('pre');
+        const screenTitle = preview.querySelector('span');
         const empty = container.querySelector('.conversation-empty');
         const emptyStatus = empty.querySelector('.conversation-status');
         const emptyHint = empty.querySelector('.conversation-hint');
@@ -1625,7 +1659,7 @@ const workspaceScript = attachmentScript + draftScript + `
                 reconnecting: ['Reconnecting…', 'Waiting for session updates.'],
                 expired: ['Session expired.', 'Scan a new pairing QR code.'],
                 offline: ['Terminal backend is offline.', 'Session updates will resume when it reconnects.'],
-                unlinked: ['No verified transcript.', 'Open Terminal for live output or link a conversation.'],
+                missing: ['Waiting for terminal output.', 'The latest screen is unavailable.'],
                 noPane: ['No active session.', 'An agent will appear here when it starts.'],
                 working: ['Agent is working…', 'Open Terminal to follow live output.'],
                 done: ['Agent finished its turn.', 'Open Terminal to review its output.'],
@@ -1658,7 +1692,7 @@ const workspaceScript = attachmentScript + draftScript + `
         }
 
         function updateEmpty() {
-            empty.hidden = Boolean(liveQuestion) ||
+            empty.hidden = !preview.hidden || Boolean(liveQuestion) ||
                 container.querySelector('[data-message-pane]:not([hidden])') !== null;
         }
 
@@ -1737,6 +1771,18 @@ const workspaceScript = attachmentScript + draftScript + `
             observedByPane.set(activePane, observed);
         }
 
+        // The current screen is context only. It never becomes a transcript
+        // row, a reply target or evidence that a message was delivered.
+        function showScreen(data) {
+            const available = data?.pane_id && data.herdr_online !== false && !captureUnavailable(data) &&
+                !data.archive && !data.activity?.messages?.length && data.output?.trim();
+            const text = available ? data.output.trimEnd() : '';
+            const title = available ? data.title || '' : '';
+            if (screen.textContent !== text) screen.textContent = text;
+            if (screenTitle.textContent !== title) screenTitle.textContent = title;
+            preview.hidden = !text;
+        }
+
         function receiveMessages(data) {
             if (!activePane) return;
             const archive = data.archive;
@@ -1773,10 +1819,13 @@ const workspaceScript = attachmentScript + draftScript + `
                 if (controls.parentElement !== questionPanel) questionPanel.insertBefore(controls, questionFooter);
             },
             disconnect(expired = false) {
+                showScreen(null);
+                updateEmpty();
                 setEmptyState(expired ? 'expired' : 'reconnecting');
             },
             receive(data) {
                 activePane = data.pane_id || '';
+                showScreen(data);
                 receiveMessages(data);
                 for (const pane of data.panes || []) {
                     if (pane.pane_id !== activePane && !pane.waiting) {
@@ -1793,7 +1842,7 @@ const workspaceScript = attachmentScript + draftScript + `
                     const state = data.herdr_online === false ? 'offline' : !activePane ? 'noPane' :
                         data.agent_state === 'working' || data.agent_state === 'running' ? 'working' :
                         data.agent_state === 'done' ? 'done' : 'idle';
-                    setEmptyState(activePane && data.herdr_online && !data.activity?.messages && !data.archive ? 'unlinked' : state);
+                    setEmptyState(activePane && data.herdr_online !== false && captureUnavailable(data) ? 'missing' : state);
                     updateEmpty();
                     return;
                 }
