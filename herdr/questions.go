@@ -22,9 +22,9 @@ const asyncQuestionReadHint = "Scroll to read the entire option"
 
 func readPane(bin, id string) string {
 	// Both sources are passive and leave the active viewport untouched.
-	raw, err := execCommand(bin, "pane", "read", id, "--source", "detection").Output()
+	raw, err := terminalExec(bin, "pane", "read", id, "--source", "detection").Output()
 	if err != nil || len(raw) == 0 {
-		raw, _ = execCommand(bin, "pane", "read", id, "--source", "visible").Output()
+		raw, _ = terminalExec(bin, "pane", "read", id, "--source", "visible").Output()
 	}
 	return string(raw)
 }
@@ -364,7 +364,7 @@ func readPromptVersion(binary, paneID string) (AgentStatus, bool) {
 			} `json:"agent"`
 		} `json:"result"`
 	}
-	raw, err := execCommand(binary, "agent", "get", paneID).Output()
+	raw, err := terminalExec(binary, "agent", "get", paneID).Output()
 	if err != nil || json.Unmarshal(raw, &response) != nil {
 		return AgentStatus{}, false
 	}
@@ -460,7 +460,7 @@ func SendObservedQuestion(paneID, expectedID, choice string, reply bool, observe
 
 	if reply {
 		// Herdr delivers a bracketed paste followed by Enter to this editor in one operation.
-		if err := execCommand(bin, "pane", "run", paneID, choice).Run(); err != nil {
+		if err := terminalExec(bin, "pane", "run", paneID, choice).Run(); err != nil {
 			return err
 		}
 	} else if kind == PromptMultipleChoice {

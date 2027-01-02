@@ -38,7 +38,7 @@ func tmuxForegroundGroup(panePID string) string {
 	if !tmuxPID.MatchString(panePID) {
 		return ""
 	}
-	out, err := execCommand("ps", "-p", panePID, "-o", "tpgid=").Output()
+	out, err := terminalExec("ps", "-p", panePID, "-o", "tpgid=").Output()
 	group := strings.TrimSpace(string(out))
 	if err != nil || !tmuxPID.MatchString(group) {
 		return ""
@@ -139,7 +139,7 @@ func sendTmuxMessage(paneID, message string, meta paneMeta) error {
 		return err
 	}
 	buffer := "guaita-" + rand.Text()
-	load := execCommand(bin, "load-buffer", "-b", buffer, "-")
+	load := terminalExec(bin, "load-buffer", "-b", buffer, "-")
 	load.Stdin = strings.NewReader(message)
 	if err := load.Run(); err != nil {
 		return err
@@ -147,15 +147,15 @@ func sendTmuxMessage(paneID, message string, meta paneMeta) error {
 	pasted := false
 	defer func() {
 		if !pasted {
-			_ = execCommand(bin, "delete-buffer", "-b", buffer).Run()
+			_ = terminalExec(bin, "delete-buffer", "-b", buffer).Run()
 		}
 	}()
 	if !multiline {
-		if err := execCommand(bin, "paste-buffer", "-d", "-b", buffer, "-t", paneID).Run(); err != nil {
+		if err := terminalExec(bin, "paste-buffer", "-d", "-b", buffer, "-t", paneID).Run(); err != nil {
 			return err
 		}
 		pasted = true
-		return execCommand(bin, "send-keys", "-t", paneID, "Enter").Run()
+		return terminalExec(bin, "send-keys", "-t", paneID, "Enter").Run()
 	}
 
 	// Evaluate the current foreground and paste mode in the same tmux queue as paste and Enter.
@@ -164,7 +164,7 @@ func sendTmuxMessage(paneID, message string, meta paneMeta) error {
 	condition := "#{&&:" + samePane + "," + ready + "}"
 	paste := "paste-buffer -dpr -b " + buffer + " -t " + paneID
 	submit := paste + " ; send-keys -t " + paneID + " Enter ; display-message -p guaita-submitted"
-	out, err := execCommand(bin, "if-shell", "-F", "-t", paneID, condition, submit).Output()
+	out, err := terminalExec(bin, "if-shell", "-F", "-t", paneID, condition, submit).Output()
 	if err != nil {
 		return err
 	}

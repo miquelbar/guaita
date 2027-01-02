@@ -121,7 +121,7 @@ func dispatchTerminalKey(paneID, key, tmuxKey string) error {
 	ready := fmt.Sprintf("#{&&:#{==:#{pane_in_mode},0},#{==:#{pane_current_command},%s}}", meta.command)
 	condition := "#{&&:" + samePane + "," + ready + "}"
 	send := "send-keys -t " + paneID + " " + tmuxKey + " ; display-message -p guaita-key-sent"
-	out, err := execCommand(bin, "if-shell", "-F", "-t", paneID, condition, send).Output()
+	out, err := terminalExec(bin, "if-shell", "-F", "-t", paneID, condition, send).Output()
 	if err != nil {
 		return err
 	}

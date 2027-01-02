@@ -139,7 +139,7 @@ func codexSubmittedItems(ref NativeSession, message string, since time.Time) map
 }
 
 func checkCodexDestination(bin, paneID string, expected paneMeta) error {
-	out, err := execCommand(bin, "agent", "get", paneID).Output()
+	out, err := terminalExec(bin, "agent", "get", paneID).Output()
 	if err != nil {
 		return ErrSubmissionUnconfirmed
 	}
@@ -165,7 +165,7 @@ func enterCodexDraft(bin, paneID string, expected paneMeta) error {
 	if err := checkCodexDestination(bin, paneID, expected); err != nil {
 		return err
 	}
-	return execCommand(bin, "agent", "send-keys", paneID, "enter").Run()
+	return terminalExec(bin, "agent", "send-keys", paneID, "enter").Run()
 }
 
 type agentStatusReply struct {
@@ -188,7 +188,7 @@ func sendCodexMessage(bin, paneID, message string, expected paneMeta) error {
 
 	read := func() codexSubmissionFrame {
 		// Read a passive pane snapshot. The agent read operation can refuse scrollback while Codex is busy.
-		out, err := execCommand(bin, "pane", "read", paneID, "--source", "recent-unwrapped", "--format", "ansi", "--lines", "120").Output()
+		out, err := terminalExec(bin, "pane", "read", paneID, "--source", "recent-unwrapped", "--format", "ansi", "--lines", "120").Output()
 		if err != nil {
 			return codexSubmissionFrame{}
 		}

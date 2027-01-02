@@ -94,7 +94,7 @@ func AvailableAgentTools() []AgentTool {
 
 func sessionPanes(bin string) (paneListOutput, error) {
 	var panes paneListOutput
-	raw, err := execCommand(bin, "pane", "list").Output()
+	raw, err := terminalExec(bin, "pane", "list").Output()
 	if err != nil {
 		return panes, err
 	}
@@ -175,7 +175,7 @@ func CreateWorkspaceSession(kind, sourcePane, mode string, confirmed bool, model
 	if filepath.IsAbs(directory) {
 		args = append(args, "--cwd", directory)
 	}
-	raw, err := execCommand(bin, args...).Output()
+	raw, err := terminalExec(bin, args...).Output()
 	if err != nil {
 		return "", err
 	}
@@ -214,7 +214,7 @@ func CreateWorkspaceSession(kind, sourcePane, mode string, confirmed bool, model
 			}
 			args[i] = "'" + strings.ReplaceAll(v, "'", "'\\''") + "'"
 		}
-		return id, execCommand(bin, "pane", "run", id, "exec "+strings.Join(args, " ")).Run()
+		return id, terminalExec(bin, "pane", "run", id, "exec "+strings.Join(args, " ")).Run()
 	}
 	if kind == "vibe" {
 		// Herdr does not offer a native agent-start kind for Vibe.
@@ -222,7 +222,7 @@ func CreateWorkspaceSession(kind, sourcePane, mode string, confirmed bool, model
 		if len(flags) > 0 {
 			quoted += " " + strings.Join(flags, " ")
 		}
-		if err := execCommand(bin, "pane", "run", id, quoted).Run(); err != nil {
+		if err := terminalExec(bin, "pane", "run", id, quoted).Run(); err != nil {
 			return id, err
 		}
 		// Its startup hook reports readiness after any workspace trust prompt has been handled.
@@ -246,7 +246,7 @@ func CreateWorkspaceSession(kind, sourcePane, mode string, confirmed bool, model
 	if len(flags) > 0 {
 		args = append(append(args, "--"), flags...)
 	}
-	err = execCommand(bin, args...).Run()
+	err = terminalExec(bin, args...).Run()
 	return id, err
 }
 
@@ -262,7 +262,7 @@ func CloseSession(id string) error {
 	}
 	for _, pane := range panes.Result.Panes {
 		if pane.PaneID == id {
-			return execCommand(bin, "pane", "close", id).Run()
+			return terminalExec(bin, "pane", "close", id).Run()
 		}
 	}
 	return ErrUnknownSession

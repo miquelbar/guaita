@@ -241,13 +241,13 @@ func permissionScreen(id string, meta paneMeta) string {
 	if meta.backend == "herdr" {
 		return readPane(FindHerdrBinary(), id)
 	}
-	out, _ := execCommand("tmux", "capture-pane", "-p", "-t", id).Output()
+	out, _ := terminalExec("tmux", "capture-pane", "-p", "-t", id).Output()
 	return string(out)
 }
 
 func permissionText(id string, meta paneMeta, text string) error {
 	if meta.backend == "herdr" {
-		return execCommand(FindHerdrBinary(), "pane", "send-text", id, text).Run()
+		return terminalExec(FindHerdrBinary(), "pane", "send-text", id, text).Run()
 	}
 	// Only fixed strings from the native controls above reach tmux.
 	return dispatchTerminalKey(id, "", "-l '"+text+"'")

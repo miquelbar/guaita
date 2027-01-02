@@ -100,16 +100,16 @@ func ReadScrollback(paneID string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		out, err := execCommand(bin, "capture-pane", "-p", "-t", paneID, "-S", "-").Output()
+		out, err := terminalExec(bin, "capture-pane", "-p", "-t", paneID, "-S", "-").Output()
 		return string(out), err
 	}
 	// ANSI reads are passive even when the requested history exceeds the screen height.
-	out, err := execCommand(FindHerdrBinary(), "pane", "read", paneID, "--source", "recent", "--format", "ansi", "--lines", "100000").Output()
+	out, err := terminalExec(FindHerdrBinary(), "pane", "read", paneID, "--source", "recent", "--format", "ansi", "--lines", "100000").Output()
 	return string(terminalEscapes.ReplaceAll(out, nil)), err
 }
 
 var (
-	execCommand       = exec.Command
+	execCommand       func(string, ...string) *exec.Cmd
 	lookPath          = exec.LookPath
 	activePaneMu      sync.RWMutex
 	lastActivePane    string
@@ -734,7 +734,7 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 	bin := FindHerdrBinary()
 
 	// 1. Check Herdr server status
-	cmdStatus := execCommand(bin, "status", "--json")
+	cmdStatus := terminalExec(bin, "status", "--json")
 	statusRaw, err := cmdStatus.Output()
 	if err != nil {
 		// Fallback check for legacy herdr-core format
@@ -771,7 +771,7 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 	nativeSessions := make(map[string]NativeSession)
 	paneDirectories := make(map[string]string)
 
-	if agentsRaw, agentErr := execCommand(bin, "agent", "list").Output(); agentErr == nil {
+	if agentsRaw, agentErr := terminalExec(bin, "agent", "list").Output(); agentErr == nil {
 		var agentsData agentListOutput
 		if json.Unmarshal(agentsRaw, &agentsData) == nil && len(agentsData.Result.Agents) > 0 {
 			for _, a := range agentsData.Result.Agents {
@@ -803,7 +803,7 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 	}
 
 	// 2b. Merge or fallback to `herdr pane list` so non-registered panes are also monitored
-	cmdPanes := execCommand(bin, "pane", "list")
+	cmdPanes := terminalExec(bin, "pane", "list")
 	panesRaw, panesErr := cmdPanes.Output()
 	if panesErr == nil {
 		var panesData paneListOutput
@@ -978,27 +978,25 @@ func SendActionToPane(paneID, action string) error {
 
 	switch strings.ToLower(cleanAction) {
 	case "approve", "y", "yes":
-		return execCommand(bin, "pane", "send-keys", paneID, "y", "enter").Run()
+		return terminalExec(bin, "pane", "send-keys", paneID, "y", "enter").Run()
 	case "reject", "n", "no":
-		return execCommand(bin, "pane", "send-keys", paneID, "n", "enter").Run()
+		return terminalExec(bin, "pane", "send-keys", paneID, "n", "enter").Run()
 	case "enter":
-		return execCommand(bin, "pane", "send-keys", paneID, "enter").Run()
+		return terminalExec(bin, "pane", "send-keys", paneID, "enter").Run()
 	case "esc", "escape":
-		return execCommand(bin, "pane", "send-keys", paneID, "esc").Run()
+		return terminalExec(bin, "pane", "send-keys", paneID, "esc").Run()
 	case "left", "right", "up", "down":
-		return execCommand(bin, "pane", "send-keys", paneID, strings.ToLower(cleanAction)).Run()
+		return terminalExec(bin, "pane", "send-keys", paneID, strings.ToLower(cleanAction)).Run()
 	default:
 		// Prefer native `herdr agent prompt` for AI agent panes so TUI apps submit instead of inserting a newline.
 		if isAgent {
-			if err := execCommand(bin, "agent", "prompt", paneID, cleanAction).Run(); err == nil {
-				return nil
-			}
+			return sendHerdrAgentMessage(bin, paneID, cleanAction, meta.agent)
 		}
 		// Fallback: send literal text WITHOUT trailing '\n', then press Enter key explicitly.
-		if err := execCommand(bin, "pane", "send-text", paneID, cleanAction).Run(); err != nil {
+		if err := terminalExec(bin, "pane", "send-text", paneID, cleanAction).Run(); err != nil {
 			return err
 		}
-		return execCommand(bin, "pane", "send-keys", paneID, "enter").Run()
+		return terminalExec(bin, "pane", "send-keys", paneID, "enter").Run()
 	}
 }
 
@@ -1030,15 +1028,15 @@ func SendMessageToPane(paneID, message string) error {
 		return ErrMultilineUnsupported
 	}
 	bin := FindHerdrBinary()
-	if err := execCommand(bin, "pane", "send-text", paneID, message).Run(); err != nil {
+	if err := terminalExec(bin, "pane", "send-text", paneID, message).Run(); err != nil {
 		return err
 	}
-	return execCommand(bin, "pane", "send-keys", paneID, "enter").Run()
+	return terminalExec(bin, "pane", "send-keys", paneID, "enter").Run()
 }
 
 func sendHerdrAgentMessage(bin, paneID, message, agent string) error {
 	// Herdr writes a bracketed paste and Enter as one submission.
-	if _, err := execCommand(bin, "agent", "prompt", paneID, message).Output(); err != nil {
+	if _, err := terminalExec(bin, "agent", "prompt", paneID, message).Output(); err != nil {
 		var exit *exec.ExitError
 		var reply struct {
 			Error struct{ Code string } `json:"error"`
@@ -1051,7 +1049,7 @@ func sendHerdrAgentMessage(bin, paneID, message, agent string) error {
 		if !waiting || kind != "question" || len(options) != 0 || !IsExplicitInputPrompt(prompt) {
 			return ErrAgentBlocked
 		}
-		return execCommand(bin, "pane", "run", paneID, message).Run()
+		return terminalExec(bin, "pane", "run", paneID, message).Run()
 	}
 	return nil
 }
@@ -1081,7 +1079,7 @@ func WatchAgentBlocked(stop <-chan struct{}, onBlocked func()) {
 		}
 
 		bin := FindHerdrBinary()
-		err := execCommand(bin, "agent", "wait", paneID, "--until", "blocked", "--timeout", "15000").Run()
+		err := terminalExec(bin, "agent", "wait", paneID, "--until", "blocked", "--timeout", "15000").Run()
 		if err == nil && onBlocked != nil {
 			onBlocked()
 		}
@@ -1102,7 +1100,7 @@ func getTmuxStatus(preferredPane string) (AgentStatus, []AgentStatus, bool) {
 
 	format := "#{pane_id}|#{pane_active}|#{session_attached}|#{pane_pid}|#{pid}|#{pane_current_command}|#{" +
 		tmuxActivityOption + "}|#{session_name}:#{window_index}.#{pane_index} #{pane_title}"
-	out, err := execCommand(tmuxBin, "list-panes", "-a", "-F", format).Output()
+	out, err := terminalExec(tmuxBin, "list-panes", "-a", "-F", format).Output()
 	if err != nil {
 		return AgentStatus{}, nil, false
 	}
@@ -1128,7 +1126,7 @@ func getTmuxStatus(preferredPane string) (AgentStatus, []AgentStatus, bool) {
 			terminalID = "tmux:" + parts[4] + ":" + parts[3]
 		}
 
-		readRaw, capErr := execCommand(tmuxBin, "capture-pane", "-p", "-t", id, "-S", "-80").Output()
+		readRaw, capErr := terminalExec(tmuxBin, "capture-pane", "-p", "-t", id, "-S", "-80").Output()
 		if capErr != nil {
 			continue
 		}
@@ -1220,7 +1218,7 @@ func getTmuxStatus(preferredPane string) (AgentStatus, []AgentStatus, bool) {
 	native := selected.TmuxSession
 	var dir string
 	if native.Value != "" {
-		if raw, err := execCommand(tmuxBin, "display-message", "-p", "-t", selected.PaneID, "#{pane_current_path}").Output(); err == nil {
+		if raw, err := terminalExec(tmuxBin, "display-message", "-p", "-t", selected.PaneID, "#{pane_current_path}").Output(); err == nil {
 			dir = strings.TrimSuffix(string(raw), "\n")
 		}
 	}
@@ -1253,20 +1251,20 @@ func sendTmuxAction(paneID, cleanAction string) error {
 
 	switch strings.ToLower(cleanAction) {
 	case "approve", "y", "yes":
-		return execCommand(tmuxBin, "send-keys", "-t", paneID, "y", "Enter").Run()
+		return terminalExec(tmuxBin, "send-keys", "-t", paneID, "y", "Enter").Run()
 	case "reject", "n", "no":
-		return execCommand(tmuxBin, "send-keys", "-t", paneID, "n", "Enter").Run()
+		return terminalExec(tmuxBin, "send-keys", "-t", paneID, "n", "Enter").Run()
 	case "enter":
-		return execCommand(tmuxBin, "send-keys", "-t", paneID, "Enter").Run()
+		return terminalExec(tmuxBin, "send-keys", "-t", paneID, "Enter").Run()
 	case "esc", "escape":
-		return execCommand(tmuxBin, "send-keys", "-t", paneID, "Escape").Run()
+		return terminalExec(tmuxBin, "send-keys", "-t", paneID, "Escape").Run()
 	case "left", "right", "up", "down":
 		direction := strings.ToLower(cleanAction)
-		return execCommand(tmuxBin, "send-keys", "-t", paneID, strings.ToUpper(direction[:1])+direction[1:]).Run()
+		return terminalExec(tmuxBin, "send-keys", "-t", paneID, strings.ToUpper(direction[:1])+direction[1:]).Run()
 	default:
-		if err := execCommand(tmuxBin, "send-keys", "-t", paneID, "-l", cleanAction).Run(); err != nil {
+		if err := terminalExec(tmuxBin, "send-keys", "-t", paneID, "-l", cleanAction).Run(); err != nil {
 			return err
 		}
-		return execCommand(tmuxBin, "send-keys", "-t", paneID, "Enter").Run()
+		return terminalExec(tmuxBin, "send-keys", "-t", paneID, "Enter").Run()
 	}
 }

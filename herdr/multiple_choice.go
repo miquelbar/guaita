@@ -307,7 +307,7 @@ func sendQuestionKeys(bin, pane string, keys []string) error {
 	if len(keys) == 0 {
 		return nil
 	}
-	return execCommand(bin, append([]string{"pane", "send-keys", pane}, keys...)...).Run()
+	return terminalExec(bin, append([]string{"pane", "send-keys", pane}, keys...)...).Run()
 }
 
 func cursorKeys(keys []string, from, to int) []string {
