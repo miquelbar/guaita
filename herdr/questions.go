@@ -340,7 +340,7 @@ var ErrQuestionChanged = errors.New("the question is no longer available")
 var ErrQuestionUnchanged = errors.New("the agent did not advance the question")
 var ErrQuestionOptionClipped = errors.New("Codex requires the entire option to be visible")
 
-var questionActions sync.Mutex
+var questionActions sync.Map
 
 // SendQuestionAction opens a collapsed form or applies a choice to the observed form.
 func SendQuestionAction(paneID, expectedID, choice string) error {
@@ -392,8 +392,10 @@ func SendObservedQuestion(paneID, expectedID, choice string, reply bool, observe
 		return ErrQuestionChanged
 	}
 
-	questionActions.Lock()
-	defer questionActions.Unlock()
+	if _, busy := questionActions.LoadOrStore(paneID, struct{}{}); busy {
+		return ErrQuestionChanged
+	}
+	defer questionActions.Delete(paneID)
 	bin := FindHerdrBinary()
 	output := readPane(bin, paneID)
 	_, kind, prompt, options := analyzePanePrompt(output, meta.agent, "", false)

@@ -69,6 +69,7 @@ type AgentStatus struct {
 }
 
 type paneMeta struct {
+	generation    uint64
 	isAgent       bool
 	backend       string
 	agent         string
@@ -732,10 +733,15 @@ func GetStatus() (AgentStatus, error) {
 // GetStatusWithPanes returns the selected pane's status, a list of all waiting panes (for multi-session alerts),
 // and populates status.Panes with every detected Herdr or tmux pane.
 func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error) {
+	return readInventory(context.Background(), preferredPane, false)
+}
+
+func readInventory(parent context.Context, preferredPane string, targetOnly bool) (AgentStatus, []AgentStatus, error) {
+	generation := inventorySequence.Add(1)
 	bin := FindHerdrBinary()
 
 	// One budget for the inventory, independent of the number of worker batches.
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 6*time.Second)
 	defer cancel()
 	// 1. Check Herdr server status
 	cmdStatus := terminalExecContext(ctx, bin, "status", "--json")
@@ -748,7 +754,7 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 			return legacyStatus, nil, nil
 		}
 		// Fallback to tmux if Herdr is unavailable
-		if tmuxStatus, tmuxWaiting, ok := getTmuxStatus(preferredPane); ok {
+		if tmuxStatus, tmuxWaiting, ok := readTmux(ctx, preferredPane, targetOnly, generation); ok {
 			return tmuxStatus, tmuxWaiting, nil
 		}
 		return AgentStatus{
@@ -779,6 +785,9 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 		var agentsData agentListOutput
 		if json.Unmarshal(agentsRaw, &agentsData) == nil && len(agentsData.Result.Agents) > 0 {
 			for _, a := range agentsData.Result.Agents {
+				if targetOnly && a.PaneID != preferredPane {
+					continue
+				}
 				title := a.TerminalTitle
 				if title == "" {
 					title = a.Agent
@@ -813,6 +822,9 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 		var panesData paneListOutput
 		if json.Unmarshal(panesRaw, &panesData) == nil {
 			for _, p := range panesData.Result.Panes {
+				if targetOnly && p.PaneID != preferredPane {
+					continue
+				}
 				if paneDirectories[p.PaneID] == "" {
 					paneDirectories[p.PaneID] = p.Directory
 				}
@@ -921,12 +933,14 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 	selected := panes[selectedIdx]
 	selectedMeta := metaMap[selected.PaneID]
 	activePaneMu.Lock()
-	lastActivePane = selected.PaneID
-	lastActiveIsAgent = selectedMeta.isAgent
-	activeBackend = "herdr"
+	if !targetOnly {
+		lastActivePane = selected.PaneID
+		lastActiveIsAgent = selectedMeta.isAgent
+		activeBackend = "herdr"
+	}
 	for k, v := range metaMap {
 		v.nativeSession = nativeSessions[k]
-		knownPanes[k] = v
+		rememberPane(k, v, generation)
 	}
 	activePaneMu.Unlock()
 
@@ -1113,6 +1127,10 @@ func WatchAgentBlocked(stop <-chan struct{}, onBlocked func()) {
 }
 
 func getTmuxStatus(preferredPane string) (AgentStatus, []AgentStatus, bool) {
+	return readTmux(context.Background(), preferredPane, false, inventorySequence.Add(1))
+}
+
+func readTmux(ctx context.Context, preferredPane string, targetOnly bool, generation uint64) (AgentStatus, []AgentStatus, bool) {
 	tmuxBin, err := lookPath("tmux")
 	if err != nil {
 		return AgentStatus{}, nil, false
@@ -1120,7 +1138,7 @@ func getTmuxStatus(preferredPane string) (AgentStatus, []AgentStatus, bool) {
 
 	format := "#{pane_id}|#{pane_active}|#{session_attached}|#{pane_pid}|#{pid}|#{pane_current_command}|#{" +
 		tmuxActivityOption + "}|#{session_name}:#{window_index}.#{pane_index} #{pane_title}"
-	out, err := terminalExec(tmuxBin, "list-panes", "-a", "-F", format).Output()
+	out, err := terminalExecContext(ctx, tmuxBin, "list-panes", "-a", "-F", format).Output()
 	if err != nil {
 		return AgentStatus{}, nil, false
 	}
@@ -1137,6 +1155,9 @@ func getTmuxStatus(preferredPane string) (AgentStatus, []AgentStatus, bool) {
 			continue
 		}
 		id := parts[0]
+		if targetOnly && id != preferredPane {
+			continue
+		}
 		focused := parts[1] == "1" && parts[2] == "1"
 		command := parts[5]
 		agent := tmuxAgent(command)
@@ -1146,7 +1167,7 @@ func getTmuxStatus(preferredPane string) (AgentStatus, []AgentStatus, bool) {
 			terminalID = "tmux:" + parts[4] + ":" + parts[3]
 		}
 
-		readRaw, capErr := terminalExec(tmuxBin, "capture-pane", "-p", "-t", id, "-S", "-80").Output()
+		readRaw, capErr := terminalExecContext(ctx, tmuxBin, "capture-pane", "-p", "-t", id, "-S", "-80").Output()
 		if capErr != nil {
 			continue
 		}
@@ -1228,18 +1249,20 @@ func getTmuxStatus(preferredPane string) (AgentStatus, []AgentStatus, bool) {
 	selected := panes[selectedIdx]
 
 	activePaneMu.Lock()
-	lastActivePane = selected.PaneID
-	lastActiveIsAgent = metadata[selected.PaneID].isAgent
-	activeBackend = "tmux"
+	if !targetOnly {
+		lastActivePane = selected.PaneID
+		lastActiveIsAgent = metadata[selected.PaneID].isAgent
+		activeBackend = "tmux"
+	}
 	for id, meta := range metadata {
-		knownPanes[id] = meta
+		rememberPane(id, meta, generation)
 	}
 	activePaneMu.Unlock()
 
 	native := selected.TmuxSession
 	var dir string
 	if native.Value != "" {
-		if raw, err := terminalExec(tmuxBin, "display-message", "-p", "-t", selected.PaneID, "#{pane_current_path}").Output(); err == nil {
+		if raw, err := terminalExecContext(ctx, tmuxBin, "display-message", "-p", "-t", selected.PaneID, "#{pane_current_path}").Output(); err == nil {
 			dir = strings.TrimSuffix(string(raw), "\n")
 		}
 	}
