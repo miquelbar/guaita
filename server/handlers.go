@@ -38,31 +38,32 @@ const (
 
 // Config specifies runtime parameters for the server.
 type Config struct {
-	Core            *herdr.Core
-	HistoryLinks    map[string]string
-	Backend         string
-	Version         string
-	SessionToken    string
-	AdminToken      string
-	SessionDays     int
-	PollInterval    time.Duration
-	LocalIP         string
-	Port            string
-	PublicURL       string
-	TrustProxy      bool
-	TLSEnabled      bool
-	Dispatcher      *notify.Dispatcher
-	WebPushStore    *notify.WebPushStore
-	TelegramToken   string
-	TelegramChatID  string
-	NtfyTopic       string
-	NtfyServer      string
-	TelegramEnabled bool
-	ConfigPath      string
-	SessionStore    *config.ProfileStore
-	RequestSources  []string
-	AttachLive      map[string]bool
-	ChatProviders   map[string]request.ChatProvider
+	RecoverCodexHistory bool
+	Core                *herdr.Core
+	HistoryLinks        map[string]string
+	Backend             string
+	Version             string
+	SessionToken        string
+	AdminToken          string
+	SessionDays         int
+	PollInterval        time.Duration
+	LocalIP             string
+	Port                string
+	PublicURL           string
+	TrustProxy          bool
+	TLSEnabled          bool
+	Dispatcher          *notify.Dispatcher
+	WebPushStore        *notify.WebPushStore
+	TelegramToken       string
+	TelegramChatID      string
+	NtfyTopic           string
+	NtfyServer          string
+	TelegramEnabled     bool
+	ConfigPath          string
+	SessionStore        *config.ProfileStore
+	RequestSources      []string
+	AttachLive          map[string]bool
+	ChatProviders       map[string]request.ChatProvider
 }
 
 type authFailureRecord struct {
@@ -166,6 +167,7 @@ type AuditEntry struct {
 
 // Server provides HTTP and WebSocket handlers for Guaita.
 type Server struct {
+	discovery             historyDiscovery
 	voiceBusy             atomic.Bool
 	attachmentBusy        atomic.Bool
 	messageSender         func(context.Context, herdr.AgentStatus, string) error
@@ -1120,6 +1122,7 @@ func (s *Server) StartMonitor(stop <-chan struct{}) {
 	for {
 		status, _, _, err := s.pollStatus()
 		if err == nil {
+			s.discoverHistory(ctx, status)
 			s.attachLive(ctx, status)
 			historyChecks = s.verifyLinkedPanes(status, historyChecks)
 			for _, paneID := range turns.observe(status.Panes) {
@@ -1323,8 +1326,15 @@ func (s *Server) sessionSnapshot(status herdr.AgentStatus, preferred string) wsP
 }
 
 func (s *Server) activitySnapshot(status herdr.AgentStatus) *herdr.ActivitySnapshot {
-	if history := s.historyReader.RecoverHistory(status, s.cfg.HistoryLinks); history != nil {
-		return history
+	if status.CodexActivity && status.NativeSession.Value == "" {
+		pin := s.cfg.HistoryLinks[herdr.ActivitySessionID(status)]
+		if pin != "" && !s.pinConflict(status, pin) {
+			if history := s.historyReader.VerifyThread(status, pin); history != nil {
+				return history
+			}
+		} else if history := s.discoveredHistory(status); history != nil {
+			return history
+		}
 	}
 	activity := s.activityReader.Snapshot(status)
 	if status.CodexActivity && activity != nil && activity.Messages != nil {
@@ -1646,7 +1656,7 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 		var err error
 		switch {
 		case composer:
-			err = s.deliverMessage(r.Context(), paneID, r.PostForm.Get("session_id"), r.PostForm.Get("terminal_revision"), clean, r.PostForm.Get("nonce"), false)
+			err = s.deliverMessage(r.Context(), paneID, r.PostForm.Get("session_id"), r.PostForm.Get("terminal_revision"), clean, messageAttempt{nonce: r.PostForm.Get("nonce"), history: r.PostForm.Get("history_session")})
 		default:
 			err = s.sendCoordinatedAction(r.Context(), paneID, clean)
 		}

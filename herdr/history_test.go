@@ -256,3 +256,21 @@ func TestHistoryRestartWithVisibleWebLinks(t *testing.T) {
 		t.Fatal("rewrote a link inside code")
 	}
 }
+
+func TestSplitViewMatchesPinnedQuestionAndFinalParagraph(t *testing.T) {
+	const prompt = "Check the inventory against the sample report."
+	const first = "The two inventory snapshots contain the same set of items and all original quantities."
+	const second = "The totals match the report and the final balance has been checked against the sample."
+	messages := []ActivityMessage{{Role: "user", Text: prompt}, {Role: "agent", Text: "Summary\n| Part | Quantity |\n| A | 2 |\n" + first + " " + second}}
+	screen := "› " + prompt + "  │‹ report.txt × + ›\n  ────────────\n  " + first + "\n  " + second + "\n\n  1 background terminal running · /ps to view · /stop to close"
+	for _, frame := range []string{screen, strings.Replace(screen, "\n\n  1", "\n  ↳ Follow-up queued\n\n  1", 1)} {
+		if _, ok := historyBoundary(messages, frame); !ok {
+			t.Fatal("split view hid confirmed conversation")
+		}
+	}
+	for _, bad := range []string{strings.Replace(screen, prompt, "Different prompt", 1), strings.Replace(screen, "balance", "quantity", 1), screen + "\n  A different conclusion.", strings.Replace(screen, first, "", 1)} {
+		if _, ok := historyBoundary(messages, bad); ok {
+			t.Fatal("conflicting split view accepted")
+		}
+	}
+}

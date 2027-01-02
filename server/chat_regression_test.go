@@ -437,6 +437,7 @@ let release;
 const fetch=async (url,{signal,body})=>{
  calls++;
  assert.match(body.get('nonce'),/^[0-9a-f]{32}$/);
+ assert.equal(body.get('history_session'),'history');
  if(calls===4)return new Promise(resolve=>release=()=>resolve({status:200,ok:true}));
  if(calls===5)assert.equal(body.get('pane_id'),'second');
  if(calls===1)return new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(signal.reason)));

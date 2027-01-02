@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -355,5 +356,42 @@ func TestDaemonTransportRecovery(t *testing.T) {
 	}
 	if sessions.Load() != 2 || writes.Load() != 0 {
 		t.Fatal(sessions.Load(), writes.Load())
+	}
+}
+
+func TestHistoryCandidatesUseReadOnlyDaemonMethods(t *testing.T) {
+	socket := fixtureSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		for {
+			var m rpcMessage
+			if c.ReadJSON(&m) != nil {
+				return
+			}
+			result := "{}"
+			switch m.Method {
+			case "initialize":
+			case "initialized":
+				continue
+			case "thread/loaded/list":
+				result = `{"data":["demo","child"]}`
+			case "thread/read":
+				result = `{"thread":{"id":"demo","cwd":"/sample","name":"Report","originator":"codex-tui"}}`
+				if strings.Contains(string(m.Params), "child") {
+					result = `{"thread":{"id":"child","parentThreadId":"demo"}}`
+				}
+			default:
+				t.Errorf("unexpected subscription or write %s", m.Method)
+				return
+			}
+			c.WriteJSON(map[string]any{"id": m.ID, "result": json.RawMessage(result)})
+		}
+	}))
+	rows, err := CodexDaemon(socket).HistoryCandidates(t.Context())
+	if err != nil || len(rows) != 1 || rows[0].ID != "demo" || rows[0].Cwd != "/sample" || rows[0].Name != "Report" || rows[0].Originator != "codex-tui" {
+		t.Fatal(rows, err)
 	}
 }

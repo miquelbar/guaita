@@ -92,6 +92,10 @@ func (s *Server) archiveView(status herdr.AgentStatus, activity *herdr.ActivityS
 		}
 		return nil
 	}
+	if s.pinConflict(status, id) || (activity != nil && activity.Recovered && activity.Session != key) {
+		s.archives.forget(key)
+		return nil
+	}
 	if activity != nil && activity.Recovered {
 		thread := s.archives.resolve(key, localTranscript{&s.historyReader, id})
 		activity.Session = thread.Metadata().ID

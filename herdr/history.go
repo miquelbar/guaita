@@ -106,6 +106,12 @@ func (reader *HistoryReader) read(id string) []ActivityMessage {
 	if reader.cache == nil {
 		reader.cache = make(map[string]historyWindow)
 	}
+	if len(reader.cache) >= 32 && cached.file == nil {
+		for old := range reader.cache {
+			delete(reader.cache, old)
+			break
+		}
+	}
 	reader.cache[id] = historyWindow{file: st, messages: bounded}
 	return bounded
 }
@@ -120,11 +126,19 @@ func (reader *HistoryReader) ReadThread(id string) []ActivityMessage {
 }
 
 func (reader *HistoryReader) RecoverHistory(status AgentStatus, links map[string]string) *ActivitySnapshot {
+	if len(links) == 0 {
+		return nil
+	}
+	return reader.VerifyThread(status, links[ActivitySessionID(status)])
+}
+
+// VerifyThread checks a host-selected candidate against the actual terminal.
+// The caller remains responsible for authorization and session scoping.
+func (reader *HistoryReader) VerifyThread(status AgentStatus, id string) *ActivitySnapshot {
 	if !status.CodexActivity || status.NativeSession.Value != "" || status.TerminalID == "" || status.PaneID == "" {
 		return nil
 	}
 	key := ActivitySessionID(status)
-	id := links[key]
 	if !nativeSessionID.MatchString(id) {
 		return nil
 	}
@@ -194,6 +208,9 @@ func historyBoundary(messages []ActivityMessage, output string) (int, bool) {
 						}
 					}
 					return 0, false
+				}
+				if last < 0 && j == latestUser && j < len(messages)-1 && matchesSplitView(full, line, row.text, messages[len(messages)-1]) {
+					return len(messages), true
 				}
 				if last < 0 && j == latestUser && j < len(messages)-1 && full == line && len(full) >= 24 {
 					_, tail, _ := strings.Cut(row.text, "\n")
@@ -393,3 +410,25 @@ func historyLines(original, body string) bool {
 	}
 	return false
 }
+
+// In a split view the pinned prompt shares a line with the tab strip.
+// A table can occupy the middle of the visible reply. Require the exact
+// latest prompt and a substantial, contiguous ending of the final answer.
+func matchesSplitView(prompt, line, body string, last ActivityMessage) bool {
+	if last.Role != "agent" || len(prompt) < 24 || !strings.HasPrefix(line, prompt+" │‹ ") || !strings.HasSuffix(line, " ›") {
+		return false
+	}
+	_, tail, ok := strings.Cut(body, "\n")
+	if !ok {
+		return false
+	}
+	tail = replyBody(backgroundFooter.ReplaceAllString(tail, ""))
+	lines := strings.Split(strings.TrimSpace(tail), "\n")
+	if len(lines) < 2 {
+		return false
+	}
+	end := codexActivityText(strings.Join(lines[len(lines)-2:], " "))
+	return len(end) >= 140 && strings.HasSuffix(terminalMarkdown(last.Text), end)
+}
+
+var backgroundFooter = regexp.MustCompile(`\n[ \t]*[0-9]+ background terminals? running · /ps to view · /stop to close[ \t]*$`)

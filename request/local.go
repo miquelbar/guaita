@@ -215,7 +215,31 @@ func (t *LocalThread) loaded(ctx context.Context) ([]string, error) {
 	return nil, ErrUnavailable
 }
 
+// LoadedThread keeps host-only metadata out of the public chat catalog.
+type LoadedThread struct {
+	ThreadInfo
+	Cwd, Originator, ParentThreadID string
+}
+
 func LoadedThreads(ctx context.Context, path string) ([]ThreadInfo, error) {
+	rows, err := loadedMetadata(ctx, path, false)
+	if err != nil {
+		return nil, err
+	}
+	var list []ThreadInfo
+	for _, row := range rows {
+		list = append(list, row.ThreadInfo)
+	}
+	return list, nil
+}
+
+// HistoryCandidates only reads metadata. An incomplete list cannot establish
+// a unique match, even if the first page contains an apparently exact title.
+func (d CodexDaemon) HistoryCandidates(ctx context.Context) ([]LoadedThread, error) {
+	return loadedMetadata(ctx, string(d), true)
+}
+
+func loadedMetadata(ctx context.Context, path string, complete bool) ([]LoadedThread, error) {
 	t, err := dialLocal(ctx, path, "", nil)
 	if err != nil {
 		return nil, err
@@ -225,16 +249,20 @@ func LoadedThreads(ctx context.Context, path string) ([]ThreadInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	var list []ThreadInfo
+	if complete && len(ids) > 64 {
+		return nil, ErrUnavailable
+	}
+	var list []LoadedThread
 	for _, id := range ids[:min(len(ids), 64)] {
-		var r struct {
-			Thread struct {
-				ThreadInfo
-				ParentThreadID string
+		var r struct{ Thread LoadedThread }
+		if t.call(ctx, "thread/read", map[string]string{"threadId": id}, &r) != nil || r.Thread.ID != id {
+			if complete {
+				return nil, ErrUnavailable
 			}
+			continue
 		}
-		if t.call(ctx, "thread/read", map[string]string{"threadId": id}, &r) == nil && r.Thread.ID == id && r.Thread.ParentThreadID == "" {
-			list = append(list, r.Thread.ThreadInfo)
+		if r.Thread.ParentThreadID == "" {
+			list = append(list, r.Thread)
 		}
 	}
 	return list, nil

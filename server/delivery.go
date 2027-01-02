@@ -77,19 +77,27 @@ func (s *Server) withTarget(ctx context.Context, id string, write func(herdr.Age
 }
 
 func (s *Server) sendConversationMessage(ctx context.Context, id, session, revision, message string) error {
-	return s.deliverMessage(ctx, id, session, revision, message, "", false)
+	return s.deliverMessage(ctx, id, session, revision, message, messageAttempt{})
 }
 
-func (s *Server) deliverMessage(ctx context.Context, id, session, revision, message, nonce string, files bool) error {
+type messageAttempt struct {
+	nonce, history string
+	files          bool
+}
+
+func (s *Server) deliverMessage(ctx context.Context, id, session, revision, message string, attempt messageAttempt) error {
 	err := s.withTarget(ctx, id, func(st herdr.AgentStatus, _ observedPrompt) error {
 		if st.Waiting || herdr.ActivitySessionID(st) != session || !s.acceptsTerminalRevision(st, revision) {
+			return herdr.ErrAgentBlocked
+		}
+		if attempt.history != "" && !s.matchesDisplayedHistory(st, attempt.history) {
 			return herdr.ErrAgentBlocked
 		}
 		for _, p := range st.Panes {
 			if p.PaneID != id {
 				continue
 			}
-			if p.Waiting || files && (p.Agent == "" || p.Backend == "core") {
+			if p.Waiting || attempt.files && (p.Agent == "" || p.Backend == "core") {
 				return herdr.ErrAgentBlocked
 			}
 			if err := ctx.Err(); err != nil {
@@ -98,8 +106,8 @@ func (s *Server) deliverMessage(ctx context.Context, id, session, revision, mess
 			if s.isNativeRequest(st.NativeSession) {
 				return herdr.ErrAgentBlocked
 			}
-			if nonce != "" {
-				if err := s.deliveries.ReserveTerminal(session, nonce); err != nil {
+			if attempt.nonce != "" {
+				if err := s.deliveries.ReserveTerminal(session, attempt.nonce); err != nil {
 					return herdr.ErrSubmissionUnconfirmed
 				}
 				if err := ctx.Err(); err != nil {
