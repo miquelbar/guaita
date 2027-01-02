@@ -2665,7 +2665,7 @@ const workspaceScript = attachmentScript + `
         });
 
         function describe(pane) {
-            if (pane.waiting || pane.agent_state === 'blocked') {
+            if (pane.waiting) {
                 return ['waiting', pane.prompt_type === 'question' ? 'Waiting for reply' : 'Needs attention'];
             }
             switch (pane.agent_state) {

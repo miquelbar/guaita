@@ -274,6 +274,11 @@ func questionOverlay(lines []string, blockStarts []bool) (string, []PromptOption
 			break
 		}
 		if !questionSubmitHint.MatchString(lines[i]) {
+			// A form only owns input while its controls end the live frame.
+			// A later response, composer or queue supersedes it.
+			if !codexQuestionHint.MatchString(lines[i]) && !asyncQuestionNavigation.MatchString(lines[i]) && !tuiBorderRegex.MatchString(lines[i]) && !tuiFooterHintRegex.MatchString(lines[i]) {
+				break
+			}
 			continue
 		}
 		for j := i - 1; j >= 0; j-- {

@@ -184,6 +184,23 @@ func IsCodexQuestion(kind string) bool {
 	return kind == PromptPendingQuestion || kind == PromptCodexChoice || kind == PromptCodexReply
 }
 
+func idleCodexComposer(lines []string) bool {
+	model := false
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := lines[i]
+		switch {
+		case line == "› Ask Codex to do anything":
+			return model
+		case codexScreenModel.MatchString(line):
+			model = true
+		case tuiBorderRegex.MatchString(line), codexQuestionFooter.MatchString(line), tuiFooterHintRegex.MatchString(line):
+		default:
+			return false
+		}
+	}
+	return false
+}
+
 func analyzePanePrompt(output, agent, state string, blocked bool) (bool, string, string, []PromptOption) {
 	if strings.EqualFold(agent, "codex") {
 		output = withoutCodexSidebar(output)
@@ -218,22 +235,15 @@ func analyzePanePrompt(output, agent, state string, blocked bool) (bool, string,
 			return true, PromptNumberedChoice, prompt, options
 		}
 	}
-	// A stale blocked flag can survive the return to an empty composer.
-	// Keep checking for real menus and queued questions above the footer.
-	if blocked && strings.EqualFold(agent, "codex") {
-		lines := strings.Split(lastNonEmptyLines(output, 6), "\n")
-		for i, line := range lines {
-			if line != "› Ask Codex to do anything" || i+1 == len(lines) || !codexScreenModel.MatchString(lines[i+1]) {
-				continue
+	// The main composer replaces expanded controls. A collapsed queue
+	// can still be active directly above it, even while work continues.
+	if strings.EqualFold(agent, "codex") {
+		lines := strings.Split(lastNonEmptyLines(output, 10), "\n")
+		if idleCodexComposer(lines) {
+			if pending := pendingQuestionText(lines); pending != "" {
+				return true, PromptPendingQuestion, pending, nil
 			}
-			blocked = false
-			for _, footer := range lines[i+2:] {
-				if !codexQuestionFooter.MatchString(footer) {
-					blocked = true
-					break
-				}
-			}
-			break
+			return false, "", "", nil
 		}
 	}
 	waiting, kind, prompt, options := analyzePrompt(output, state, blocked)

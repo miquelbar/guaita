@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -135,5 +136,23 @@ func TestIdleComposerWithSidebar(t *testing.T) {
 	}
 	if waiting, kind, _, _ := observeTerminalPrompt("? 1 question\n⇧← to answer"+footer, "codex", "blocked", "herdr", 1, true); !waiting || kind != PromptPendingQuestion {
 		t.Fatalf("lost queued question: %v %q", waiting, kind)
+	}
+}
+
+func TestCompletedQuestionDoesNotOwnComposer(t *testing.T) {
+	const form = "Question 1/1 (1 unanswered)\nWhich color?\n› 1. Blue\n  2. Green\nenter to submit all | ←/→ to navigate questions"
+	const footer = "\n› Ask Codex to do anything\n  GPT-example medium · Main"
+	for _, state := range []string{"working", "idle", "blocked"} {
+		for _, tail := range []string{"\n• Blue selected.", "\n• Blue selected.\n" + footer, footer, "\n• Finished.\n› Ask Codex to do anything\n─────\n  GPT-example medium · Main"} {
+			wait, kind, _, _ := observeTerminalPrompt(form+tail, "codex", state, "herdr", 2, state == "blocked")
+			wantReview := state == "blocked" && !strings.Contains(tail, "Ask Codex")
+			if wait != wantReview || wait && kind != PromptTerminalReview {
+				t.Errorf("state %s tail %q retained %s", state, tail, kind)
+			}
+		}
+		_, kind, _, _ := observeTerminalPrompt(form+"\n• Done.\n? 1 question\n⇧← to answer"+footer, "codex", state, "herdr", 2, state == "blocked")
+		if kind != PromptPendingQuestion {
+			t.Errorf("new queue hidden by %s", kind)
+		}
 	}
 }
