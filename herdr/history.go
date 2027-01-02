@@ -135,6 +135,17 @@ func (reader *HistoryReader) RecoverHistory(status AgentStatus, links map[string
 // VerifyThread checks a host-selected candidate against the actual terminal.
 // The caller remains responsible for authorization and session scoping.
 func (reader *HistoryReader) VerifyThread(status AgentStatus, id string) *ActivitySnapshot {
+	return reader.verify(status, id, false, false)
+}
+
+// VerifyLoadedThread requires a unique active daemon thread matching the
+// workspace and title. Only this additional evidence permits a full reply
+// to restore a conversation when the question has scrolled off the screen.
+func (reader *HistoryReader) VerifyLoadedThread(status AgentStatus, id string, previouslyVerified bool) *ActivitySnapshot {
+	return reader.verify(status, id, true, previouslyVerified)
+}
+
+func (reader *HistoryReader) verify(status AgentStatus, id string, loaded, previouslyVerified bool) *ActivitySnapshot {
 	if !status.CodexActivity || status.NativeSession.Value != "" || status.TerminalID == "" || status.PaneID == "" {
 		return nil
 	}
@@ -144,10 +155,37 @@ func (reader *HistoryReader) VerifyThread(status AgentStatus, id string) *Activi
 	}
 	messages := reader.read(id)
 	first, ok := historyBoundary(messages, status.Output)
+	if !ok && loaded && len(messages) > 0 {
+		ok = MatchesFinalReply(messages, status.Output)
+		if !ok && previouslyVerified {
+			agrees, observed := CodexActivityAgrees(messages, status.Output)
+			ok = !observed || agrees
+		}
+	}
 	if !ok {
 		return nil
 	}
 	return &ActivitySnapshot{Session: key, Terminal: terminalDigest(status.TerminalID), Messages: &messages, Earlier: first, Recovered: true}
+}
+
+// MatchesFinalReply is additional evidence only for a unique, loaded
+// daemon thread with a matching workspace and title. A collapsed turn can
+// leave just the final answer. Require the complete latest answer, with
+// distinct substantive lines, and never rely on a matching prefix.
+func MatchesFinalReply(messages []ActivityMessage, output string) bool {
+	if len(messages) < 2 || messages[len(messages)-1].Role != "agent" {
+		return false
+	}
+	rows := captureRows(output, true)
+	if len(rows) != 1 || rows[0].hint != "agent" {
+		return false
+	}
+	body := strings.TrimSpace(rows[0].text)
+	if replyBody(body) != body {
+		return false
+	}
+	original := messages[len(messages)-1].Text
+	return historyLines(terminalMarkdown(original), body) && historyReply(original, body)
 }
 
 // A terminal can change threads without changing its ID. Require two ordered
@@ -322,7 +360,10 @@ func historyReply(original, body string) bool {
 	if !strings.HasPrefix(expected, codexActivityText(first)) || !strings.Contains(expected, "|") || !strings.ContainsAny(visible, "━─│") {
 		return false
 	}
-	return tableContents(expected) == tableContents(visible)
+	// A reply may contain both a Markdown list and a table. Compare the
+	// rendered bullets as well as the complete table and its conclusion.
+	cells := tableContents(visible)
+	return tableContents(expected) == cells || tableContents(terminalMarkdown(original)) == cells
 }
 
 var historyLink = regexp.MustCompile(`\[([^\]]+)\]\((https?://[^)]+)\)`)
@@ -385,7 +426,16 @@ func historyParagraphs(original, body string) bool {
 		return historyLines(raw, body)
 	}
 	rendered := terminalMarkdown(original)
-	return strings.HasSuffix(rendered, visible) && historyLines(rendered, body)
+	if !historyLines(rendered, body) {
+		return false
+	}
+	if strings.HasSuffix(rendered, visible) {
+		return true
+	}
+	// The pinned question can remain visible after the response marker
+	// scrolls off. Check the entire rendered suffix, including table cells.
+	return strings.Contains(rendered, "|") && strings.ContainsAny(visible, "━─│") &&
+		strings.HasSuffix(tableContents(rendered), tableContents(visible))
 }
 
 func historyLines(original, body string) bool {

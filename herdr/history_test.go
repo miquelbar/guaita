@@ -274,3 +274,35 @@ func TestSplitViewMatchesPinnedQuestionAndFinalParagraph(t *testing.T) {
 		}
 	}
 }
+
+func TestFinishedTurnWithListAndRenderedTable(t *testing.T) {
+	const prompt = "Review the sample report and compare the latest shipment totals."
+	const first = "The updated inventory report includes the following corrections for the west warehouse."
+	const last = "Both warehouses now agree with the signed manifest and the shipment is ready for dispatch."
+	const answer = first + "\n\n- Recounted all packages.\n- Replaced missing labels.\n\n| Warehouse | Packages |\n|---|---:|\n| West | 150 |\n| East | 47 |\n\n" + last
+	const table = "Warehouse Packages\n  ━━━━━━━━━ ━━━━━━━━\n  West      150\n  East      47"
+	const screen = first + "\n\n  • Recounted all packages.\n  • Replaced missing labels.\n\n  " + table + "\n\n  " + last
+	ms := []ActivityMessage{{Role: "user", Text: prompt}, {Role: "agent", Text: answer}}
+	collapsed := "▸ Activity\n• " + screen
+	if !MatchesFinalReply(ms, collapsed) {
+		t.Fatal("complete rendered answer hidden after turn completion")
+	}
+	if _, ok := historyBoundary(ms, collapsed); ok {
+		t.Fatal("one reply was accepted without a loaded thread")
+	}
+	pinned := "› " + prompt + "\n  " + screen
+	if _, ok := historyBoundary(ms, pinned); !ok {
+		t.Fatal("pinned question and table lost the transcript")
+	}
+	for _, bad := range []string{strings.Replace(screen, "150", "151", 1), screen + "\n  Correction: do not dispatch.", strings.Replace(screen, "East", "South", 1)} {
+		if MatchesFinalReply(ms, "• "+bad) {
+			t.Fatal("accepted a conflicting final answer")
+		}
+		if _, ok := historyBoundary(ms, "› "+prompt+"\n  "+bad); ok {
+			t.Fatal("accepted a conflicting visible suffix")
+		}
+	}
+	if MatchesFinalReply(ms, "› Other request\n"+collapsed) || MatchesFinalReply(append(ms, ActivityMessage{Role: "user", Text: "Another request"}), collapsed) {
+		t.Fatal("other turn inherited the transcript")
+	}
+}

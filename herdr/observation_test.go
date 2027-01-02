@@ -16,7 +16,7 @@ func TestTargetReadIsIndependentOfOtherCaptures(t *testing.T) {
 		reply := "{}"
 		switch args[0] + " " + args[1] {
 		case "agent list":
-			reply = `{"result":{"agents":[{"pane_id":"slow","terminal_id":"old","agent":"sample"},{"pane_id":"fast","terminal_id":"two","agent":"sample"}]}}`
+			reply = `{"result":{"agents":[{"pane_id":"slow","terminal_id":"old","agent":"sample"},{"pane_id":"fast","terminal_id":"two","agent":"sample","terminal_title":"✓ Sample","terminal_title_stripped":"Sample"}]}}`
 		case "pane list":
 			reply = `{"result":{"panes":[{"pane_id":"slow","terminal_id":"replacement"},{"pane_id":"fast","terminal_id":"two","agent":"sample"}]}}`
 		case "pane read":
@@ -26,7 +26,7 @@ func TestTargetReadIsIndependentOfOtherCaptures(t *testing.T) {
 		return exec.Command("printf", "%s", reply)
 	}
 	st, err := ReadTarget(t.Context(), "auto", nil, "fast")
-	if err != nil || st.PaneID != "fast" || len(st.Panes) != 1 || len(captures) != 1 || captures[0] != "fast" || lastActivePane != "slow" {
+	if err != nil || st.PaneID != "fast" || st.Title != "Sample" || len(st.Panes) != 1 || len(captures) != 1 || captures[0] != "fast" || lastActivePane != "slow" {
 		t.Fatal(st, err, captures, lastActivePane)
 	}
 	if _, err := ReadTarget(t.Context(), "auto", nil, "slow"); err == nil {

@@ -1,6 +1,7 @@
 package herdr
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -169,6 +170,7 @@ type agentListOutput struct {
 			PaneID        string        `json:"pane_id"`
 			TerminalID    string        `json:"terminal_id"`
 			TerminalTitle string        `json:"terminal_title"`
+			StrippedTitle string        `json:"terminal_title_stripped"`
 			CompletionSeq uint64        `json:"completion_seq"`
 			StateSeq      uint64        `json:"state_change_seq"`
 			NativeSession NativeSession `json:"agent_session"`
@@ -186,6 +188,7 @@ type paneListOutput struct {
 			AgentStatus   string        `json:"agent_status"`
 			Focused       bool          `json:"focused"`
 			TerminalTitle string        `json:"terminal_title"`
+			StrippedTitle string        `json:"terminal_title_stripped"`
 			TerminalID    string        `json:"terminal_id"`
 			WorkspaceID   string        `json:"workspace_id"`
 			Directory     string        `json:"cwd"`
@@ -789,10 +792,9 @@ func readInventory(parent context.Context, preferredPane string, targetOnly bool
 				if targetOnly && a.PaneID != preferredPane {
 					continue
 				}
-				title := a.TerminalTitle
-				if title == "" {
-					title = a.Agent
-				}
+				// Activity decorations change at the end of a turn, independently
+				// of the conversation. Prefer the backend's stable title.
+				title := cmp.Or(a.StrippedTitle, a.TerminalTitle, a.Agent)
 				panes = append(panes, PaneSummary{
 					PaneID:        a.PaneID,
 					Title:         title,
@@ -846,7 +848,7 @@ func readInventory(parent context.Context, preferredPane string, targetOnly bool
 				}
 				panes = append(panes, PaneSummary{
 					PaneID:     p.PaneID,
-					Title:      p.TerminalTitle,
+					Title:      cmp.Or(p.StrippedTitle, p.TerminalTitle),
 					Agent:      p.Agent,
 					AgentState: p.AgentStatus,
 					Waiting:    p.AgentStatus == "blocked",

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -108,5 +109,48 @@ func TestRecoverUnboundConversationFromLoadedThread(t *testing.T) {
 	s.discovery.publish([]request.LoadedThread{duplicate})
 	if v := s.sessionSnapshot(st, ""); v.Archive != nil || v.Activity.Messages != nil || s.matchesDisplayedHistory(st, attempt.history) {
 		t.Fatal("previous archive survived a thread switch")
+	}
+}
+
+func TestHistorySurvivesCompletedTurnAndColdBrowser(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	root := filepath.Join(home, "sessions", "2026", "01", "01")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const first = "The updated inventory report includes the following corrections for the west warehouse."
+	const last = "Both warehouses now agree with the signed manifest and the shipment is ready for dispatch."
+	const answer = first + "\n\n- Checked both sites.\n\n| Site | Count |\n|---|---:|\n| West | 150 |\n\n" + last
+	const visible = first + "\n\n  • Checked both sites.\n\n  Site Count\n  ━━━━ ━━━━━\n  West 150\n\n  " + last
+	const prompt = "Check the shipment counts against the order."
+	raw := `{"type":"event_msg","payload":{"type":"user_message","message":"` + prompt + `"}}
+{"type":"event_msg","payload":{"type":"agent_message","message":` + strconv.Quote(answer) + `}}
+`
+	if err := os.WriteFile(filepath.Join(root, "rollout-demo-inventory.jsonl"), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	st := herdr.AgentStatus{TerminalID: "one", PaneID: "p", HerdrOnline: true, CodexActivity: true, Title: "Report | sample", WorkingDir: "/sample", AgentState: "done", Panes: []herdr.PaneSummary{{PaneID: "p", TerminalID: "one", Backend: "herdr", Agent: "codex"}}}
+	rows := []request.LoadedThread{{ThreadInfo: request.ThreadInfo{ID: "inventory", Name: "Report"}, Cwd: "/sample", Originator: "codex-tui"}}
+	s := New(Config{RecoverCodexHistory: true})
+	check := func(output string) {
+		t.Helper()
+		st.Output = output
+		v := s.sessionSnapshot(st, "")
+		if v.Activity == nil || v.Activity.Messages == nil || len(*v.Activity.Messages) != 2 || (*v.Activity.Messages)[1].Text != answer || v.Delivery != nil {
+			t.Fatal("missing or changed completed transcript")
+		}
+	}
+	s.discovery.publish(rows)
+	check("› " + prompt + "\n• " + visible)
+	check("▸ Activity\n• " + visible)
+	s = New(Config{RecoverCodexHistory: true})
+	s.discovery.publish(rows)
+	check("▸ Activity\n• " + visible)
+	check("Working")
+	check("› " + prompt + "\n  " + visible)
+	s.discovery.publish(nil)
+	if s.sessionSnapshot(st, "").Activity.Messages != nil {
+		t.Fatal("lost daemon identity still exposed history")
 	}
 }

@@ -50,7 +50,12 @@ func (s *Server) discoverHistory(ctx context.Context, status herdr.AgentStatus) 
 			defer cancel()
 			rows, err := daemon.HistoryCandidates(ctx)
 			if err != nil {
-				rows = nil
+				// A failed read is not an authoritative empty inventory.
+				// Keep the previous deadline, never extend it on failure.
+				d.mu.Lock()
+				d.busy = false
+				d.mu.Unlock()
+				return
 			}
 			d.publish(rows)
 			// Capture an exchange before it scrolls out of an unselected pane.
@@ -150,16 +155,7 @@ func (s *Server) discoveredHistory(st herdr.AgentStatus) *herdr.ActivitySnapshot
 	if !active {
 		return nil
 	}
-	snapshot := s.historyReader.VerifyThread(st, id)
-	if snapshot == nil && previous.id == id {
-		// A transient redraw may hide the exchange. A conflicting visible turn
-		// immediately removes the old association.
-		messages := s.historyReader.ReadThread(id)
-		agrees, observed := herdr.CodexActivityAgrees(messages, st.Output)
-		if len(messages) > 0 && (!observed || agrees) {
-			snapshot = &herdr.ActivitySnapshot{Recovered: true, Messages: &messages}
-		}
-	}
+	snapshot := s.historyReader.VerifyLoadedThread(st, id, previous.id == id)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.threads[title] != id || !time.Now().Before(d.expires) {
