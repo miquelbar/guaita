@@ -470,6 +470,14 @@ const guard=setTimeout(()=>process.exit(1),2000);
  resumeDeferred();
  assert.equal(calls,3);
  assert.equal(drafts.size,1);
+ captureMissing=true;
+ updateSendButton();
+ assert.equal(sendButton.disabled,true);
+ await click();
+ assert.equal(calls,3);
+ assert.equal(drafts.get(draftKey).text,'Example');
+ captureMissing=false;
+ updateSendButton();
  const pending=click();
  assert.equal(input.readOnly,true);
  active='second'; draftKey='second-draft';
@@ -548,5 +556,32 @@ const fetch=async (url,{signal})=>signal.throwIfAborted();
 `
 	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
+	}
+}
+
+func TestReviewLabelsSeparateDeliveryFromManualInput(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	start := strings.Index(workspaceScript, "function captureUnavailable(")
+	end := strings.Index(workspaceScript, "const conversationClock")
+	script := workspaceScript[start:end] + `
+const assert=require('node:assert/strict');
+const data={pane_id:'first',panes:[{pane_id:'first'},{pane_id:'other',capture_missing:true}]};
+assert.equal(captureUnavailable(data),false);
+data.panes[0].capture_missing=true;
+assert.equal(captureUnavailable(data),true);
+assert.equal(reviewLabel(data),'Review in Terminal');
+for(const state of ['sending','advanced','unconfirmed']){
+ data.interaction={state};
+ assert.notEqual(reviewLabel(data),'Review in Terminal');
+ assert.notEqual(activeQuestionText(data),'This session needs your input.');
+}
+data.native_request=true;
+assert.equal(reviewLabel(data),'Answer in Requests');
+`
+	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
 	}
 }

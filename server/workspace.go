@@ -1425,9 +1425,24 @@ const workspaceScript = attachmentScript + `
         return data.waiting && (Boolean(data.interaction) || ['question', 'terminal_review'].includes(data.prompt_type));
     }
 
+    function captureUnavailable(data) {
+        return Boolean(data.panes?.some(pane => pane.pane_id === data.pane_id && pane.capture_missing));
+    }
+
+    function reviewLabel(data) {
+        if (data.native_request) return 'Answer in Requests';
+        switch (data.interaction?.state) {
+            case 'sending': return 'Sending response…';
+            case 'advanced': return 'Answered · Waiting for terminal';
+            case 'unconfirmed': return 'Delivery unconfirmed';
+            default: return 'Review in Terminal';
+        }
+    }
+
     function activeQuestionText(data) {
+        if (data.interaction?.state === 'sending') return 'Waiting for the agent to confirm your response.';
         if (data.interaction?.state === 'unconfirmed') return 'The agent did not confirm the response. Review the current prompt in Terminal.';
-        if (data.interaction?.state === 'advanced') return 'The agent advanced. Review the current prompt in Terminal.';
+        if (data.interaction?.state === 'advanced') return 'Response accepted. Waiting for the terminal to refresh.';
         const text = data.prompt_text || 'This session needs your input.';
         if (data.prompt_type === 'pending_question' && data.question_id) {
             return text.replace(/ Press Shift\+Left in Codex to open the question form\.$/, '');
@@ -2617,8 +2632,8 @@ const workspaceScript = attachmentScript + `
             clearButton.disabled = !active || (!draft && !attachments.ready()) || input.readOnly || pendingSelection !== null || changingSessions;
             const retry = needsReview(draft);
             sendButton.textContent = deferred ? 'Cancel' : inFlight.get(active)?.composer ? 'Sending…' : retry ? 'Retry' : 'Send';
-            sendButton.title = deferred ? 'Cancel verification and keep draft' : retry ? reviewSubmission : terminalRevision && !delivery ? 'Waiting for thread verification' : 'Send';
-            sendButton.disabled = recording || !connected || !active || (Boolean(activeQuestion) && !acceptsQuestionReply) || pendingSelection !== null ||
+            sendButton.title = captureMissing ? 'Waiting for a fresh terminal capture' : deferred ? 'Cancel verification and keep draft' : retry ? reviewSubmission : terminalRevision && !delivery ? 'Waiting for thread verification' : 'Send';
+            sendButton.disabled = captureMissing || recording || !connected || !active || (Boolean(activeQuestion) && !acceptsQuestionReply) || pendingSelection !== null ||
                 sending || changingSessions || (!input.value.trim() && (activeQuestion || !attachments.ready())) || draftContextChanged(draft);
             launchModel.disabled = launchMode.disabled = agent.disabled = createButton.disabled = !connected || !herdrAvailable || !agent.value ||
                 loadingAgents || changingSessions || pendingSelection !== null;
@@ -2662,6 +2677,7 @@ const workspaceScript = attachmentScript + `
         });
 
         function describe(pane) {
+            if (pane.capture_missing && !pane.decision) return ['unknown', 'Waiting for terminal'];
             if (pane.waiting) {
                 return ['waiting', pane.prompt_type === 'question' ? 'Waiting for reply' : 'Needs attention'];
             }
@@ -3033,6 +3049,7 @@ const workspaceScript = attachmentScript + `
         window.addEventListener('pagehide', cancelDeferred);
 
         const inFlight = new Map();
+        let captureMissing = false;
 
         function cancelDeferred() {
             if (!deferred) return;
@@ -3059,6 +3076,10 @@ const workspaceScript = attachmentScript + `
         }
 
         async function send(action, composer = false, label = '', questionID = '', terminalKey = false, retry = false) {
+            if (captureMissing) {
+                report('Terminal unavailable. Draft kept.', true);
+                return;
+            }
             if (composer && deferred) return;
             const sentKey = draftKey;
             const sharing = composer && !activeQuestion && attachments.ready();
@@ -3287,13 +3308,14 @@ const workspaceScript = attachmentScript + `
             },
             update(data) {
                 connected = true;
+                captureMissing = captureUnavailable(data);
                 const missingReview = data.waiting && data.prompt_type === 'terminal_review' && !data.interaction;
                 const nextQuestion = data.interaction?.id || (missingReview ? 'terminal-review' : '');
                 if (activeQuestion !== nextQuestion && status.textContent === 'Opening question…') report('');
                 activeQuestion = nextQuestion;
                 acceptsQuestionReply = data.interaction?.input === 'reply';
                 for (const key of form.parentElement.querySelectorAll('[data-terminal-key]')) {
-                    key.disabled = Boolean(data.native_request) || missingReview || Boolean(data.interaction && data.interaction.input !== 'review');
+                    key.disabled = captureMissing || data.interaction?.state === 'sending' || Boolean(data.native_request) || missingReview || Boolean(data.interaction && data.interaction.input !== 'review');
                 }
                 const next = data.pane_id || '';
                 selected = data.selected_pane || '';
@@ -3349,7 +3371,7 @@ const workspaceScript = attachmentScript + `
                 updateChat(data.chats || []);
                 updatePermissions(data,activeSession);
                 renderList(panes);
-                if (data.waiting || data.native_request) cancelDeferred();
+                if (captureMissing || data.waiting || data.native_request) cancelDeferred();
                 else resumeDeferred();
                 updateSendButton();
             }

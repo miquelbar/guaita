@@ -558,8 +558,14 @@ const mobileTemplate = `<!DOCTYPE html>
         if (isOffline) {
             stateLabel = 'Backend offline';
             stateColor = 'var(--text-dim)';
+        } else if (data.selected_pane && !data.pane_id) {
+            stateLabel = 'Session unavailable · Choose a session';
+            stateColor = 'var(--warning)';
+        } else if (captureUnavailable(data) && !data.native_request) {
+            stateLabel = 'Waiting for terminal';
+            stateColor = 'var(--warning)';
         } else if (reviewOnly) {
-            stateLabel = data.native_request ? 'Answer in Requests' : 'Review in Terminal';
+            stateLabel = reviewLabel(data);
             stateColor = 'var(--warning)';
         } else if (isPendingQuestion || isQuestion) {
             stateLabel = isPendingQuestion ? 'Question pending' : isGuardedChoice ? 'Choice required' : 'Waiting for reply';
@@ -620,7 +626,7 @@ const mobileTemplate = `<!DOCTYPE html>
                 if (btnFocusReplyMobile) btnFocusReplyMobile.style.display = '';
                 questionPillsMobile.style.display = isPendingQuestion || reviewOnly ? 'none' : 'grid';
                 if (mobileForm) mobileForm.classList.toggle('awaiting-reply', !isPendingQuestion && !reviewOnly);
-                if (userInputEl) userInputEl.placeholder = reviewOnly ? (data.native_request ? 'Answer in Requests' : 'Review in Terminal') :
+                if (userInputEl) userInputEl.placeholder = reviewOnly ? reviewLabel(data) :
                     isPendingQuestion ? 'Open the question in Chat' : 'Write your reply';
             } else {
                 approvalCard.classList.remove('question-mode');
@@ -1576,8 +1582,12 @@ const adminTemplate = `<!DOCTYPE html>
 
         if (isOffline) {
             setSessionState(paneBadge, 'Offline · No active session', 'var(--text-dim)');
+        } else if (data.selected_pane && !data.pane_id) {
+            setSessionState(paneBadge, 'Session unavailable · Choose a session', 'var(--warning)');
+        } else if (captureUnavailable(data) && !data.native_request) {
+            setSessionState(paneBadge, 'Waiting for terminal', 'var(--warning)');
         } else if (reviewOnly) {
-            setSessionState(paneBadge, data.native_request ? 'Answer in Requests' : 'Review in Terminal', 'var(--warning)');
+            setSessionState(paneBadge, reviewLabel(data), 'var(--warning)');
         } else if (isPendingQuestion) {
             setSessionState(paneBadge, 'Question pending', 'var(--warning)');
         } else if (isQuestion) {
@@ -1636,7 +1646,7 @@ const adminTemplate = `<!DOCTYPE html>
                 if (btnFocusReplyAdmin) btnFocusReplyAdmin.style.display = '';
                 questionActionsAdmin.style.display = isPendingQuestion || reviewOnly ? 'none' : 'flex';
                 if (adminInputPill) adminInputPill.classList.toggle('awaiting-reply', !isPendingQuestion && !reviewOnly);
-                if (adminInputEl) adminInputEl.placeholder = reviewOnly ? (data.native_request ? 'Answer in Requests' : 'Review in Terminal') :
+                if (adminInputEl) adminInputEl.placeholder = reviewOnly ? reviewLabel(data) :
                     isPendingQuestion ? 'Open the question in Chat' : 'Write your reply';
             } else {
                 approvalBanner.classList.remove('question-mode');
