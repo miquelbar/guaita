@@ -341,7 +341,7 @@ func TestHistoryComposerKeepsDraftOnConflict(t *testing.T) {
 	if err != nil {
 		t.Skip("node unavailable")
 	}
-	start := strings.Index(workspaceScript, "function cancelDeferred()")
+	start := strings.Index(workspaceScript, "const inFlight = new Map();")
 	end := strings.Index(workspaceScript[start:], "clearButton.addEventListener(")
 	script := workspaceScript[start:start+end] + `
 const assert=require('node:assert/strict');
@@ -351,7 +351,7 @@ let terminalRevision='revision',transcriptID='history',deferred=null,delivery=nu
 const drafts=new Map([[draftKey,{text:'Example',questionID:''}]]),attachments={ready:()=>false};
 const dictation={active:()=>false},draftContextChanged=()=>false,needsReview=()=>false;
 const activeQuestion='',connected=true,pendingSelection=null,changingSessions=false,confirmsSubmission=false;
-let sending=false,sendingDraftPane='',openingQuestion='',queuedChoice=null,terminal=false;
+let terminal=false;
 const report=()=>{},showDraft=()=>{},updateSendButton=()=>{},viewURL=x=>x;
 const shell={classList:{contains:()=>terminal}},linked=null,latestMessages=[];
 const writes=[];
@@ -396,7 +396,7 @@ const fetch=async (url,{body})=>{
  assert.equal(JSON.parse(writes[3].body).revision,'new');
  assert.equal(deferred,null);
  assert.equal(drafts.get(draftKey).text,'Example');
- assert.equal(sending,false);
+ assert.equal(inFlight.size,0);
 })().catch(err=>{console.error(err);process.exitCode=1});
 `
 	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
@@ -418,23 +418,26 @@ let submit;
 const form={addEventListener:(_,fn)=>submit=fn};
 ` + part("function needsReview(", "function confirmReviewedDraft(") +
 		part("function updateSendButton()", "function setOpen(") +
-		part("function cancelDeferred()", "clearButton.addEventListener(") +
+		part("const inFlight = new Map();", "clearButton.addEventListener(") +
 		part("form.addEventListener('submit', event => {\n            event.preventDefault();\n            if (deferred)", "input.addEventListener('keydown',") + `
 const assert=require('node:assert/strict');
-const active='pane',draftKey='draft',sessionID='live',fileSession='',transcriptID='history';
+let active='pane',draftKey='draft',sessionID='live',fileSession='',transcriptID='history';
 const drafts=new Map([[draftKey,{text:'Example',questionID:''}]]),draftsToReview=new Map();
 const input={value:'Example'},sendButton={},clearButton={},restoreButton={},settingsButton={};
 const list={querySelectorAll:()=>[]},launchModel={},launchMode={},agent={},createButton={},herdrAvailable=false;
 const dictation={active:()=>false,update:()=>false},attachments={ready:()=>false,update(){}};
 const activeQuestion='',connected=true,pendingSelection=null,changingSessions=false,confirmsSubmission=false;
-let sending=false,sendingDraftPane='',openingQuestion='',queuedChoice=null,deferred=null,delivery=null,terminalRevision='';
+let deferred=null,delivery=null,terminalRevision='';
 const report=()=>{},showDraft=()=>{},viewURL=x=>x,draftContextChanged=()=>false,onSend=()=>{},onSuccess=null;
 const shell={classList:{contains:()=>false}},linked=null,latestMessages=[],reviewSubmission='unconfirmed';
 let calls=0;
 const click=()=>submit({preventDefault(){},submitter:sendButton});
 const AbortSignal={timeout(ms){assert.equal(ms,20000);return globalThis.AbortSignal.timeout(5)}};
-const fetch=async (url,{signal})=>{
+let release;
+const fetch=async (url,{signal,body})=>{
  calls++;
+ if(calls===4)return new Promise(resolve=>release=()=>resolve({status:200,ok:true}));
+ if(calls===5)assert.equal(body.get('pane_id'),'second');
  if(calls===1)return new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(signal.reason)));
  return calls===2?{status:504,ok:false}:{status:200,ok:true};
 };
@@ -467,6 +470,25 @@ const guard=setTimeout(()=>process.exit(1),2000);
  resumeDeferred();
  assert.equal(calls,3);
  assert.equal(drafts.size,1);
+ const pending=click();
+ assert.equal(input.readOnly,true);
+ active='second'; draftKey='second-draft';
+ drafts.set(draftKey,{text:'Second',questionID:''});
+ input.value='Second';
+ updateSendButton();
+ assert.equal(sendButton.disabled,false);
+ assert.equal(input.readOnly,false);
+ await click();
+ assert.equal(drafts.has(draftKey),false);
+ active='pane';draftKey='draft';
+ updateSendButton();
+ assert.equal(sendButton.disabled,true);
+ assert.equal(drafts.get(draftKey).text,'Example');
+ release();
+ await pending;
+ assert.equal(input.readOnly,false);
+ assert.equal(calls,5);
+ assert.equal(inFlight.size,0);
  clearTimeout(guard);
 })().catch(err=>{console.error(err);process.exit(1)});
 `

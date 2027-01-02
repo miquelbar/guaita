@@ -1,6 +1,7 @@
 package herdr
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -733,8 +734,11 @@ func GetStatus() (AgentStatus, error) {
 func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error) {
 	bin := FindHerdrBinary()
 
+	// One budget for the inventory, independent of the number of worker batches.
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
 	// 1. Check Herdr server status
-	cmdStatus := terminalExec(bin, "status", "--json")
+	cmdStatus := terminalExecContext(ctx, bin, "status", "--json")
 	statusRaw, err := cmdStatus.Output()
 	if err != nil {
 		// Fallback check for legacy herdr-core format
@@ -771,7 +775,7 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 	nativeSessions := make(map[string]NativeSession)
 	paneDirectories := make(map[string]string)
 
-	if agentsRaw, agentErr := terminalExec(bin, "agent", "list").Output(); agentErr == nil {
+	if agentsRaw, agentErr := terminalExecContext(ctx, bin, "agent", "list").Output(); agentErr == nil {
 		var agentsData agentListOutput
 		if json.Unmarshal(agentsRaw, &agentsData) == nil && len(agentsData.Result.Agents) > 0 {
 			for _, a := range agentsData.Result.Agents {
@@ -803,7 +807,7 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 	}
 
 	// 2b. Merge or fallback to `herdr pane list` so non-registered panes are also monitored
-	cmdPanes := terminalExec(bin, "pane", "list")
+	cmdPanes := terminalExecContext(ctx, bin, "pane", "list")
 	panesRaw, panesErr := cmdPanes.Output()
 	if panesErr == nil {
 		var panesData paneListOutput
@@ -860,7 +864,7 @@ func GetStatusWithPanes(preferredPane string) (AgentStatus, []AgentStatus, error
 	}
 
 	// 3. Read and analyze all panes so prompts/questions on unfocused panes are always detected and notified
-	outputs := readPaneBatch(bin, panes, readPane)
+	outputs := readPaneBatch(bin, panes, func(bin, id string) string { return readPaneContext(ctx, bin, id) })
 	waitingStatuses := make([]AgentStatus, 0)
 	for i := range panes {
 		pOut := outputs[i]
@@ -990,7 +994,7 @@ func SendActionToPane(paneID, action string) error {
 	default:
 		// Prefer native `herdr agent prompt` for AI agent panes so TUI apps submit instead of inserting a newline.
 		if isAgent {
-			return sendHerdrAgentMessage(bin, paneID, cleanAction, meta.agent)
+			return sendHerdrAgentMessage(context.Background(), bin, paneID, cleanAction, meta.agent)
 		}
 		// Fallback: send literal text WITHOUT trailing '\n', then press Enter key explicitly.
 		if err := terminalExec(bin, "pane", "send-text", paneID, cleanAction).Run(); err != nil {
@@ -1002,6 +1006,16 @@ func SendActionToPane(paneID, action string) error {
 
 // SendMessageToPane submits a literal message without interpreting it as an approval or key.
 func SendMessageToPane(paneID, message string) error {
+	return sendMessage(context.Background(), paneID, message, nil)
+}
+
+// SendObservedMessage rejects recycled destinations if polling refreshes
+// the pane registry between validation and dispatch.
+func SendObservedMessage(ctx context.Context, status AgentStatus, message string) error {
+	return sendMessage(ctx, status.PaneID, message, &status)
+}
+
+func sendMessage(ctx context.Context, paneID, message string, observed *AgentStatus) error {
 	activePaneMu.RLock()
 	meta, ok := knownPanes[paneID]
 	activePaneMu.RUnlock()
@@ -1011,15 +1025,21 @@ func SendMessageToPane(paneID, message string) error {
 		}
 		return errors.New("unknown pane")
 	}
+	if observed != nil && (observed.TerminalID != meta.terminalID || observed.NativeSession != meta.nativeSession) {
+		return ErrAgentBlocked
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if meta.blocked {
 		return ErrAgentBlocked
 	}
 	if meta.backend == "herdr" && meta.isAgent {
 		bin := FindHerdrBinary()
 		if strings.EqualFold(meta.agent, "codex") {
-			return sendCodexMessage(bin, paneID, message, meta)
+			return sendCodexMessage(ctx, bin, paneID, message, meta)
 		}
-		return sendHerdrAgentMessage(bin, paneID, message, meta.agent)
+		return sendHerdrAgentMessage(ctx, bin, paneID, message, meta.agent)
 	}
 	if meta.backend == "tmux" {
 		return sendTmuxMessage(paneID, message, meta)
@@ -1028,15 +1048,15 @@ func SendMessageToPane(paneID, message string) error {
 		return ErrMultilineUnsupported
 	}
 	bin := FindHerdrBinary()
-	if err := terminalExec(bin, "pane", "send-text", paneID, message).Run(); err != nil {
+	if err := terminalExecContext(ctx, bin, "pane", "send-text", paneID, message).Run(); err != nil {
 		return err
 	}
-	return terminalExec(bin, "pane", "send-keys", paneID, "enter").Run()
+	return terminalExecContext(ctx, bin, "pane", "send-keys", paneID, "enter").Run()
 }
 
-func sendHerdrAgentMessage(bin, paneID, message, agent string) error {
+func sendHerdrAgentMessage(ctx context.Context, bin, paneID, message, agent string) error {
 	// Herdr writes a bracketed paste and Enter as one submission.
-	if _, err := terminalExec(bin, "agent", "prompt", paneID, message).Output(); err != nil {
+	if _, err := terminalExecContext(ctx, bin, "agent", "prompt", paneID, message).Output(); err != nil {
 		var exit *exec.ExitError
 		var reply struct {
 			Error struct{ Code string } `json:"error"`
@@ -1045,11 +1065,11 @@ func sendHerdrAgentMessage(bin, paneID, message, agent string) error {
 			return err
 		}
 		// A plain write-in prompt accepts direct text. Structured choices use their own reviewed actions.
-		waiting, kind, prompt, options := analyzePanePrompt(readPane(bin, paneID), agent, "blocked", true)
+		waiting, kind, prompt, options := analyzePanePrompt(readPaneContext(ctx, bin, paneID), agent, "blocked", true)
 		if !waiting || kind != "question" || len(options) != 0 || !IsExplicitInputPrompt(prompt) {
 			return ErrAgentBlocked
 		}
-		return terminalExec(bin, "pane", "run", paneID, message).Run()
+		return terminalExecContext(ctx, bin, "pane", "run", paneID, message).Run()
 	}
 	return nil
 }
@@ -1151,12 +1171,13 @@ func getTmuxStatus(preferredPane string) (AgentStatus, []AgentStatus, bool) {
 			TerminalID:    terminalID,
 		})
 		outputs[id] = outputText
+		panes[len(panes)-1].TmuxSession = tmuxNativeSession(agent, parts[6], parts[3])
 		metadata[id] = paneMeta{
+			terminalID: terminalID, nativeSession: panes[len(panes)-1].TmuxSession,
 			isAgent: agent != "", backend: "tmux", agent: agent, command: command,
 			panePID: parts[3], serverPID: parts[4],
 			blocked: isWaiting,
 		}
-		panes[len(panes)-1].TmuxSession = tmuxNativeSession(agent, parts[6], parts[3])
 
 		if isWaiting {
 			waitingStatuses = append(waitingStatuses, AgentStatus{

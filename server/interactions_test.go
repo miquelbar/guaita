@@ -146,7 +146,7 @@ func TestContinuationSharesWebAndNotificationLifecycle(t *testing.T) {
 	if err := srv.HandleTelegramAction(source, action); err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.sendObservedQuestion(pane, status.PromptID, "continue", false); !errors.Is(err, herdr.ErrQuestionChanged) || calls != 1 {
+	if err := srv.sendObservedQuestion(t.Context(), pane, status.PromptID, "continue", false); !errors.Is(err, herdr.ErrQuestionChanged) || calls != 1 {
 		t.Fatalf("web dispatched a duplicate notification response, err=%v calls=%d", err, calls)
 	}
 	updated, _, _, _ := srv.pollStatus()
@@ -173,19 +173,19 @@ func TestCodexApprovalSurvivesRedrawWithoutAcceptingStaleClicks(t *testing.T) {
 
 	first, _, _, _ := srv.pollStatus()
 	state.Waiting, state.Panes[0].Waiting = false, false
-	if err := srv.sendObservedQuestion(pane, first.PromptID, "1", false); !errors.Is(err, herdr.ErrQuestionChanged) || calls != 0 {
+	if err := srv.sendObservedQuestion(t.Context(), pane, first.PromptID, "1", false); !errors.Is(err, herdr.ErrQuestionChanged) || calls != 0 {
 		t.Fatalf("redraw accepted an unverified approval: %v, %d writes", err, calls)
 	}
 	state.Waiting, state.Panes[0].Waiting = true, true
-	if err := srv.sendObservedQuestion(pane, first.PromptID, "1", false); err != nil || calls != 1 {
+	if err := srv.sendObservedQuestion(t.Context(), pane, first.PromptID, "1", false); err != nil || calls != 1 {
 		t.Fatalf("restored picker rejected the original approval: %v, %d writes", err, calls)
 	}
-	if err := srv.sendObservedQuestion(pane, first.PromptID, "1", false); !errors.Is(err, herdr.ErrQuestionChanged) || calls != 1 {
+	if err := srv.sendObservedQuestion(t.Context(), pane, first.PromptID, "1", false); !errors.Is(err, herdr.ErrQuestionChanged) || calls != 1 {
 		t.Fatalf("consumed approval was sent twice: %v, %d writes", err, calls)
 	}
 	state.StateSeq++
 	state.Panes[0].StateSeq++
-	if err := srv.sendObservedQuestion(pane, first.PromptID, "1", false); !errors.Is(err, herdr.ErrQuestionChanged) || calls != 1 {
+	if err := srv.sendObservedQuestion(t.Context(), pane, first.PromptID, "1", false); !errors.Is(err, herdr.ErrQuestionChanged) || calls != 1 {
 		t.Fatalf("new picker accepted its predecessor's approval: %v, %d writes", err, calls)
 	}
 }
@@ -225,11 +225,11 @@ func TestQuestionLifecycleBinding(t *testing.T) {
 			if (before.PromptID == next.PromptID) != tc.allowed {
 				t.Fatal("incorrect request identity")
 			}
-			err := s.sendObservedQuestion("p", before.PromptID, "Blue", true)
+			err := s.sendObservedQuestion(t.Context(), "p", before.PromptID, "Blue", true)
 			if tc.allowed && (err != nil || sent != 1) || !tc.allowed && (err == nil || sent != 0) {
 				t.Fatalf("writes=%d err=%v", sent, err)
 			}
-			if s.sendObservedQuestion("p", before.PromptID, "Blue", true) == nil {
+			if s.sendObservedQuestion(t.Context(), "p", before.PromptID, "Blue", true) == nil {
 				t.Error("duplicate response accepted")
 			}
 		})

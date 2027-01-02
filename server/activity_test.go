@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -186,7 +187,8 @@ func TestTerminalDeliveryRequiresFreshDestination(t *testing.T) {
 	s := New(Config{HistoryLinks: map[string]string{key: "fixture"}, RequestSources: []string{request.Codex}})
 	s.statusProvider = func() (herdr.AgentStatus, error) { return st, nil }
 	writes := 0
-	s.messageSender = func(pane, text string) error {
+	s.messageSender = func(_ context.Context, status herdr.AgentStatus, text string) error {
+		pane := status.PaneID
 		if pane != "one" || text != "sample message" {
 			t.Fatal("wrong destination or body")
 		}
@@ -200,7 +202,7 @@ func TestTerminalDeliveryRequiresFreshDestination(t *testing.T) {
 	check := func(session, token string, want bool) {
 		t.Helper()
 		before := writes
-		err := s.sendConversationMessage("one", session, token, "sample message")
+		err := s.sendConversationMessage(t.Context(), "one", session, token, "sample message")
 		if (err == nil) != want || want && writes != before+1 || !want && writes != before {
 			t.Fatalf("unexpected delivery: %v, writes: %d", err, writes)
 		}
@@ -212,7 +214,7 @@ func TestTerminalDeliveryRequiresFreshDestination(t *testing.T) {
 	s.requests.Open(request.Request{ID: "ask", Source: request.Codex, Session: "fixture", Questions: []request.Question{{Text: "Example?"}}}, nil)
 	check(key, revision, false)
 	s.requests.Resolve("ask")
-	if s.offerAttachments(attachmentOffer{Pane: "one", Session: key}, "sample message") != 409 || writes != 1 {
+	if s.offerAttachments(t.Context(), attachmentOffer{Pane: "one", Session: key}, "sample message") != 409 || writes != 1 {
 		t.Fatal("file bypass")
 	}
 	st.Output = "changed"

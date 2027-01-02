@@ -20,7 +20,7 @@ func TestMobileDecisionAndFollowUp(t *testing.T) {
 		t.Skip("set GUAITA_TEST_BROWSER to run the mobile browser test")
 	}
 	const transport = `<script>
- let socket, writes=[];
+ let socket, writes=[], release;
  window.WebSocket=class {constructor(){socket=this;this.readyState=1} close(){} send(){}};
  const state={pane_id:'demo',attachment_session:'sample',title:'Reading list',
     panes:[{pane_id:'demo',backend:'herdr',title:'Reading list',agent:'sample'}],
@@ -28,7 +28,9 @@ func TestMobileDecisionAndFollowUp(t *testing.T) {
     output:'Three tests passed',waiting:false};
  window.fetch=async (url,options={})=>{
    if(String(url).includes('/action')){
-     writes.push(new URLSearchParams(options.body));return new Response('ok');
+     writes.push(new URLSearchParams(options.body));
+     if(writes.length===3)await new Promise(resolve=>release=resolve);
+     return new Response('ok');
    }
    if(String(url).includes('/api/terminal'))return new Response(state.output);
    return Response.json(state);
@@ -107,6 +109,22 @@ func TestMobileDecisionAndFollowUp(t *testing.T) {
    if(!body().querySelector('input[type=range]').hidden)return;
    await frame({});
    if(body()||writes.length!==2)return;
+   const send=document.querySelector('#mobileInputForm .session-send');
+   const type=text=>{draft.value=text;draft.dispatchEvent(new Event('input',{bubbles:true}))};
+   type('First draft');
+   send.click();
+   if(!send.disabled||!draft.readOnly||!release)return;
+   await frame(other);
+   type('Second draft');
+   if(send.disabled||draft.readOnly)return;
+   send.click();
+   await delay();
+   if(writes.length!==4||writes[3].get('pane_id')!=='other'||draft.value)return;
+   await frame({});
+   if(!send.disabled||draft.value!=='First draft')return;
+   release();
+   await delay();
+   if(draft.value||draft.readOnly||writes.length!==4)return;
    document.body.dataset.flow='passed';
  });
  </script>`
@@ -124,9 +142,9 @@ func TestMobileDecisionAndFollowUp(t *testing.T) {
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, chrome, "--headless", "--disable-background-networking", "--no-first-run", "--user-data-dir="+t.TempDir(), "--window-size=390,800", "--virtual-time-budget=4500", "--dump-dom", srv.URL)
+	cmd := exec.CommandContext(ctx, chrome, "--headless", "--disable-background-networking", "--no-first-run", "--user-data-dir="+t.TempDir(), "--window-size=390,800", "--virtual-time-budget=6000", "--dump-dom", srv.URL)
 	out, err := cmd.Output()
 	if err != nil || !strings.Contains(string(out), `data-flow="passed"`) {
-		t.Fatal("mobile decision, terminal check or follow-up failed")
+		t.Fatalf("mobile decision, terminal check or follow-up failed (browser error %v)", err)
 	}
 }

@@ -2367,10 +2367,6 @@ const workspaceScript = attachmentScript + `
         let selected = '';
         let pendingSelection = null;
         let selectionTimer;
-        let sending = false;
-        let sendingDraftPane = '';
-        let openingQuestion = '';
-        let queuedChoice = null;
         let listSignature = '';
         let terminalRevision = '', transcriptID = '', delivery = null, deferred = null;
         let connected = false;
@@ -2608,18 +2604,19 @@ const workspaceScript = attachmentScript + `
         }
 
         function updateSendButton() {
+            const sending = inFlight.has(active);
             const draft = drafts.get(draftKey);
             restoreButton.hidden = Boolean(draft) || !draftsToReview.has(draftKey) || pendingSelection !== null || changingSessions;
             settingsButton.disabled = !connected || (!active && !linked) || sending || changingSessions || pendingSelection !== null || dictation.active();
             const recording = dictation.update(JSON.stringify([active, sessionID, activeQuestion]),
                 connected && active && !sending && !changingSessions && pendingSelection === null &&
                 (!activeQuestion || acceptsQuestionReply) && !draftContextChanged(draft));
-            input.readOnly = recording || Boolean(sendingDraftPane && sendingDraftPane === active);
+            input.readOnly = recording || Boolean(inFlight.get(active)?.composer);
             restoreButton.disabled = sending || recording;
             attachments.update(fileSession,connected && active && !terminalRevision && !activeQuestion && !recording && !sending && !changingSessions && pendingSelection === null && !draftContextChanged(draft));
             clearButton.disabled = !active || (!draft && !attachments.ready()) || input.readOnly || pendingSelection !== null || changingSessions;
             const retry = needsReview(draft);
-            sendButton.textContent = deferred ? 'Cancel' : sendingDraftPane && sendingDraftPane === active ? 'Sending…' : retry ? 'Retry' : 'Send';
+            sendButton.textContent = deferred ? 'Cancel' : inFlight.get(active)?.composer ? 'Sending…' : retry ? 'Retry' : 'Send';
             sendButton.title = deferred ? 'Cancel verification and keep draft' : retry ? reviewSubmission : terminalRevision && !delivery ? 'Waiting for thread verification' : 'Send';
             sendButton.disabled = recording || !connected || !active || (Boolean(activeQuestion) && !acceptsQuestionReply) || pendingSelection !== null ||
                 sending || changingSessions || (!input.value.trim() && (activeQuestion || !attachments.ready())) || draftContextChanged(draft);
@@ -2652,7 +2649,7 @@ const workspaceScript = attachmentScript + `
         }
 
         function showDraft() {
-            input.readOnly = Boolean(sendingDraftPane && sendingDraftPane === active);
+            input.readOnly = Boolean(inFlight.get(active)?.composer);
             const text = drafts.get(draftKey)?.text || '';
             if (input.value !== text) input.value = text;
             resizeDraft();
@@ -2696,7 +2693,7 @@ const workspaceScript = attachmentScript + `
 
         const review = mountReview(settings, () => {
             const provider = linked && chat.review(linked.key);
-            const available = connected && !changingSessions && pendingSelection===null && !sending &&
+            const available = connected && !changingSessions && pendingSelection===null && !inFlight.has(active) &&
                 !dictation.active() && !expiredLink && !awaitingLink && !deferred;
             const canDraft = available && (linked ? provider?.draft : active && !activeQuestion && !liveData?.waiting && !liveData?.native_request &&
                 !input.readOnly && !draftContextChanged(drafts.get(draftKey)) && !needsReview(drafts.get(draftKey)));
@@ -3034,6 +3031,8 @@ const workspaceScript = attachmentScript + `
         terminalButton.addEventListener('click', cancelDeferred);
         window.addEventListener('pagehide', cancelDeferred);
 
+        const inFlight = new Map();
+
         function cancelDeferred() {
             if (!deferred) return;
             clearTimeout(deferred.timer);
@@ -3046,7 +3045,7 @@ const workspaceScript = attachmentScript + `
             if (!deferred) return;
             const job = deferred;
             if (Date.now() >= job.until || !connected || job.key !== draftKey || drafts.get(job.key) !== job.draft ||
-                activeQuestion || pendingSelection !== null || changingSessions || linked || sending ||
+                activeQuestion || pendingSelection !== null || changingSessions || linked || inFlight.has(active) ||
                 shell.classList.contains('terminal-mode') || (job.thread && job.thread !== transcriptID)) {
                 cancelDeferred();
                 return;
@@ -3074,10 +3073,11 @@ const workspaceScript = attachmentScript + `
                 report(pending ? pendingSubmission : reviewSubmission, !pending);
                 return;
             }
-            if (sending) {
-                if (openingQuestion && questionID && questionID === activeQuestion &&
-                    questionID !== openingQuestion && action !== 'open') {
-                    queuedChoice = { action, label, questionID, pane: active };
+            const current = inFlight.get(active);
+            if (current) {
+                if (current.openingQuestion && questionID && questionID === activeQuestion &&
+                    questionID !== current.openingQuestion && action !== 'open') {
+                    current.queuedChoice = { action, label, questionID, pane: active };
                     report('Sending choice…');
                 }
                 return;
@@ -3122,15 +3122,12 @@ const workspaceScript = attachmentScript + `
                 }
             }
             if (composer && action.includes('\n')) params.set('multiline', '1');
-            sending = true;
-            if (composer) {
-                sendingDraftPane = target;
-                showDraft();
-            }
-            openingQuestion = !composer && action === 'open' ? questionID : '';
-            report(openingQuestion ? 'Opening question…' : 'Sending…');
-            updateSendButton();
+            const job = { composer, openingQuestion: !composer && action === 'open' ? questionID : '' };
+            inFlight.set(target, job);
             try {
+                if (composer) showDraft();
+                report(job.openingQuestion ? 'Opening question…' : 'Sending…');
+                updateSendButton();
                 const at = new Date();
                 if (sharing) {
                     const result = await attachments.share(target,action);
@@ -3212,14 +3209,11 @@ const workspaceScript = attachmentScript + `
             } catch (error) {
                 if (active === target && pendingSelection === null) report(error.message || 'Could not send.', true);
             } finally {
-                sending = false;
-                sendingDraftPane = '';
+                inFlight.delete(target);
                 if (composer && active === target) showDraft();
-                openingQuestion = '';
-                const next = queuedChoice;
-                queuedChoice = null;
+                const next = job.queuedChoice;
                 updateSendButton();
-                if (next && next.pane === active && next.questionID === activeQuestion) {
+                if (next && next.pane === active && targetSession === sessionID && next.questionID === activeQuestion) {
                     send(next.action, false, next.label, next.questionID);
                 }
             }
@@ -3236,7 +3230,7 @@ const workspaceScript = attachmentScript + `
         });
         restoreButton.addEventListener('click', () => {
             const review = draftsToReview.get(draftKey);
-            if (sending || drafts.has(draftKey) || !review) return;
+            if (inFlight.has(active) || drafts.has(draftKey) || !review) return;
             drafts.set(draftKey, review.draft);
             showDraft();
             report(review.pending ? pendingSubmission : reviewSubmission, !review.pending);
@@ -3250,7 +3244,7 @@ const workspaceScript = attachmentScript + `
                 const questionID = drafts.get(draftKey)?.questionID ?? replyTarget();
                 const draft = { text: input.value, questionID };
                 drafts.set(draftKey, draft);
-                if (!sending && needsReview(draft)) {
+                if (!inFlight.has(active) && needsReview(draft)) {
                     const pending = draftsToReview.get(draftKey).pending;
                     report(pending ? pendingSubmission : reviewSubmission, !pending);
                 }
@@ -3340,7 +3334,7 @@ const workspaceScript = attachmentScript + `
                 fileSession = activeSession?.agent && activeSession.backend !== 'core' ? data.attachment_session || '' : '';
                 confirmsSubmission = Boolean(data.codex_activity && activeSession?.backend === 'herdr');
                 confirmReviewedDraft();
-                if (!sending && draftContextChanged(drafts.get(draftKey))) report(staleDraft, true);
+                if (!inFlight.has(active) && draftContextChanged(drafts.get(draftKey))) report(staleDraft, true);
                 else if (status.textContent === staleDraft) report('');
                 sourcePane = activeSession?.backend === 'herdr' ? active : '';
                 herdrAvailable = panes.some(pane => pane.backend === 'herdr') || (data.herdr_online && !panes.length);

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -26,7 +27,7 @@ type attachmentOffer struct {
 
 var safeExtension = regexp.MustCompile("^[a-z0-9]{1,12}$")
 
-func (s *Server) offerAttachments(offer attachmentOffer, prompt string) int {
+func (s *Server) offerAttachments(ctx context.Context, offer attachmentOffer, prompt string) int {
 	s.promptMu.Lock()
 	defer s.promptMu.Unlock()
 	status, _, _, err := s.pollStatusLocked(offer.Pane)
@@ -40,7 +41,7 @@ func (s *Server) offerAttachments(offer attachmentOffer, prompt string) int {
 		if pane.PaneID != offer.Pane || pane.Backend == "core" || pane.Agent == "" || pane.Waiting || pane.CaptureMissing {
 			continue
 		}
-		err = s.messageSender(pane.PaneID, prompt)
+		err = s.sendMessageLocked(ctx, status, prompt)
 		switch {
 		case err == nil:
 			return 200
@@ -140,7 +141,7 @@ func (s *Server) handleAttachments(w http.ResponseWriter, r *http.Request) {
 		reject(401)
 		return
 	}
-	code := s.offerAttachments(offer, prompt)
+	code := s.offerAttachments(r.Context(), offer, prompt)
 	if code >= 400 {
 		reject(code)
 		return

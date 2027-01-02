@@ -156,3 +156,24 @@ func TestCompletedQuestionDoesNotOwnComposer(t *testing.T) {
 		}
 	}
 }
+
+func TestAnsweredFormRejectsLateChoice(t *testing.T) {
+	const pane = "sample:choice"
+	const form = "Question 1/1 (1 unanswered)\nWhich color?\n› 1. Blue\n  2. Green\nenter to submit all | ←/→ to navigate questions"
+	_, kind, prompt, options := observeTerminalPrompt(form, "codex", "working", "herdr", 1, false)
+	if kind != PromptCodexChoice {
+		t.Fatal("missing initial form")
+	}
+	original := execCommand
+	knownPanes[pane] = paneMeta{backend: "herdr", agent: "codex", isAgent: true}
+	t.Cleanup(func() { execCommand = original; delete(knownPanes, pane) })
+	execCommand = func(_ string, args ...string) *exec.Cmd {
+		if args[1] != "read" {
+			t.Fatal("attempted a write after the form closed")
+		}
+		return exec.Command("printf", "%s", form+"\n• Blue selected.")
+	}
+	if err := SendQuestionAction(pane, QuestionActionID(kind, prompt, options), "1"); !errors.Is(err, ErrQuestionChanged) {
+		t.Fatal(err)
+	}
+}

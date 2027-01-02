@@ -66,7 +66,7 @@ func TestNativeInboxOwnsInputBeforeTerminalRenders(t *testing.T) {
 		if snap.PendingRequests != 1 || !snap.NativeRequest || !snap.Waiting || snap.QuestionID != "" || snap.PromptType != herdr.PromptTerminalReview || snap.Interaction == nil || snap.Interaction.Input != "review" {
 			t.Fatal("native request has no owner or duplicate controls")
 		}
-		if err := srv.sendTerminalKey("p", snap.Interaction.ID, "enter"); err != herdr.ErrQuestionChanged {
+		if err := srv.sendTerminalKey(t.Context(), "p", snap.Interaction.ID, "enter"); err != herdr.ErrQuestionChanged {
 			t.Fatal("terminal accepted inbox response")
 		}
 	}

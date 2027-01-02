@@ -424,7 +424,7 @@ func TestObservedPromptIdentityFollowsTheRequestLifecycle(t *testing.T) {
 	if replaced.PromptID == structured.PromptID {
 		t.Fatal("an identical menu after a Herdr transition must get a new identity")
 	}
-	if err := srv.sendObservedQuestion(pane, structured.PromptID, "1", false); !errors.Is(err, herdr.ErrQuestionChanged) {
+	if err := srv.sendObservedQuestion(t.Context(), pane, structured.PromptID, "1", false); !errors.Is(err, herdr.ErrQuestionChanged) {
 		t.Fatalf("previous web approval was accepted for an identical later prompt: %v", err)
 	}
 }

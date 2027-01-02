@@ -168,8 +168,8 @@ type AuditEntry struct {
 type Server struct {
 	voiceBusy             atomic.Bool
 	attachmentBusy        atomic.Bool
-	messageSender         func(string, string) error
-	coreSending           map[string]bool
+	messageSender         func(context.Context, herdr.AgentStatus, string) error
+	paneSending           map[string]bool
 	voiceStreaming        atomic.Bool
 	mu                    sync.RWMutex
 	cfg                   Config
@@ -233,7 +233,7 @@ func New(cfg Config) *Server {
 	}
 
 	s := &Server{
-		messageSender:     herdr.SendMessageToPane,
+		messageSender:     herdr.SendObservedMessage,
 		cfg:               cfg,
 		activeAdminCookie: adminCookie,
 		bannedIPs:         make(map[string]time.Time),
@@ -1060,7 +1060,7 @@ func (s *Server) sendPaneAction(paneID, action string) error {
 	return herdr.SendActionToPane(paneID, action)
 }
 
-func (s *Server) sendCoordinatedAction(paneID, action string) error {
+func (s *Server) sendCoordinatedAction(ctx context.Context, paneID, action string) error {
 	s.promptMu.Lock()
 	defer s.promptMu.Unlock()
 	if (s.actionPaneSender == nil && s.actionSender == nil) || s.statusProvider != nil {
@@ -1074,6 +1074,12 @@ func (s *Server) sendCoordinatedAction(paneID, action string) error {
 		if prompt := s.prompts[paneID]; prompt.status.Interaction() != "" {
 			return errApprovalConsumed
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.paneSending[paneID] {
+		return herdr.ErrSubmissionInProgress
 	}
 	s.mu.RLock()
 	dispatcher := s.cfg.Dispatcher
@@ -1108,6 +1114,9 @@ func (s *Server) HandleTelegramAction(source *notify.TelegramNotifier, action no
 	defer s.promptMu.Unlock()
 	if _, _, _, err := s.pollStatusLocked(action.PaneID); err != nil {
 		return errApprovalConsumed
+	}
+	if s.paneSending[action.PaneID] {
+		return herdr.ErrSubmissionInProgress
 	}
 	prompt := s.prompts[action.PaneID]
 	if prompt.status.PromptType == herdr.PromptTerminalContinue {
@@ -1630,7 +1639,7 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 	}
 	paneID := strings.TrimSpace(r.FormValue("pane_id"))
 	if r.PostForm.Get("terminal_key") == "1" {
-		err := s.sendTerminalKey(paneID, r.PostForm.Get("question_id"), action)
+		err := s.sendTerminalKey(r.Context(), paneID, r.PostForm.Get("question_id"), action)
 		if errors.Is(err, herdr.ErrQuestionChanged) {
 			http.Error(w, "Conflict: terminal changed", http.StatusConflict)
 			return
@@ -1651,9 +1660,9 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "Bad Request: invalid or oversized reply", http.StatusBadRequest)
 				return
 			}
-			err = s.sendObservedQuestion(paneID, questionID, reply, true)
+			err = s.sendObservedQuestion(r.Context(), paneID, questionID, reply, true)
 		} else {
-			err = s.sendObservedQuestion(paneID, questionID, action, false)
+			err = s.sendObservedQuestion(r.Context(), paneID, questionID, action, false)
 		}
 		if errors.Is(err, herdr.ErrQuestionChanged) {
 			http.Error(w, "Conflict: question has changed", http.StatusConflict)
@@ -1710,9 +1719,9 @@ func (s *Server) HandleAction(w http.ResponseWriter, r *http.Request) {
 		var err error
 		switch {
 		case composer:
-			err = s.sendConversationMessage(paneID, r.PostForm.Get("session_id"), r.PostForm.Get("terminal_revision"), clean)
+			err = s.sendConversationMessage(r.Context(), paneID, r.PostForm.Get("session_id"), r.PostForm.Get("terminal_revision"), clean)
 		default:
-			err = s.sendCoordinatedAction(paneID, clean)
+			err = s.sendCoordinatedAction(r.Context(), paneID, clean)
 		}
 		if errors.Is(err, herdr.ErrSubmissionPending) {
 			s.RecordAudit(s.effectiveRemoteIP(r), "ACTION", fmt.Sprintf("[%s] Message dispatched; confirmation pending", paneID))
@@ -1809,7 +1818,7 @@ func (s *Server) handlePermissions(w http.ResponseWriter, r *http.Request) {
 	s.promptMu.Lock()
 	defer s.promptMu.Unlock()
 	status, _, _, err := s.pollStatusLocked(s.preferredPane(r))
-	if err != nil || status.PaneID == "" || status.PaneID != r.PostForm.Get("pane_id") || s.prompts[status.PaneID].unavailable || s.isNativeRequest(status.NativeSession) {
+	if err != nil || status.PaneID == "" || status.PaneID != r.PostForm.Get("pane_id") || s.paneSending[status.PaneID] || s.prompts[status.PaneID].unavailable || s.isNativeRequest(status.NativeSession) {
 		http.Error(w, "Session changed", 409)
 		return
 	}

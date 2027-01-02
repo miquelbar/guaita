@@ -80,7 +80,7 @@ func TestCodexLongSubmissionUsesNewNativeHistory(t *testing.T) {
 			if !withHistory {
 				want = ErrSubmissionPending
 			}
-			if err := sendCodexMessage("fixture-herdr", "w1:p2", message, paneMeta{nativeSession: ref}); !errors.Is(err, want) || pastes != 1 {
+			if err := sendCodexMessage(t.Context(), "fixture-herdr", "w1:p2", message, paneMeta{nativeSession: ref}); !errors.Is(err, want) || pastes != 1 {
 				t.Fatalf("got %v and %d pastes, want %v and one paste", err, pastes, want)
 			}
 		})
@@ -141,7 +141,7 @@ func TestCodexPastesOnceWhenEnterIsMissed(t *testing.T) {
 				}
 				return exec.Command("/usr/bin/true")
 			}
-			err := sendCodexMessage("fixture-herdr", "w1:p2", fixtureSubmission, paneMeta{})
+			err := sendCodexMessage(t.Context(), "fixture-herdr", "w1:p2", fixtureSubmission, paneMeta{})
 			if !errors.Is(err, tt.wantErr) || pasted != tt.pastes || entered != tt.enters {
 				t.Fatalf("got %v, %d pastes, %d Enters; want %v, %d, %d", err, pasted, entered, tt.wantErr, tt.pastes, tt.enters)
 			}
@@ -164,11 +164,11 @@ func TestCodexSubmissionChecksThreadBeforePasteAndRetry(t *testing.T) {
 		}
 	}
 	meta := paneMeta{terminalID: "fixture", nativeSession: NativeSession{Agent: "codex", Kind: "id", Value: "first"}}
-	if !errors.Is(sendCodexMessage("fixture", "pane", "draft", meta), ErrAgentBlocked) || !errors.Is(enterCodexDraft("fixture", "pane", meta), ErrAgentBlocked) {
+	if !errors.Is(sendCodexMessage(t.Context(), "fixture", "pane", "draft", meta), ErrAgentBlocked) || !errors.Is(enterCodexDraft(t.Context(), "fixture", "pane", meta), ErrAgentBlocked) {
 		t.Fatal("thread switch accepted")
 	}
 	meta.nativeSession.Value = "second"
-	if err := checkCodexDestination("fixture", "pane", meta); err != nil {
+	if err := checkCodexDestination(t.Context(), "fixture", "pane", meta); err != nil {
 		t.Fatal(err)
 	}
 }

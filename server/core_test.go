@@ -48,7 +48,7 @@ esac
 	}
 	send := func(i int) error {
 		p, _ := st.Panes[i].ObservedStatus()
-		return s.sendConversationMessage(p.PaneID, herdr.ActivitySessionID(p), "", "draft")
+		return s.sendConversationMessage(t.Context(), p.PaneID, herdr.ActivitySessionID(p), "", "draft")
 	}
 	done := make(chan error, 1)
 	go func() { done <- send(0) }()

@@ -1,6 +1,7 @@
 package herdr
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -21,10 +22,17 @@ var codexApprovalTitle = regexp.MustCompile(`(?i)^(?:would you like to (?:run|ma
 const asyncQuestionReadHint = "Scroll to read the entire option"
 
 func readPane(bin, id string) string {
+	return readPaneContext(context.Background(), bin, id)
+}
+
+func readPaneContext(ctx context.Context, bin, id string) string {
 	// Both sources are passive and leave the active viewport untouched.
-	raw, err := terminalExec(bin, "pane", "read", id, "--source", "detection").Output()
+	raw, err := terminalExecContext(ctx, bin, "pane", "read", id, "--source", "detection").Output()
 	if err != nil || len(raw) == 0 {
-		raw, _ = terminalExec(bin, "pane", "read", id, "--source", "visible").Output()
+		raw, err = terminalExecContext(ctx, bin, "pane", "read", id, "--source", "visible").Output()
+		if err != nil {
+			return ""
+		}
 	}
 	return string(raw)
 }

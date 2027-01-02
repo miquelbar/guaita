@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"regexp"
 	"strings"
@@ -227,20 +228,35 @@ func promptContent(status herdr.AgentStatus) string {
 	return content.String()
 }
 
-func (s *Server) sendObservedQuestion(paneID, requestID, action string, reply bool) error {
+func (s *Server) sendObservedQuestion(ctx context.Context, paneID, requestID, action string, reply bool) error {
 	s.promptMu.Lock()
 	defer s.promptMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.paneSending[paneID] {
+		return herdr.ErrSubmissionInProgress
+	}
 	if _, _, _, err := s.pollStatusLocked(paneID); err != nil {
 		return herdr.ErrQuestionChanged
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return s.resolveInteractionLocked(paneID, requestID, action, reply)
 }
 
-func (s *Server) sendTerminalKey(paneID, requestID, key string) error {
+func (s *Server) sendTerminalKey(ctx context.Context, paneID, requestID, key string) error {
 	s.promptMu.Lock()
 	defer s.promptMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.paneSending[paneID] {
+		return herdr.ErrSubmissionInProgress
+	}
 	status, _, _, err := s.pollStatusLocked(paneID)
-	if err != nil || paneID == "" {
+	if ctx.Err() != nil || err != nil || paneID == "" {
 		return herdr.ErrQuestionChanged
 	}
 	prompt := s.prompts[paneID]
@@ -260,7 +276,7 @@ func (s *Server) sendTerminalKey(paneID, requestID, key string) error {
 				if status.PaneID != paneID {
 					return herdr.ErrQuestionChanged
 				}
-				return s.sendCoreLocked(status, key, true)
+				return s.withPaneWriteLocked(paneID, func() error { return s.cfg.Core.Input(status, key, true) })
 			}
 			return herdr.SendTerminalKey(paneID, key)
 		}
@@ -268,9 +284,15 @@ func (s *Server) sendTerminalKey(paneID, requestID, key string) error {
 	return herdr.ErrQuestionChanged
 }
 
-func (s *Server) sendConversationMessage(paneID, session, revision, message string) error {
+func (s *Server) sendConversationMessage(ctx context.Context, paneID, session, revision, message string) error {
 	s.promptMu.Lock()
 	defer s.promptMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.paneSending[paneID] {
+		return herdr.ErrSubmissionInProgress
+	}
 	status, _, _, err := s.pollStatusLocked(paneID)
 	if err != nil {
 		return err
@@ -289,9 +311,14 @@ func (s *Server) sendConversationMessage(paneID, session, revision, message stri
 			return herdr.ErrAgentBlocked
 		}
 		if pane.Backend == "core" {
-			return s.sendCoreLocked(status, message, false)
+			return s.withPaneWriteLocked(paneID, func() error {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				return s.cfg.Core.Input(status, message, false)
+			})
 		}
-		return s.messageSender(paneID, message)
+		return s.sendMessageLocked(ctx, status, message)
 	}
 	return herdr.ErrAgentBlocked
 }
@@ -368,18 +395,26 @@ func hasInteractionOption(options []herdr.PromptOption, key string, allowManual 
 	return false
 }
 
-// hc can wait for an agent to start. Serialize by terminal while leaving
-// other machines free to poll, handle permissions and send messages.
-func (s *Server) sendCoreLocked(status herdr.AgentStatus, value string, key bool) error {
-	id := status.PaneID
-	if s.coreSending[id] {
+func (s *Server) sendMessageLocked(ctx context.Context, status herdr.AgentStatus, message string) error {
+	return s.withPaneWriteLocked(status.PaneID, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return s.messageSender(ctx, status, message)
+	})
+}
+
+// Reserve this destination before releasing the inventory lock. Confirmation
+// can take several seconds and must not starve other sessions or the monitor.
+func (s *Server) withPaneWriteLocked(id string, write func() error) error {
+	if s.paneSending[id] {
 		return herdr.ErrSubmissionInProgress
 	}
-	if s.coreSending == nil {
-		s.coreSending = map[string]bool{}
+	if s.paneSending == nil {
+		s.paneSending = map[string]bool{}
 	}
-	s.coreSending[id] = true
+	s.paneSending[id] = true
 	s.promptMu.Unlock()
-	defer func() { s.promptMu.Lock(); delete(s.coreSending, id); s.dashboard = dashboardObservation{} }()
-	return s.cfg.Core.Input(status, value, key)
+	defer func() { s.promptMu.Lock(); delete(s.paneSending, id); s.dashboard = dashboardObservation{} }()
+	return write()
 }

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
@@ -69,7 +70,7 @@ esac
 	if err := os.WriteFile(filepath.Join(dir, "change"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.sendConversationMessage("right", herdr.ActivitySessionID(b), "", "draft"); err == nil {
+	if err := s.sendConversationMessage(t.Context(), "right", herdr.ActivitySessionID(b), "", "draft"); err == nil {
 		t.Fatal("cached view authorized write")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "writes")); !errors.Is(err, os.ErrNotExist) {
@@ -98,5 +99,71 @@ func TestDashboardDefaultsToStablePane(t *testing.T) {
 	s.selectPane(req, "")
 	if st, pane := s.dashboardFor(req); st.PaneID != "two" || pane != "" {
 		t.Fatal("automatic selection not restored")
+	}
+}
+
+func TestSlowMessageLeavesInventoryAndOtherPanesAvailable(t *testing.T) {
+	s := New(Config{})
+	active := "left"
+	s.statusProvider = func() (herdr.AgentStatus, error) {
+		return herdr.AgentStatus{PaneID: active, Panes: []herdr.PaneSummary{{PaneID: active, Backend: "herdr"}}}, nil
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	s.messageSender = func(_ context.Context, status herdr.AgentStatus, _ string) error {
+		if status.PaneID == "left" {
+			close(started)
+			<-release
+		}
+		return nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.sendConversationMessage(t.Context(), "left", "", "", "first") }()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("first dispatch refused: %v", err)
+	case <-time.After(time.Second):
+		t.Fatal("no dispatch")
+	}
+	defer func() {
+		close(release)
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	active = "right"
+	other := make(chan error, 1)
+	go func() {
+		if s.dashboardStatus("right").PaneID != "right" {
+			other <- errors.New("poll failed")
+			return
+		}
+		if err := s.sendConversationMessage(t.Context(), "left", "", "", "duplicate"); !errors.Is(err, herdr.ErrSubmissionInProgress) {
+			other <- errors.New("duplicate not rejected")
+			return
+		}
+		other <- s.sendConversationMessage(t.Context(), "right", "", "", "second")
+	}()
+	select {
+	case err := <-other:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("unrelated pane stalled")
+	}
+}
+
+func TestCanceledMessageCannotDispatchAfterPoll(t *testing.T) {
+	s := New(Config{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s.statusProvider = func() (herdr.AgentStatus, error) {
+		cancel()
+		return herdr.AgentStatus{PaneID: "one", Panes: []herdr.PaneSummary{{PaneID: "one", Backend: "herdr"}}}, nil
+	}
+	s.messageSender = func(context.Context, herdr.AgentStatus, string) error { t.Fatal("late write"); return nil }
+	if err := s.sendConversationMessage(ctx, "one", "", "", "expired"); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
 	}
 }
